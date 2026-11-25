@@ -2249,9 +2249,11 @@ static void save_data_ui(float sc, bool busy) {
         char why[512] = "", made[64] = "";
         static char msg[512];
         static bool bad;
+        static double msg_at;  // (when the result was set: a success shows for a while, then goes)
         auto report = [&](bool ok, const char *done, const char *err) {
             bad = !ok;
             snprintf(msg, sizeof msg, "%s", ok ? done : (err && *err ? err : done));
+            msg_at = ImGui::GetTime();
         };
         std::string picked_dir;
         pthread_mutex_lock(&g_lock);
@@ -2260,7 +2262,25 @@ static void save_data_ui(float sc, bool busy) {
         if (!picked_dir.empty()) {
             bool ok = save_backup_import(rt_data_root(), picked_dir.c_str(), why, sizeof why);
             if (ok) set_job("Save data imported."); else set_job("Could not import the save data.", true, why);
-            report(ok, "Save data imported.", why);
+            report(ok, "Save data imported. Your previous saves were backed up first.", why);
+        }
+        // The result of the last action, right under the heading where it is seen (not below the lists, off screen)
+        if (msg[0] && !bad && ImGui::GetTime() - msg_at > 12) msg[0] = 0;  // (a failure stays until the next action)
+        if (msg[0]) {
+            ImVec4 c = bad ? PAL_ERR_V4 : PAL_OK_V4;
+            ImVec2 p0 = ImGui::GetCursorScreenPos();
+            float w = ImGui::GetContentRegionAvail().x, pad = ImGui::GetFontSize() * 0.6f;
+            ImVec2 sz = ImGui::CalcTextSize(msg, NULL, false, w - 2 * pad);
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            ImVec2 p1(p0.x + w, p0.y + sz.y + 2 * pad);
+            dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, 0.18f)), pad * 0.6f);
+            dl->AddRect(p0, p1, ImGui::ColorConvertFloat4ToU32(c), pad * 0.6f);
+            ImGui::SetCursorScreenPos(ImVec2(p0.x + pad, p0.y + pad));
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w - 2 * pad);
+            ImGui::TextColored(c, "%s", msg);
+            ImGui::PopTextWrapPos();
+            ImGui::SetCursorScreenPos(p0);
+            ImGui::Dummy(ImVec2(w, sz.y + 2 * pad + pad * 0.5f));
         }
         ImGui::PushFont(g_font_small);
         ImGui::PushTextWrapPos(0);
@@ -2271,7 +2291,11 @@ static void save_data_ui(float sc, bool busy) {
                        "folder. An unchanged save is not backed up twice; the newest 20 are kept.", true)) {
             bool ok = save_backup_create(rt_data_root(), made, sizeof made, why, sizeof why);
             if (ok) set_job("Saves backed up."); else set_job("Could not back up the saves.", true, why);
-            report(ok, made[0] ? "Saves backed up." : "Save data unchanged; no new backup.", why);
+            {
+                char done[160];
+                snprintf(done, sizeof done, made[0] ? "Saves backed up (%s)." : "Save data unchanged: no new backup needed.", made);
+                report(ok, done, why);
+            }
         }
         if (opt_action("Import save...", "", "Takes saves from a folder: a backup folder, or one with "
                        "wiiking2.sav, savedataN.bin or zelda.sav (and skip.dat / screenshots). Your current saves "
@@ -2366,8 +2390,12 @@ static void save_data_ui(float sc, bool busy) {
                     auto restore = [&] {
                         g_sb_confirm.clear();
                         bool ok = save_backup_restore(rt_data_root(), list[i].name, why, sizeof why);
+                        char when_r[48], done[220];
+                        time_t tr = (time_t)list[i].when;
+                        strftime(when_r, sizeof when_r, "%Y-%m-%d %H:%M", localtime(&tr));
+                        snprintf(done, sizeof done, "Saves restored from the backup of %s. The saves you had were backed up first.", when_r);
                         if (ok) set_job("Saves restored."); else set_job("Could not restore the saves.", true, why);
-                        report(ok, "Saves restored.", ok ? NULL : why);
+                        report(ok, done, ok ? NULL : why);
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -2378,7 +2406,7 @@ static void save_data_ui(float sc, bool busy) {
                     ImGui::TableSetColumnIndex(2);
                     ImGui::TextUnformatted(size);
                     ImGui::TableSetColumnIndex(3);
-                    if (ImGui::SmallButton(asking ? "Confirm" : "Restore")) asking ? restore() : (void)(g_sb_confirm = list[i].name);
+                    if (ImGui::SmallButton(asking ? "Confirm restore" : "Restore")) asking ? restore() : (void)(g_sb_confirm = list[i].name);
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -2396,12 +2424,6 @@ static void save_data_ui(float sc, bool busy) {
             mkdir(dir.c_str(), 0755);
             if (SDL_OpenURL(("file:///" + dir).c_str()) == 0) report(true, "Backups folder opened.", NULL);
             else report(false, NULL, "Couldn't open the backups folder.");
-        }
-        if (msg[0]) {
-            ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.5f));
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextColored(bad ? PAL_ERR_V4 : PAL_OK_V4, "%s", msg);
-            ImGui::PopTextWrapPos();
         }
     }
 }
