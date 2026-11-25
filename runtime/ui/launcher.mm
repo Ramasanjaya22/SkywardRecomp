@@ -2243,17 +2243,20 @@ static void draw_status_checklist(const std::string &status, bool busy, float x0
 
 // Save data table and actions, shared by Game Files > More and Settings > Saves.
 static void save_data_ui(float sc, bool busy) {
-    (void)sc;
     if (!busy) {
         opt_section("Save data");
         char why[512] = "", made[64] = "";
         static char msg[512];
         static bool bad;
         static double msg_at;  // (when the result was set: a success shows for a while, then goes)
-        auto report = [&](bool ok, const char *done, const char *err) {
+        static bool pop_result;  // (a pop-up says how the action went: the banner alone was easy to miss)
+        static bool pop_ask;     // (the pop-up that asks before a restore)
+        static std::string ask_name, ask_when, ask_size;
+        auto report = [&](bool ok, const char *done, const char *err, bool popup = true) {
             bad = !ok;
             snprintf(msg, sizeof msg, "%s", ok ? done : (err && *err ? err : done));
             msg_at = ImGui::GetTime();
+            if (popup) pop_result = true;
         };
         std::string picked_dir;
         pthread_mutex_lock(&g_lock);
@@ -2386,27 +2389,20 @@ static void save_data_ui(float sc, bool busy) {
                     time_t t = (time_t)list[i].when;
                     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime(&t));
                     snprintf(size, sizeof size, "%.1f MB", list[i].bytes / 1e6);
-                    bool asking = g_sb_confirm == list[i].name;
-                    auto restore = [&] {
-                        g_sb_confirm.clear();
-                        bool ok = save_backup_restore(rt_data_root(), list[i].name, why, sizeof why);
-                        char when_r[48], done[220];
-                        time_t tr = (time_t)list[i].when;
-                        strftime(when_r, sizeof when_r, "%Y-%m-%d %H:%M", localtime(&tr));
-                        snprintf(done, sizeof done, "Saves restored from the backup of %s. The saves you had were backed up first.", when_r);
-                        if (ok) set_job("Saves restored."); else set_job("Could not restore the saves.", true, why);
-                        report(ok, done, ok ? NULL : why);
+                    auto ask = [&] {
+                        ask_name = list[i].name, ask_when = when, ask_size = size;
+                        pop_ask = true;
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
                     ImGui::PushID(list[i].name);
-                    if (ImGui::Selectable(when, false)) asking ? restore() : (void)(g_sb_confirm = list[i].name);
+                    if (ImGui::Selectable(when, false)) ask();
                     ImGui::TableSetColumnIndex(1);
                     ImGui::TextUnformatted(strstr(list[i].name, "-auto") ? "Auto" : "Manual");
                     ImGui::TableSetColumnIndex(2);
                     ImGui::TextUnformatted(size);
                     ImGui::TableSetColumnIndex(3);
-                    if (ImGui::SmallButton(asking ? "Confirm restore" : "Restore")) asking ? restore() : (void)(g_sb_confirm = list[i].name);
+                    if (ImGui::SmallButton("Restore")) ask();
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -2417,14 +2413,66 @@ static void save_data_ui(float sc, bool busy) {
                       g_sb_confirm.rfind("export:", 0) != 0;
         if (asking && opt_action("Cancel", "", "Keeps your current saves.", true)) {
             g_sb_confirm.clear();
-            report(true, "Cancelled.", NULL);
+            report(true, "Cancelled.", NULL, false);
         }
         if (opt_action("Open backups folder", "", "Shows the folder the backups are kept in.", true)) {
             std::string dir = std::string(rt_data_root()) + "/backups";
             mkdir(dir.c_str(), 0755);
-            if (SDL_OpenURL(("file:///" + dir).c_str()) == 0) report(true, "Backups folder opened.", NULL);
+            if (SDL_OpenURL(("file:///" + dir).c_str()) == 0) report(true, "Backups folder opened.", NULL, false);
             else report(false, NULL, "Couldn't open the backups folder.");
         }
+
+        // Pop-ups (modal): the question before a restore, and the result of every action.
+        ImGuiViewport *vp = ImGui::GetMainViewport();
+        ImVec2 mid(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
+        float pw = std::min(520.f * sc, vp->Size.x * 0.9f);
+        if (pop_ask) ImGui::OpenPopup("Restore saves?##sd"), pop_ask = false;
+        else if (pop_result) ImGui::OpenPopup("Save data##sd"), pop_result = false;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * sc, 20 * sc));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * sc);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10 * sc, 12 * sc));
+        ImGui::SetNextWindowPos(mid, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(pw, 0));
+        if (ImGui::BeginPopupModal("Restore saves?##sd", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::PushFont(g_font_menu);
+            ImGui::TextColored(PAL_ACCENT_V4, "Restore this backup?");
+            ImGui::PopFont();
+            ImGui::PushTextWrapPos(pw - 24 * sc);
+            ImGui::Text("Backup of %s (%s).", ask_when.c_str(), ask_size.c_str());
+            ImGui::TextDisabled("Your current saves are backed up first, so you can undo this.");
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            bool go = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if (ImGui::Button("Restore", ImVec2(150 * sc, 0))) go = true;
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(150 * sc, 0))) cancel = true;
+            if (go) {
+                bool ok = save_backup_restore(rt_data_root(), ask_name.c_str(), why, sizeof why);
+                char done[300];
+                snprintf(done, sizeof done, "Saves restored from the backup of %s.\nThe saves you had were backed up first. "
+                         "Start the game to use the restored saves.", ask_when.c_str());
+                if (ok) set_job("Saves restored."); else set_job("Could not restore the saves.", true, why);
+                report(ok, done, ok ? NULL : why);
+                ImGui::CloseCurrentPopup();
+            } else if (cancel) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::SetNextWindowPos(mid, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(pw, 0));
+        if (ImGui::BeginPopupModal("Save data##sd", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::PushFont(g_font_menu);
+            ImGui::TextColored(bad ? PAL_ERR_V4 : PAL_OK_V4, "%s", bad ? "That did not work" : "Done");
+            ImGui::PopFont();
+            ImGui::PushTextWrapPos(pw - 24 * sc);
+            ImGui::TextUnformatted(msg);
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            if (ImGui::Button("OK", ImVec2(150 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+            ImGui::SetItemDefaultFocus();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(3);
     }
 }
 
