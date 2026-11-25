@@ -292,7 +292,7 @@ jobs:
           python3 tools/test_movie_audio.py
       - name: Kernel condition-variable regression
         run: |
-          clang -O2 -pthread tools/test_condvar.c -o build/test-condvar.exe
+          clang -O2 -pthread -Iruntime tools/test_condvar.c -o build/test-condvar.exe
           build/test-condvar.exe
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
