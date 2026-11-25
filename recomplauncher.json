@@ -20,8 +20,6 @@
     "args": ["--prepare", "--game={input:game}", "--keys={input:keys}"],
     "env": { "LARECOMP_DATA_ROOT": "{data}" },
     "label": "Building the game code from your copy (a few minutes)",
-    "timeout": 3600,
-    "version": "v0.8.0",
     "done": ["{data}/extracted/exefs/main", "{data}/extracted/skywardgame.dll.id"],
     "keeps_copy": true
   },
