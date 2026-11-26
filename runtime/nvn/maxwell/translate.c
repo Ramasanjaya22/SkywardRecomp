@@ -2103,7 +2103,8 @@ static bool glsl_early_tests(const Ctx *c) {
 // coordinates read such a register to uvn() (no remap). Runs on the MSL-spelled body, before glsl_rewrite.
 static bool wide_expr_fc(const char *b, const char *e, const bool *taint) {
     for (const char *j = b; j < e; j++) {
-        if (e - j > 7 && !strncmp(j, "in.pos[", 7)) return true;
+        // (only FragCoord x / y: in.pos[3] is the w the translator reads for every perspective-correct varying, in.pos[2] z)
+        if (e - j > 8 && !strncmp(j, "in.pos[", 7) && (j[7] == '0' || j[7] == '1') && j[8] == ']') return true;
         if (*j == 'r' && (j == b || !id_char(j[-1])) && j[1] >= '0' && j[1] <= '9') {
             const char *k = j + 1;
             int n = 0;
