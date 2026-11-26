@@ -947,12 +947,18 @@ static void fill_state(Cpu *c) {
         const bool synth_off = !free_cam_on || hold_off || r_held || zl_held || zr_held || mo.no_cam;
         const bool mouse_cam = !synth_off && (mcam_x || mcam_y);  // the mouse turns the camera at any speed (no 8000 gate)
         if (mouse_cam) rx = clamp_axis(rx + mcam_x), ry = clamp_axis(ry + mcam_y);
-        if (!synth_off && (mouse_cam || abs(rx) > 8000 || abs(ry) > 8000)) {
+        // Synthesise L for all stick magnitudes (not just > 8000): sub-threshold drift would otherwise reach
+        // the game without L and be treated as a sword-swing intent, resetting the auto-sheathe timer
+        // indefinitely.  With L always present while free_cam is active the game sees those small deflections
+        // as camera input, not sword activity, and the sheathe timer can run normally.
+        if (!synth_off) {
             b |= 1ull << BTN_L;
-            const float sens = g_settings.free_cam_sens;
-            rx = clamp_axis((int32_t)(rx * sens));
-            ry = clamp_axis((int32_t)(ry * sens));
-            if (mouse_cam) ms_camera_floor(&rx, &ry, mcam_x, mcam_y);  // a slow mouse still reads as a real deflection
+            if (mouse_cam || abs(rx) > 8000 || abs(ry) > 8000) {
+                const float sens = g_settings.free_cam_sens;
+                rx = clamp_axis((int32_t)(rx * sens));
+                ry = clamp_axis((int32_t)(ry * sens));
+                if (mouse_cam) ms_camera_floor(&rx, &ry, mcam_x, mcam_y);  // a slow mouse still reads as a real deflection
+            }
         }
     } else {
         free_cam_on = true;  // re-enabling the setting starts with the camera active
