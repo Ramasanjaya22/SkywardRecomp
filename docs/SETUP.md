@@ -52,7 +52,7 @@ Every failure in the window says what happened, why and what to do. The same tex
 | Message | What it means / what to do |
 |---|---|
 | "No game files found in that folder" | Nothing usable in the folder or below it. The window lists what it saw and why each candidate was skipped. Choose the folder that holds the `.nsp` or the `exefs` + `romfs` folders. |
-| "Those are game packages, not game files" | Only `.xci` / `.nca` / `.nsz` files were found. Use the base game's `.nsp` or its extracted folders. |
+| "Game files are packaged" | Only `.xci` / `.nca` / `.nsz` files were found. Use the base game's `.nsp` or its extracted folders. |
 | "The .nsp can't be opened without prod.keys" | Choose your `prod.keys` in the window, or put it next to the `.nsp`. |
 | Extraction failed (shows the last line of `extract.log`) | Usually keys that are too old for the game's firmware (dump them again from a console on the current firmware), or a damaged `.nsp` (copy it again). |
 | "Wrong version of the game" | Only v1.0.0 and v1.0.1 are supported. For 1.0.1 choose the folder with the base `.nsp` **and** the 1.0.1 update `.nsp` (the extracted folders of 1.0.1 aren't supported: the update is a patch that only the `.nsp` route merges). Another update, or a different game, is refused with its build ID in the message. |
