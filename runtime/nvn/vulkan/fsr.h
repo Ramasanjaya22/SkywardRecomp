@@ -15,8 +15,11 @@ typedef struct FsrFrame {
     VkCommandBuffer cb;
     VkImage color, depth, motion, output;      // colour RGBA8, depth R32F/D32F, motion RG16F, output RGBA8
     VkFormat color_format, depth_format, motion_format, output_format;
-    uint32_t color_w, color_h, output_w, output_h;
+    uint32_t color_w, color_h, depth_w, depth_h, motion_w, motion_h, output_w, output_h;
     bool depth_reversed;
+    bool force_reset;                          // motion_run reset (first frame, viewport change, singular camera)
+    bool has_jitter;                           // exact jitter applied to the scene camera this frame
+    float jitter_x, jitter_y;
     float near_z, far_z, fov_y;                // derived from the scene's view-projection
 } FsrFrame;
 

@@ -139,6 +139,8 @@ static void *load_library(const char *path, void **upscaler_out)
     const char *up = "amd_fidelityfx_upscaler_vk.dll";
     char dir[1024], up_path[1100];
     const char *slash = strrchr(path, '\\');
+    const char *fslash = strrchr(path, '/');
+    if (fslash && (!slash || fslash > slash)) slash = fslash;
     if (slash) {
         size_t n = (size_t)(slash - path);
         if (n >= sizeof dir) n = sizeof dir - 1;
@@ -217,7 +219,11 @@ static void probe(void)
     ;
     for (int i = 0; i < ndir; i++) {
         char path[1100];
+#ifdef _WIN32
+        snprintf(path, sizeof path, "%s\\%s", dirs[i], loader_name);
+#else
         snprintf(path, sizeof path, "%s/%s", dirs[i], loader_name);
+#endif
         if (!file_there(path)) continue;
         g.loader = load_library(path, &g.upscaler);
         if (g.loader) break;
@@ -308,8 +314,14 @@ void fsr_set_frame(const FsrFrame *frame)
 // ---------------------------------------------------------------- the TemporalEngine vtable
 static void fsr_message(uint32_t type, const wchar_t *text)
 {
-    (void)text;
-    LOG("[temporal] FSR: AMD %s\n", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning");
+    char msg[512];
+    size_t k = 0;
+    if (text) {
+        for (; text[k] && k < sizeof msg - 1; k++) msg[k] = (text[k] >= 32 && text[k] < 127) ? (char)text[k] : '?';
+    }
+    msg[k] = 0;
+    LOG("[temporal] FSR: AMD %s%s%s\n", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning",
+        k ? ": " : "", msg);
 }
 
 static bool fsr_start(void *ctx, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool hdr)
@@ -327,8 +339,9 @@ static bool fsr_start(void *ctx, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     c->backend.header.pNext = &c->version.header;
     c->upscale.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     c->upscale.header.pNext = &c->backend.header;
-    // One context for every render size (Dynamic resolution), up to the window's size.
-    c->upscale.maxRenderSize = (struct FfxApiDimensions2D){ow, oh};
+    // One context for every render size (Dynamic resolution), up to max(render, output).
+    uint32_t max_rw = rw > ow ? rw : ow, max_rh = rh > oh ? rh : oh;
+    c->upscale.maxRenderSize = (struct FfxApiDimensions2D){max_rw, max_rh};
     c->upscale.maxUpscaleSize = (struct FfxApiDimensions2D){ow, oh};
     c->upscale.flags = (hdr ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
                             : FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE) |
@@ -353,14 +366,19 @@ static bool fsr_prepare(void *ctx, const TemporalInputs *in)
 static uint32_t surface_format(VkFormat f)
 {
     switch (f) {
-    case VK_FORMAT_R8G8B8A8_UNORM:  return FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
-    case VK_FORMAT_R8G8B8A8_SRGB:   return FFX_API_SURFACE_FORMAT_R8G8B8A8_SRGB;
-    case VK_FORMAT_B8G8R8A8_UNORM:  return FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM;
-    case VK_FORMAT_R16G16_SFLOAT:   return FFX_API_SURFACE_FORMAT_R16G16_FLOAT;
+    case VK_FORMAT_R8G8B8A8_UNORM:          return FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_R8G8B8A8_SRGB:           return FFX_API_SURFACE_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_B8G8R8A8_UNORM:          return FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM;
+    case VK_FORMAT_B8G8R8A8_SRGB:           return FFX_API_SURFACE_FORMAT_B8G8R8A8_SRGB;
+    case VK_FORMAT_R16G16B16A16_SFLOAT:     return FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT;
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:return FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM;
+    case VK_FORMAT_R16G16_SFLOAT:           return FFX_API_SURFACE_FORMAT_R16G16_FLOAT;
     case VK_FORMAT_R32_SFLOAT:
-    case VK_FORMAT_D32_SFLOAT:     return FFX_API_SURFACE_FORMAT_R32_FLOAT;
-    case VK_FORMAT_D24_UNORM_S8_UINT: return FFX_API_SURFACE_FORMAT_R32_UINT;
-    default:                       return FFX_API_SURFACE_FORMAT_UNKNOWN;
+    case VK_FORMAT_D32_SFLOAT:
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:      return FFX_API_SURFACE_FORMAT_R32_FLOAT;
+    case VK_FORMAT_D24_UNORM_S8_UINT:       return FFX_API_SURFACE_FORMAT_R32_UINT;
+    default:                                return FFX_API_SURFACE_FORMAT_UNKNOWN;
     }
 }
 
@@ -390,11 +408,25 @@ static void layouts(VkCommandBuffer cb, bool to_read)
         b[i].image = images[i];
         b[i].srcStageMask = b[i].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         b[i].srcAccessMask = b[i].dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        b[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        b[i].newLayout = (i == 3 || !to_read) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        if (i == 3) {
+            b[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        } else if (to_read) {
+            b[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        } else {
+            b[i].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
         b[i].subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (i == 1 && (g_frame.depth_format == VK_FORMAT_D32_SFLOAT || g_frame.depth_format == VK_FORMAT_D24_UNORM_S8_UINT))
-            b[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (i == 1) {
+            if (g_frame.depth_format == VK_FORMAT_D32_SFLOAT)
+                b[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            else if (g_frame.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT || g_frame.depth_format == VK_FORMAT_D24_UNORM_S8_UINT)
+                b[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
     }
     VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 4, .pImageMemoryBarriers = b};
     vkCmdPipelineBarrier2(cb, &d);
@@ -405,26 +437,36 @@ static bool fsr_evaluate(void *ctx, const TemporalInputs *in)
     (void)ctx;
     if (!g_ctx.context || !in || !g_frame.cb || !g_frame.color || !g_frame.depth || !g_frame.motion || !g_frame.output)
         return false;
+    uint32_t cw = g_frame.color_w ? g_frame.color_w : in->render_w;
+    uint32_t ch = g_frame.color_h ? g_frame.color_h : in->render_h;
+    uint32_t dw = g_frame.depth_w ? g_frame.depth_w : cw;
+    uint32_t dh = g_frame.depth_h ? g_frame.depth_h : ch;
+    uint32_t mw = g_frame.motion_w ? g_frame.motion_w : cw;
+    uint32_t mh = g_frame.motion_h ? g_frame.motion_h : ch;
+    uint32_t ow = g_frame.output_w ? g_frame.output_w : in->display_w;
+    uint32_t oh = g_frame.output_h ? g_frame.output_h : in->display_h;
     layouts(g_frame.cb, true);
     struct ffxDispatchDescUpscale d;
     memset(&d, 0, sizeof d);
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     d.commandList = g_frame.cb;
-    d.color = resource(g_frame.color, g_frame.color_format, in->render_w, in->render_h,
+    d.color = resource(g_frame.color, g_frame.color_format, cw, ch,
                        FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
-    d.depth = resource(g_frame.depth, g_frame.depth_format, in->render_w, in->render_h,
+    d.depth = resource(g_frame.depth, g_frame.depth_format, dw, dh,
                        FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_DEPTHTARGET);
-    d.motionVectors = resource(g_frame.motion, g_frame.motion_format, in->render_w, in->render_h,
+    d.motionVectors = resource(g_frame.motion, g_frame.motion_format, mw, mh,
                                FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
-    d.output = resource(g_frame.output, g_frame.output_format, in->render_w, in->render_h,
+    d.output = resource(g_frame.output, g_frame.output_format, ow, oh,
                         FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
-    d.jitterOffset = (struct FfxApiFloatCoords2D){in->jitter_x, in->jitter_y};
+    d.jitterOffset = g_frame.has_jitter
+        ? (struct FfxApiFloatCoords2D){g_frame.jitter_x, g_frame.jitter_y}
+        : (struct FfxApiFloatCoords2D){in->jitter_x, in->jitter_y};
     d.motionVectorScale = (struct FfxApiFloatCoords2D){1.0f, 1.0f};  // motion is already in render pixels, jitter removed
     d.renderSize = (struct FfxApiDimensions2D){in->render_w, in->render_h};
-    d.upscaleSize = (struct FfxApiDimensions2D){g_frame.output_w, g_frame.output_h};
+    d.upscaleSize = (struct FfxApiDimensions2D){ow, oh};
     d.frameTimeDelta = in->frame_ms;
     d.preExposure = 1.0f;
-    d.reset = in->reset;
+    d.reset = in->reset || g_frame.force_reset;
     d.cameraNear = g_frame.near_z;
     d.cameraFar = g_frame.far_z;
     d.cameraFovAngleVertical = g_frame.fov_y;
