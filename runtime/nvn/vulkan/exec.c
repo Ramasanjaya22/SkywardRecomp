@@ -26,6 +26,7 @@
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../temporal.h"
+#include "fsr.h"
 #include "../../settings.h"
 
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
@@ -1276,6 +1277,7 @@ void vk_exec_init(void) {
     }
     rec_set_pipe_resolver(pipe_resolve);
     rec_init(prof != 0);
+    fsr_init(g_vk.dev, g_vk.phys);  // optional AMD DLLs: probe once, before the menu opens
 }
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
@@ -1721,9 +1723,10 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
 static struct { bool valid, stale, flip, minus_one; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf; } mot_cap;
+static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
 static bool motion_on(void) {
     if (mot_on < 0) { const char *e = getenv("LARECOMP_VK_MOTION"); mot_on = e && atoi(e) != 0; }
-    return mot_on;
+    return mot_on || fsr_wanted();  // temporal FSR needs the camera motion too
 }
 // u: the scene camera UBO (view u[0..15], view-projection u[32..47]); vx..vh and zn, zf as set_viewport got them
 static void motion_capture(const float *u, float vx, float vy, float vw, float vh, float zn, float zf, TexBackend *color,
@@ -3595,7 +3598,8 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // and widescreen's view keep the game's matrices. Only an upscaler that accumulates frames should turn it on.
     static int jitter = -1;
     if (jitter < 0) { const char *e = getenv("LARECOMP_VK_JITTER"); jitter = e && atoi(e) != 0; }
-    if (jitter && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO, as widescreen_scene_ubo reads it)
+    bool j = jitter || fsr_wanted();  // (the FSR row needs jitter; the switch alone stays optional)
+    if (j && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO, as widescreen_scene_ubo reads it)
         extern uint64_t vk_frame_counter(void);
         float u[80];
         memcpy(u, (const void *)(uintptr_t)r.addr, sizeof u);
@@ -6873,9 +6877,9 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 }
 
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
-// 3, 4: FSR EASU / RCAS, 5: the motion vectors (R16G16 float, motion_run).
+// 3, 4: FSR EASU / RCAS, 5: the motion vectors (R16G16 float, motion_run), 6: the temporal FSR output.
 static TexBackend *post_image(int i, uint32_t w, uint32_t h) {
-    static TexBackend img[6];
+    static TexBackend img[7];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -7168,16 +7172,25 @@ static void motion_run(VkCommandBuffer cb, TexBackend *b) {
 // size in the window (its crop is drawn into the viewport).
 static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
     VkImageView v = raw_view(b);
+    TexBackend *scene = b;  // the image the upscaler reads (SMAA's output when that pass runs)
     bool smaa = g_settings.antialias == AA_SMAA;
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
     if (oh > 16384) oh = 16384;
     uint32_t cw = (uint32_t)lroundf(b->width * fx), ch = (uint32_t)lroundf(b->height * fy);  // (the contents' size)
-    bool fsr = g_settings.upscaler == UPSCALE_FSR1 && (ow > cw + 1 || oh > ch + 1);  // (an upscale only)
-    bool sharp = g_settings.sharpen && !fsr;  // FSR 1 already sharpened its own output
-    *upscaled = fsr;
+    bool upscale = ow > cw + 1 || oh > ch + 1;
+    // Temporal FSR needs the game's camera motion and a 32-bit depth. Anything else falls back to FSR 1.
+    bool temporal_ok = g_settings.upscaler == UPSCALE_FSR && upscale && fsr_available() && mot_cap.valid &&
+                       !mot_cap.stale && mot_cap.color == b && mot_cap.depth &&
+                       (mot_cap.depth->format == VK_FORMAT_D32_SFLOAT || mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
+                       !mot_cap.minus_one;
+    bool temporal_fsr = temporal_ok;
+    bool fsr = upscale && (g_settings.upscaler == UPSCALE_FSR1 ||
+                           (g_settings.upscaler == UPSCALE_FSR && !temporal_ok));
+    bool sharp = g_settings.sharpen && !fsr && !temporal_fsr;  // FSR 1 already sharpened its own output
+    *upscaled = fsr || temporal_fsr;
     bool mot = motion_on();  // (the motion pass runs after the suspend, below)
-    if (!smaa && !fsr && !sharp && !mot) return v;
+    if (!smaa && !fsr && !temporal_fsr && !sharp && !mot) return v;
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
@@ -7201,6 +7214,43 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         post_pass(cb, "smaa_blend.frag", bi, 2, out, m, false);
         post_area_w = post_area_h = 0;
         v = post_view(out);
+        scene = out;
+    }
+    if (temporal_fsr) {
+        static TemporalChain chain;
+        const TemporalEngine *eng = fsr_engine();
+        if (!chain.engine && eng) temporal_chain_init(&chain, eng);
+        if (chain.engine) {
+            static uint64_t last_ns;
+            uint64_t now = SDL_GetTicksNS();
+            float ms = last_ns ? (float)((now - last_ns) / 1000000.0) : 1000.0f / 60.0f;
+            last_ns = now;
+            if (!(ms > 0.0f) || ms > 1000.0f) ms = 1000.0f / 60.0f;
+            FsrFrame ff;
+            memset(&ff, 0, sizeof ff);
+            ff.cb = cb;
+            ff.color = scene->image; ff.color_format = scene->format;
+            ff.color_w = scene->width; ff.color_h = scene->height;
+            ff.depth = mot_cap.depth->image; ff.depth_format = mot_cap.depth->format;
+            TexBackend *mv = post_image(5, b->width, b->height);
+            ff.motion = mv->image; ff.motion_format = mv->format;
+            TexBackend *tfo = post_image(6, ow, oh);
+            ff.output = tfo->image; ff.output_format = tfo->format;
+            ff.output_w = ow; ff.output_h = oh;
+            double zn = 0.1, zf = 100.0, fov = 1.0;
+            fsr_camera_planes(mot_cap.vp, mot_cap.view, &zn, &zf, &fov);  // fallback: typical SS camera planes
+            ff.near_z = (float)zn; ff.far_z = (float)zf; ff.fov_y = (float)fov;
+            fsr_set_frame(&ff);
+            TemporalInputs ti;
+            if (temporal_chain_frame(&chain, scene->width, scene->height, ow, oh, false, false,
+                                     mot_cap.view, ms, &ti)) {
+                v = post_view(tfo);
+            } else {
+                // No context this frame: FSR 1 below keeps the image upscaled, so there is no black frame.
+                temporal_fsr = false;
+                fsr = upscale;
+            }
+        } else temporal_fsr = false;
     }
     if (fsr) {
         float iw = (float)cw, ih = (float)ch;  // (EASU fetches texels of the contents: a larger texture needs no uv scale)
@@ -7226,11 +7276,12 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     {
         static uint32_t piw, pih, pow_, poh;
         static int psm = -1, pfs = -1;
-        static int psh = -1;
-        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs || sharp != psh)
-            LOG("[post] %ux%u%s%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "",
-                sharp ? " rcas" : "", ow, oh);
-        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = sharp;
+        static int psh = -1, ptf = -1;
+        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs ||
+            sharp != psh || temporal_fsr != ptf)
+            LOG("[post] %ux%u%s%s%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "",
+                temporal_fsr ? " fsr-temporal" : "", sharp ? " rcas" : "", ow, oh);
+        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = sharp; ptf = temporal_fsr;
     }
     return v;
 }

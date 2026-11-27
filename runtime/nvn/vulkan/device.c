@@ -15,6 +15,7 @@
 #include "../rqueue.h"
 #include "pcache_policy.h"
 #include "vk.h"
+#include "fsr.h"
 #include "record.h"
 #include "../output_scale.h"
 #include "../renderer.h"
@@ -1292,6 +1293,7 @@ void backend_quit(void) {
     if (!g_vk.dev) return;
     if (trace) LOG("[vk] quit: waiting for the GPU\n");
     vkDeviceWaitIdle(g_vk.dev);
+    fsr_shutdown();  // save FSR's own pipeline cache and unload AMD's DLLs
     if (trace) LOG("[vk] quit: saving the pipeline cache\n");
     vk_pipeline_cache_save();
 }
