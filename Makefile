@@ -124,7 +124,11 @@ endif
 # as before. After the platform endif: GENFLAGS is final here. GENFLAGS is -O2 at every level today, so the subst is a
 # no-op now (it only matters if the base level becomes -O0 again); it goes into both ids below either way, so a flag
 # change never leaves a stale library. HOT_OBJ: $(filter) takes only one %, hence the foreach.
+# The ids hash DISTINCT effective flags, not two copies of the same list: at BASE GENFLAGS_HOT equals GENFLAGS, so
+# hashing both changes GAMELIB_BASE_ID and makes build_cache_open drop every object for no code change. Appending only
+# flags that differ keeps the old id (and its cached objects) now, and still invalidates when hot flags really differ.
 GENFLAGS_HOT := $(subst -O0,-O2,$(GENFLAGS))
+GENFLAGS_ID  := $(strip $(GENFLAGS) $(filter-out $(GENFLAGS),$(GENFLAGS_HOT)))
 HOT_OBJ      := $(foreach o,$(GEN_OBJ),$(if $(findstring _hot_,$(notdir $(o))),$(o)))
 
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
@@ -132,7 +136,7 @@ HOT_OBJ      := $(foreach o,$(GEN_OBJ),$(if $(findstring _hot_,$(notdir $(o))),$
 GAMELIB_SRCS := tools/game_addresses.py runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_v*.h) tools/gen.py tools/genopt.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
                 tools/simd_c.py tools/rando/patch_variants.json tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
-GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS) $(GENFLAGS_HOT)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS_ID)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The library's own id adds the game's main build ID (what `make gen` generated from: $(GEN)/main/main_build_id.txt),
 # so game code for another game version is never loaded (runtime/gamelib.h gamelib_full_id)
 GAMELIB_BUILD := $(shell cut -c1-16 $(GEN)/main/main_build_id.txt 2>/dev/null)
@@ -141,7 +145,7 @@ GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)
 # base keeps the start screen's earlier build pieces: only the pieces whose generated C changed are compiled again
 # (runtime/gamebuild.c). Another base: everything is compiled again.
 GAMELIB_BASE_SRCS := runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/fetch_zig.sh
-GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GENFLAGS_HOT) $(GAMELIB_SHARED)') | \
+GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS_ID) $(GAMELIB_SHARED)') | \
                      (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 
 RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)))
