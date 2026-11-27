@@ -132,11 +132,12 @@ jobs:
           python3 tools/test_zr_tap.py
           python3 tools/test_mouse_sword.py
           make test_texpack
-      - name: Mod browser (JSON, install mapper, HTTPS transport)
+      - name: Mod browser (JSON, install mapper, HTTPS transport, safe zip)
         run: |
           python3 tools/test_mods_json.py
           python3 tools/test_mods_install.py
           python3 tools/test_mods_http.py
+          python3 tools/test_zip_safe.py
       # (the same programs as vertex / fragment / compute GLSL -> glslc -> spirv-val, Vulkan 1.3; the shipped shader
       # list is only hashes of the game's shaders, so these synthetic programs stand in for it)
       - name: Shader translator SPIR-V validation (Vulkan 1.3)

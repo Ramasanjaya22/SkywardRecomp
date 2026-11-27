@@ -22,7 +22,7 @@ static int g_npacks;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
 static int cmp_pack(const void *a, const void *b) {
-    return strcmp(((const PackFile *)a)->name, ((const PackFile *)b)->name);
+    return strcasecmp(((const PackFile *)a)->name, ((const PackFile *)b)->name);
 }
 
 static void scan_packs(void) {
@@ -58,6 +58,19 @@ void texpack_packs_init(void) {
 
 bool texpack_packs_enabled(void) { texpack_packs_init(); return g_npacks > 0; }
 
+bool texpack_packs_has_size(uint32_t w, uint32_t h, uint32_t d) {
+    texpack_packs_init();
+    if (!g_packs || !g_npacks) return false;
+    char tag[64];
+    int tlen = snprintf(tag, sizeof tag, "_%ux%ux%u", (unsigned)w, (unsigned)h, (unsigned)d);
+    if (tlen <= 0) return true;
+    for (int i = 0; i < g_npacks; i++) {
+        const char *hit = strstr(g_packs[i].name, tag);
+        if (hit && (hit[tlen] == '.' || hit[tlen] == '_')) return true;
+    }
+    return false;
+}
+
 void texpack_packs_name(char *out, size_t n, uint32_t target,
                         const uint64_t hash[2], uint32_t w, uint32_t h, uint32_t d) {
     const char *prefix = "tex";
@@ -79,7 +92,7 @@ const char *texpack_packs_find(const char *name) {
     int lo = 0, hi = g_npacks - 1;
     while (lo <= hi) {
         int mid = lo + (hi - lo) / 2;
-        int c = strcmp(g_packs[mid].name, name);
+        int c = strcasecmp(g_packs[mid].name, name);
         if (c == 0) return g_packs[mid].path;
         if (c < 0) lo = mid + 1; else hi = mid - 1;
     }
@@ -183,7 +196,7 @@ bool texpack_packs_png_load(const char *path, TexPackPng *out) {
         uint8_t *row = raw + (size_t)y * (stride + 1);
         int ft = row[0];
         for (size_t x = 0; x < stride; x++) {
-            uint8_t a = x >= (size_t)bpp ? row[x - bpp] : 0;
+            uint8_t a = x >= (size_t)bpp ? row[1 + x - bpp] : 0;
             uint8_t b = y ? raw[(size_t)(y - 1) * (stride + 1) + 1 + x] : 0;
             uint8_t c = (y && x >= (size_t)bpp) ? raw[(size_t)(y - 1) * (stride + 1) + 1 + x - bpp] : 0;
             uint8_t v = row[1 + x];
@@ -214,6 +227,7 @@ void texpack_packs_png_free(TexPackPng *p) {
 
 const uint8_t *texpack_packs_png_sample(const TexPackPng *p, uint32_t w, uint32_t h) {
     if (!p || !p->rgba || !w || !h) return NULL;
+    if (w == p->w && h == p->h) return p->rgba;
     static uint8_t *px;
     static size_t cap;
     size_t need = (size_t)w * h * 4;
