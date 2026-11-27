@@ -619,15 +619,39 @@ static void upload_pending(TexBackend *b) {
 }
 
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
+// Temporary diagnostic: LARECOMP_TEXPACK_DUMP_HASH=1 logs the Kenji-NX name the runtime computes for each texture,
+// so a pack that "doesn't load" can be compared against the filenames in textures/. Off by default.
+static bool dump_hash_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_TEXPACK_DUMP_HASH");
+        on = e && *e && strcmp(e, "0") ? 1 : 0;
+    }
+    return on != 0;
+}
+static void dump_hash_name(const char *name, uint64_t guest_hash, NvnTexture *t) {
+    enum { MAX_DUMP = 2048 };
+    static uint32_t seen[MAX_DUMP];
+    static uint64_t hashes[MAX_DUMP];
+    for (int i = 0; i < MAX_DUMP; i++) {
+        if (!__sync_bool_compare_and_swap(&seen[i], 0, 1)) continue;
+        hashes[i] = guest_hash;
+        fprintf(stderr, "[texpack-dump] %s fmt=%u %ux%u guest=%016llx\n", name,
+                (unsigned)t->format, t->layout.width, t->layout.height,
+                (unsigned long long)guest_hash);
+        return;
+    }
+}
 // Kenji-NX identity (MIT): XXH3-128 of the fully linearized guest texture, all levels and layers.
 static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
+    bool dump = dump_hash_enabled();
     if (b->pack_checked && b->pack_data_hash == guest_hash) return b->pack != NULL;
-    if (!texpack_packs_enabled()) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
+    if (!texpack_packs_enabled() && !dump) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
     if (b->pack) { texpack_packs_dds_free((TexPackDds *)b->pack); free(b->pack); b->pack = NULL; }
     if (b->pack_png) { texpack_packs_png_free((TexPackPng *)b->pack_png); free(b->pack_png); b->pack_png = NULL; }
     b->pack_checked = true;
     b->pack_data_hash = guest_hash;
-    if (b->astc_bw) return false;  // no BCn pack can replace an ASTC upload in v1
+    if (b->astc_bw && !dump) return false;  // no BCn pack can replace an ASTC upload in v1
 
     VkFmt mf = fmt_of(t->format);
     uint8_t bc = 0;
@@ -640,7 +664,7 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK: bc = 7; break;
     default: break;
     }
-    if (!bc) return false;
+    if (!bc && !dump) return false;
 
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
@@ -679,6 +703,8 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     char name[256];
     uint32_t d = (t->layout.depth ? t->layout.depth : 1) * (t->layout.layers ? t->layout.layers : 1);
     texpack_packs_name(name, sizeof name, t->target, hash, t->layout.width, t->layout.height, d);
+    if (dump) dump_hash_name(name, guest_hash, t);
+    if (b->astc_bw || !bc) return false;  // diagnostic only: these cannot take a pack in v1
     const char *path = texpack_packs_find(name);
     if (!path) {  // KenjiNX also writes a level/slice-suffixed name for level 0, slice 0
         char sliced[256];

@@ -1,0 +1,45 @@
+// Mod browser state shared by the launcher's Mods page and the in-game menu's Mods tab. Network work runs on one
+// worker thread; the UI only reads a copied snapshot, so no ImGui call ever waits on a download.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { MODS_UI_MAX_BROWSE = 32, MODS_UI_MAX_INSTALLED = 64 };
+
+typedef struct {
+    char name[128];    // stable install key
+    char title[160];
+    char file[256];
+    char url[512];
+    int id, file_id;
+    int type;
+    bool installed, enabled;
+} ModsUiItem;
+
+typedef struct {
+    ModsUiItem browse[MODS_UI_MAX_BROWSE], installed[MODS_UI_MAX_INSTALLED];
+    int browse_n, installed_n;
+    int selected;       // index into browse, set by the UI
+    bool busy;
+    uint64_t done, total;
+    char status[256];   // current step or last result
+    char error[256];    // plain reason for the last failure
+} ModsSnapshot;
+
+void mods_manager_init(const char *data_root);
+void mods_manager_refresh(void);          // fetch the GameBanana list
+void mods_manager_install(int index);     // one-click download + unpack + install of a browse item
+void mods_manager_cancel(void);           // cancels the active download (not a half-done install)
+void mods_manager_toggle(const char *name, bool enabled);
+void mods_manager_remove(const char *name);
+void mods_manager_snapshot(ModsSnapshot *out);
+bool mods_manager_busy(void);
+
+#ifdef __cplusplus
+}
+#endif

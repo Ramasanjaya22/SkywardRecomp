@@ -27,6 +27,7 @@
 #include "option_rows.h"
 #include "palette.h"
 #include "mods.h"
+#include "mods/mods_manager.h"
 #include "extract_current.h"
 #include "osk.h"
 #include "pad_nav.h"
@@ -1308,30 +1309,77 @@ static int g_refocus = MAIN;  // back on the main page: select the item of the p
 ModsSource g_mods_source = {false};
 const char *mods_not_available() { return "Mods need network. Mods will appear here when available."; }
 
-// Browse-tab body, shared with the in-game menu's Mods tab (runtime/ui/menu.mm). No network yet: a greyed row shows
-// the layout without claiming a mod exists. The caller owns the surrounding frame and close/back handling.
+// Browse + Installed tabs, shared by the launcher's Mods page and the in-game menu's Mods tab. The worker thread
+// owns the network and file work; the caller owns the surrounding frame and close/back handling.
 void mods_tab_draw(float sc) {
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Browse");
-    ImGui::Spacing();
+    (void)sc;
+    static bool inited = false;
+    if (!inited && rt_data_root()) { mods_manager_init(rt_data_root()); inited = true; }
+    static int page = 0;  // 0 Browse, 1 Installed
     static char mods_search[128] = "";
-    ImGui::InputTextWithHint("##mods_search", "Search", mods_search, sizeof mods_search);
-    if (!g_mods_source.available) {
+    ModsSnapshot snap;
+    mods_manager_snapshot(&snap);
+    g_mods_source.available = snap.browse_n > 0;
+
+    if (ImGui::Button("Browse")) page = 0;
+    ImGui::SameLine();
+    if (ImGui::Button("Installed")) page = 1;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(snap.busy);
+    if (ImGui::Button("Refresh")) mods_manager_refresh();
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+
+    if (snap.error[0]) ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.55f, 1), "%s", snap.error);
+    if (snap.busy) {
+        ImGui::TextWrapped("%s", snap.status);
+        float frac = snap.total ? (float)((double)snap.done / (double)snap.total) : 0.0f;
+        ImGui::ProgressBar(frac, ImVec2(-1, 0));
+        if (ImGui::Button("Cancel")) mods_manager_cancel();
         ImGui::Spacing();
-        ImGui::TextWrapped("%s", mods_not_available());
+    }
+    if (page == 0) {
+        ImGui::InputTextWithHint("##mods_search", "Search", mods_search, sizeof mods_search);
+        std::string needle = mods_search;
+        for (char &c : needle) c = (char)tolower((unsigned char)c);
+        ImGui::BeginChild("##mods_browse", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+        if (!snap.browse_n && !snap.busy) ImGui::TextDisabled("Press Refresh to load mods.");
+        for (int i = 0; i < snap.browse_n; i++) {
+            const ModsUiItem &m = snap.browse[i];
+            std::string title = m.title;
+            for (char &c : title) c = (char)tolower((unsigned char)c);
+            if (!needle.empty() && title.find(needle) == std::string::npos) continue;
+            ImGui::BeginGroup();
+            ImGui::TextWrapped("%s", m.title);
+            ImGui::TextDisabled("%s", m.file);
+            if (m.installed) ImGui::TextColored(ImVec4(0.70f, 0.86f, 0.70f, 1), "Installed");
+            ImGui::EndGroup();
+            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 100 * sc);
+            ImGui::BeginDisabled(snap.busy || m.installed);
+            if (ImGui::Button((std::string("Install##") + std::to_string(i)).c_str(), ImVec2(96 * sc, 0)))
+                mods_manager_install(i);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+        }
+        ImGui::EndChild();
+    } else {
+        ImGui::BeginChild("##mods_installed", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+        if (!snap.installed_n) ImGui::TextDisabled("No mods installed.");
+        for (int i = 0; i < snap.installed_n; i++) {
+            const ModsUiItem &m = snap.installed[i];
+            ImGui::TextWrapped("%s%s", m.title, m.enabled ? "" : " (off)");
+            ImGui::TextDisabled("%s", m.name);
+            ImGui::BeginDisabled(snap.busy);
+            if (ImGui::Button((std::string(m.enabled ? "Turn off##" : "Turn on##") + m.name).c_str()))
+                mods_manager_toggle(m.name, !m.enabled);
+            ImGui::SameLine();
+            if (ImGui::Button((std::string("Remove##") + m.name).c_str())) mods_manager_remove(m.name);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+        }
+        ImGui::EndChild();
         ImGui::Spacing();
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float thumb = 64 * sc;
-        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + thumb, p.y + thumb), IM_COL32(70, 75, 95, 120), 6 * sc);
-        ImGui::Dummy(ImVec2(thumb, 0));
-        ImGui::SameLine();
-        ImGui::BeginGroup();
-        ImGui::TextDisabled("No mods loaded");
-        ImGui::TextDisabled("Mod list needs network");
-        ImGui::EndGroup();
-        ImGui::Spacing();
-        ImGui::BeginDisabled();
-        ImGui::Button("Install");
-        ImGui::EndDisabled();
+        ImGui::TextDisabled("Enable, disable and install need a game restart.");
     }
 }
 
@@ -2905,6 +2953,8 @@ extern "C" void launcher_run(const char *root) {
                     menu_tabs_focus_tab(10);  // Settings opens straight on the Saves tab
                     page = SETTINGS;
                 }
+                if (g_refocus == MODS) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
+                if (link("MODS", true)) page = MODS;
                 {  // a newer release opens its page; otherwise the row asks GitHub again
                     pthread_mutex_lock(&g_update_lock);
                     std::string upd = g_update_tag;
