@@ -119,12 +119,20 @@ GAMELIB_LDFLAGS := -shared -fuse-ld=lld $(B)/skywardrecomp.dll.a
 GAMELIB_SHARED := -shared  # (+ the import library: runtime/gamebuild.c)
 endif
 
+# GENFLAGS_HOT: the profile-listed hot functions (`make gen` passes --hot build/hot_funcs.txt when it exists:
+# runtime/hotsample.c, tools/perf_sweep.py) are written to <name>_hot_NNN.c and built with it, the rest with GENFLAGS
+# as before. After the platform endif: GENFLAGS is final here. GENFLAGS is -O2 at every level today, so the subst is a
+# no-op now (it only matters if the base level becomes -O0 again); it goes into both ids below either way, so a flag
+# change never leaves a stale library. HOT_OBJ: $(filter) takes only one %, hence the foreach.
+GENFLAGS_HOT := $(subst -O0,-O2,$(GENFLAGS))
+HOT_OBJ      := $(foreach o,$(GEN_OBJ),$(if $(findstring _hot_,$(notdir $(o))),$(o)))
+
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is rebuilt by the start screen, never loaded.
 GAMELIB_SRCS := tools/game_addresses.py runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_v*.h) tools/gen.py tools/genopt.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
                 tools/simd_c.py tools/rando/patch_variants.json tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
-GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS) $(GENFLAGS_HOT)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The library's own id adds the game's main build ID (what `make gen` generated from: $(GEN)/main/main_build_id.txt),
 # so game code for another game version is never loaded (runtime/gamelib.h gamelib_full_id)
 GAMELIB_BUILD := $(shell cut -c1-16 $(GEN)/main/main_build_id.txt 2>/dev/null)
@@ -133,7 +141,7 @@ GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)
 # base keeps the start screen's earlier build pieces: only the pieces whose generated C changed are compiled again
 # (runtime/gamebuild.c). Another base: everything is compiled again.
 GAMELIB_BASE_SRCS := runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/fetch_zig.sh
-GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GAMELIB_SHARED)') | \
+GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GENFLAGS_HOT) $(GAMELIB_SHARED)') | \
                      (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 
 RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)))
@@ -165,6 +173,7 @@ tools-venv:
 	"$$v" -c 'import lz4, capstone, unicorn, cryptography' 2>/dev/null || \
 	    "$$v" -m pip install -q $(TOOLS_PKGS) || echo "tools-venv: pip install $(TOOLS_PKGS) failed (offline?)"
 
+$(HOT_OBJ): GENFLAGS := $(GENFLAGS_HOT)  # (only _hot_ objects match HOT_OBJ)
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@
@@ -253,7 +262,7 @@ PY := $(firstword $(wildcard tools/venv/bin/python) $(wildcard tools/venv/Script
 
 gen:
 	cd tools && ../$(PY) gen.py sdk ../extracted/exefs/sdk 0x7040000000 ../$(GEN)/sdk --hle ../runtime/hle/hle_symbols.txt $(GENSIMD)
-	cd tools && ../$(PY) gen.py main ../extracted/exefs/main 0x7000000000 ../$(GEN)/main $(GENSIMD)
+	cd tools && ../$(PY) gen.py main ../extracted/exefs/main 0x7000000000 ../$(GEN)/main $(GENSIMD) $(if $(wildcard build/hot_funcs.txt),--hot ../build/hot_funcs.txt)
 
 gen-objs: $(GEN_OBJ)
 

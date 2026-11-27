@@ -644,6 +644,14 @@ def write_if_changed(path, text):
         f.write(text)
 
 
+def split_hot(order, hot, size_of, max_bytes):
+    """(the listed functions that go to <name>_hot_NNN.c, the rest, listed addresses that are no function of `order`),
+    both parts in `order`'s order. A listed function whose C is over max_bytes stays with the rest: its file would
+    take too long to compile at -O2. An unknown size keeps it cold."""
+    chosen = {a for a in order if a in hot and size_of.get(a, max_bytes + 1) <= max_bytes}
+    return ([a for a in order if a in chosen], [a for a in order if a not in chosen], len(hot - set(order)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('name')
@@ -655,6 +663,8 @@ def main():
     ap.add_argument('--chunk-bytes', type=int, default=1500000)  # and about this much C (even compile times)
     ap.add_argument('--big-fn', type=int, default=100000)  # bytes of C from which a function gets its own file
     ap.add_argument('--noopt-fn', type=int, default=NOOPT_FN)  # bytes of C from which a function stays -O0 (GEN_BIG)
+    ap.add_argument('--hot')  # a profile list: its functions go to <name>_hot_NNN.c (Makefile: built at GENFLAGS_HOT)
+    ap.add_argument('--hot-max-bytes', type=int, default=100000)  # bytes of C above which a listed function stays cold
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--simd', choices=('asm', 'c'),
                     default='asm' if platform.machine().lower() in ('arm64', 'aarch64') else 'c')
@@ -738,48 +748,81 @@ def main():
     order = sorted(entries)
     if args.limit:
         order = order[:args.limit]
-    nchunks = 0
-    ci = 0
-    pending = None  # (address, lines, refs) of a big function that starts the next file
+    emitted = {}  # (lines, refs) of a listed function: emitted once to size its C, then kept for its file
     n_big = 0  # (functions left at -O0)
-    while ci < len(order) or pending:
-        body, refs, size, fns = [], set(), 0, []
-        while (pending or ci < len(order)) and len(fns) < args.chunk and size < args.chunk_bytes:
-            if pending:
-                a, lines, r = pending
-                pending = None
-            else:
-                a = order[ci]
-                ci += 1
-                end, labels, tables = entries[a]
-                lines = m.emit_function(a, end, labels, tables, hle)
-                r = getattr(m, '_refs', set())
-                m._refs = set()
-                lines, is_big = mark_big(lines, args.noopt_fn)
-                n_big += is_big
-            n = sum(len(l) + 1 for l in lines)
-            if n > args.big_fn and fns:  # (a big function gets a file of its own: they compile in parallel)
-                pending = (a, lines, r)
-                break
-            body += lines
-            size += n
-            fns.append(a)
-            refs |= r
-            if n > args.big_fn:
-                break
-        path = os.path.join(args.outdir, f'{args.name}_{nchunks:03d}.c')
-        text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
-        text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
-        text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
-        text += ['\n'.join(body), '\n']
-        write_if_changed(path, ''.join(text))
-        nchunks += 1
-        # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
-        print(f'{args.name}: progress {ci}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
-    for fn in os.listdir(args.outdir):  # an earlier run's extra chunks
-        mm = re.fullmatch(re.escape(args.name) + r'_(\d{3})\.c', fn)
-        if mm and int(mm.group(1)) >= nchunks:
-            os.remove(os.path.join(args.outdir, fn))
+
+    def emit(a):
+        nonlocal n_big
+        if a in emitted:
+            return emitted.pop(a)
+        end, labels, tables = entries[a]
+        lines = m.emit_function(a, end, labels, tables, hle)
+        r = getattr(m, '_refs', set())
+        m._refs = set()
+        lines, is_big = mark_big(lines, args.noopt_fn)
+        n_big += is_big
+        return lines, r
+
+    hot_order, cold_order, missing = [], order, 0
+    if args.hot and os.path.exists(args.hot):
+        hot = set()
+        for line in open(args.hot):  # "0x<guest address> <samples>" lines, highest first; others skipped
+            w = line.split()
+            if w and re.fullmatch(r'0x[0-9a-fA-F]+', w[0]):
+                hot.add(int(w[0], 16))
+        size_of = {}
+        for a in order:
+            if a in hot:
+                emitted[a] = emit(a)
+                size_of[a] = sum(len(l) + 1 for l in emitted[a][0])
+        hot_order, cold_order, missing = split_hot(order, hot, size_of, args.hot_max_bytes)
+
+    def write_chunks(work, suffix, progress):
+        """`work`'s functions as <name><suffix>_NNN.c files (the same chunking as always); an earlier run's extra
+        files are removed. Returns the number of files written."""
+        nchunks = 0
+        ci = 0
+        pending = None  # (address, lines, refs) of a big function that starts the next file
+        while ci < len(work) or pending:
+            body, refs, size, fns = [], set(), 0, []
+            while (pending or ci < len(work)) and len(fns) < args.chunk and size < args.chunk_bytes:
+                if pending:
+                    a, lines, r = pending
+                    pending = None
+                else:
+                    a = work[ci]
+                    ci += 1
+                    lines, r = emit(a)
+                n = sum(len(l) + 1 for l in lines)
+                if n > args.big_fn and fns:  # (a big function gets a file of its own: they compile in parallel)
+                    pending = (a, lines, r)
+                    break
+                body += lines
+                size += n
+                fns.append(a)
+                refs |= r
+                if n > args.big_fn:
+                    break
+            path = os.path.join(args.outdir, f'{args.name}{suffix}_{nchunks:03d}.c')
+            text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+            text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
+            text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
+            text += ['\n'.join(body), '\n']
+            write_if_changed(path, ''.join(text))
+            nchunks += 1
+            if progress:  # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
+                print(f'{args.name}: progress {ci}/{len(work)} files {nchunks}', file=sys.stderr, flush=True)
+        for fn in os.listdir(args.outdir):  # an earlier run's extra chunks
+            mm = re.fullmatch(re.escape(args.name + suffix) + r'_(\d{3})\.c', fn)
+            if mm and int(mm.group(1)) >= nchunks:
+                os.remove(os.path.join(args.outdir, fn))
+        return nchunks
+
+    nhot = write_chunks(hot_order, '_hot', False)  # (without --hot: removes an earlier run's hot files)
+    nchunks = write_chunks(cold_order, '', True)
+    if args.hot:
+        print(f'{args.name}: hot {len(hot_order)} functions in {nhot} files, {missing} addresses not found',
+              file=sys.stderr)
     import io
     with io.StringIO() as f:
         f.write('#include "cpu.h"\n')
