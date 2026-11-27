@@ -766,10 +766,11 @@ def main():
     hot_order, cold_order, missing = [], order, 0
     if args.hot and os.path.exists(args.hot):
         hot = set()
-        for line in open(args.hot):  # "0x<guest address> <samples>" lines, highest first; others skipped
-            w = line.split()
-            if w and re.fullmatch(r'0x[0-9a-fA-F]+', w[0]):
-                hot.add(int(w[0], 16))
+        with open(args.hot) as f:  # "0x<guest address> <samples>" lines, highest first; others skipped
+            for line in f:
+                w = line.split()
+                if w and re.fullmatch(r'0x[0-9a-fA-F]+', w[0]):
+                    hot.add(int(w[0], 16))
         size_of = {}
         for a in order:
             if a in hot:
@@ -839,7 +840,7 @@ def main():
     if args.name == 'main':  # (what this code was generated from: the Makefile's game code library id, GAMELIB_BUILD_ID)
         write_if_changed(os.path.join(args.outdir, 'main_build_id.txt'), game_addresses.VERSIONS[version][1] + '\n')
     print(f'{args.name}: {n_big} of {len(order)} functions over {args.noopt_fn} bytes stay -O0 (GEN_BIG)', file=sys.stderr)
-    print(f'{args.name}: wrote {nchunks} chunks, {time.time() - t0:.0f}s total', file=sys.stderr)
+    print(f'{args.name}: wrote {nhot + nchunks} chunks, {time.time() - t0:.0f}s total', file=sys.stderr)
 
 
 if __name__ == '__main__':
