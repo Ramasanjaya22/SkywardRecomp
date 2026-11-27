@@ -232,6 +232,9 @@ jobs:
       - name: Shader translator instruction semantics
         run: tools/test_translate_ops.sh
 
+  # Windows ARM64 is not a CI job: no stable ARM64 runner and no LGPL FFmpeg cross prefix here. Local cross build:
+  # tools/setup_windows_arm64.sh, then make ARCH=aarch64 SYSROOT=$PWD/build/win-arm64-sysroot/clangarm64 -j.
+  # See docs/BUILD-windows.md. A permanently red job is worse than a documented gap.
   windows:
     runs-on: windows-2022
     defaults:

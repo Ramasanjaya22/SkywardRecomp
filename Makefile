@@ -27,6 +27,23 @@ endif
 GENSIMD  := --simd $(if $(filter aarch64,$(ARCH)),asm,c)
 endif
 
+# Windows: same split as Linux. UCRT64 on x64 cross-builds ARM64 with --target=aarch64-windows-gnu; a clangarm64
+# shell builds natively. The generator and helpers stay on the host machine either way, so GENSIMD follows the target.
+ifeq ($(PLATFORM),windows)
+HOSTARCH := $(patsubst arm64,aarch64,$(shell uname -m))
+ARCH     ?= $(HOSTARCH)
+ifneq ($(ARCH),$(HOSTARCH))
+CROSS    := --target=$(ARCH)-windows-gnu $(if $(SYSROOT),--sysroot=$(SYSROOT))
+# MinGW-w64 sysroots have no libgcc; use compiler-rt and the clang builtin headers copied by setup_windows_arm64.sh.
+ifneq ($(filter aarch64,$(ARCH)),)
+CROSS    += --rtlib=compiler-rt $(if $(SYSROOT),-resource-dir=$(SYSROOT)/lib/clang/$(shell clang -dumpversion 2>/dev/null | cut -d. -f1))
+endif
+GEN      := generated-$(ARCH)
+B        ?= build/$(ARCH)
+endif
+GENSIMD  := --simd $(if $(filter aarch64,$(ARCH)),asm,c)
+endif
+
 # B: build dir. MACOS_MIN: oldest macOS to run on (default: this one). DEPS: prefix with SDL3 / FFmpeg instead of
 # Homebrew's (make deps). `make app` sets all three (build/mac15, 15.0, build/deps); plain `make` uses none.
 B         ?= build
@@ -101,14 +118,16 @@ EXE      := $(B)/skywardrecomp.exe
 DEPINC   := $(if $(DEPS),-I$(DEPS)/include)
 OSFLAGS  := -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
             $(if $(RELEASE),-DLARECOMP_ZIP_BUILD)  # (the log's [info] line: the release zip)
-GENARCH  ?= -march=x86-64-v3  # AVX2 + FMA for the lifted FP/SIMD code (simd.h); override for older CPUs
+GENARCH  ?= $(if $(filter aarch64,$(ARCH)),-mcpu=generic,-march=x86-64-v3)  # x64: AVX2 + FMA for the lifted FP/SIMD code (simd.h); ARM64: a valid clang CPU, never -march=x86-64-v3
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
-LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
+LDFLAGS  := -fuse-ld=lld $(if $(filter aarch64,$(ARCH)),-stdlib=libc++) -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
             -lvulkan-1 -lws2_32 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lz \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows -Wl$(comma)--strip-debug)  # release: no console window (log -> skywardrecomp.log + skywardrecomp-backup-*.log), no debug info
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
-BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
+# The icon resource is skipped on ARM64: the x64 windres has no aarch64 COFF target, and skipping keeps cross and
+# native builds identical (the icon is cosmetic).
+BACKEND_OBJ += $(if $(filter aarch64,$(ARCH)),,$(B)/rt/platform/windows_rc.o)  # the .exe's icon (Explorer, taskbar)
 WINDRES  ?= windres
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
@@ -140,7 +159,8 @@ RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/
 # no path of this machine in what ships: debug info and __FILE__ name the checkout as "." (Windows: its C:/ form too)
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(PATHMAP)
-CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP)
+CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP) \
+            $(if $(and $(filter windows,$(PLATFORM)),$(filter aarch64,$(ARCH))),-stdlib=libc++)
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) tools-venv
 
@@ -293,19 +313,20 @@ dmg: app
 # with build/deps-win/bin first (the FFmpeg DLL names are the same as MSYS2's GPL ones). vulkan-1.dll is left
 # out: every Vulkan driver installs the loader in System32. Saves, seeds and game files go next to the exe at run time.
 # Needs: Windows 10+ x64, a Vulkan 1.3 driver, an AVX2 CPU (GENARCH x86-64-v3; checked at startup).
-DIST     := build/dist/SkywardRecomp
-WIN_B    := build/win-release
+DIST     := build/dist/SkywardRecomp$(if $(filter aarch64,$(ARCH)),-aarch64,)
+WIN_B    := build/win-release$(if $(filter aarch64,$(ARCH)),-aarch64,)
+DEPS_WIN := build/deps-win$(if $(filter aarch64,$(ARCH)),-aarch64,)
 deps-windows:
-	tools/build_deps_windows.sh
+	$(if $(filter aarch64,$(ARCH)),tools/build_deps_windows_arm64.sh,tools/build_deps_windows.sh)
 dist:
-	@[ -f build/deps-win/lib/libavcodec.dll.a ] || { echo "make deps-windows first (LGPL FFmpeg)"; exit 1; }
+	@[ -f $(DEPS_WIN)/lib/libavcodec.dll.a ] || { echo "make deps-windows first (LGPL FFmpeg, $(ARCH))"; exit 1; }
 	@[ -d build/helper/skywardgen ] || { echo "make gen-helper first (the game code generator)"; exit 1; }
-	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (the compiler)"; exit 1; }
-	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/build/deps-win RELEASE=1 $(WIN_B)/skywardrecomp.exe
+	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (ZIG_TARGET=$(ARCH)-windows)"; exit 1; }
+	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/$(DEPS_WIN) RELEASE=1 $(WIN_B)/skywardrecomp.exe
 	! nm $(WIN_B)/skywardrecomp.exe | grep ' f_70' >/dev/null  # (no game code inside)
 	rm -rf build/dist && mkdir -p "$(DIST)/gamelib-src"
 	cp $(WIN_B)/skywardrecomp.exe $(WIN_B)/skywardrecomp.dll.a "$(DIST)/"
-	tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
+	ZIG_MACHINE=$(if $(filter aarch64,$(ARCH)),arm64,i386:x86-64) tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
 	cp -R build/helper/skywardgen "$(DIST)/"
 	[ -d build/helper/skywardextract ] && cp -R build/helper/skywardextract "$(DIST)/" || :
 	cp -R build/zig-slim "$(DIST)/zig"
@@ -320,17 +341,29 @@ dist:
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
 	[ -d build/helper/rando-gen ] && cp -R build/helper/rando-gen "$(DIST)/" || :  # (Link's Awakening seeds: optional)
+	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.
+ifeq ($(filter aarch64,$(ARCH)),aarch64)
+	@for d in "$(DEPS_WIN)/bin" /c/msys64/clangarm64/bin; do \
+	    [ -d "$$d" ] || continue; \
+	    for f in "$$d"/*.dll; do \
+	        [ -f "$$f" ] || continue; \
+	        [ "$$(basename "$$f")" = vulkan-1.dll ] && continue; \
+	        cp -u "$$f" "$(DIST)/"; \
+	    done; \
+	done
+else
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/skywardrecomp.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
+endif
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
 	# (no path of this machine inside: build/deps-win, debug info, zig's runtime. Not on CI: its paths name no one)
 	if [ "$${CI:-}" != true ]; then \
 	    case "$$(basename "$$(cygpath -u "$$USERPROFILE")")" in runner|runneradmin) h= ;; *) h=$$(cygpath -m "$$USERPROFILE") ;; esac; \
 	    ! grep -rlaiF -e "$(CURDIR)" -e "$$(cygpath -m '$(CURDIR)')" -e "$$(cygpath -w '$(CURDIR)')" \
 	        $${h:+-e "$$h" -e "$$(cygpath -w "$$h")"} "$(DIST)"; fi
-	cd build/dist && if command -v zip >/dev/null; then zip -qr "SkywardRecomp-$(VERSION)-windows.zip" "SkywardRecomp"; \
-	    else /c/Windows/System32/tar.exe -a -cf "SkywardRecomp-$(VERSION)-windows.zip" "SkywardRecomp"; fi
-	@echo "build/dist/SkywardRecomp-$(VERSION)-windows.zip"
+	cd build/dist && if command -v zip >/dev/null; then zip -qr "SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip" "$(notdir $(DIST))"; \
+	    else /c/Windows/System32/tar.exe -a -cf "SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip" "$(notdir $(DIST))"; fi
+	@echo "build/dist/SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip"
 
 # Seed generator as a standalone helper, so players need no Python: build/helper/rando-gen/ (rando-gen[.exe] +
 # _internal/), frozen by PyInstaller from tools/rando/rando_gen.spec in its own venv (build/rando-venv). Ship the
