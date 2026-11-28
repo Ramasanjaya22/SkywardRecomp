@@ -2130,6 +2130,27 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     return p;
 }
 
+// A program still translating: the draw waits for it (bounded) instead of being skipped, so a first-use shader costs a
+// stall instead of a missing object for those frames (SKY-27). On by default; LARECOMP_VK_RECORDER_WAIT_PROGS=0: skip.
+static int wait_progs = -1;
+static bool wait_programs_on(void) {
+    if (wait_progs < 0) {
+        const char *e = getenv("LARECOMP_VK_RECORDER_WAIT_PROGS");
+        wait_progs = !(e && *e && !atoi(e));  // (unset: wait)
+    }
+    return wait_progs;
+}
+static Prog *program_ready(Prog *p) {
+    if (!p || atomic_load(&p->state) != 0 || !wait_programs_on()) return p;
+    uint64_t t0 = SDL_GetTicksNS();
+    while (atomic_load(&p->state) == 0) {
+        if (SDL_GetTicksNS() - t0 > 2000000000ull) break;  // (2 s: past that it is a broken build, skip as before)
+        const struct timespec ts = {0, 200000};
+        nanosleep(&ts, NULL);
+    }
+    return p;
+}
+
 // ================================================================== vertex formats / fixed function tables
 static int attr_kind(uint32_t fmt) {
     switch (fmt) {
@@ -5782,6 +5803,7 @@ static void draw_(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
     if (st.rt.ncolor && st.rt.color[0] && (st.color_state[0] & 1) && dual_src_kind(st.blend[0])) fkey.rt_kind[1] = 3;
     Prog *pr = get_program(st.program, &vkey, &fkey);
+    pr = program_ready(pr);
     if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
     g_mirror_w = 0;
     {   // mirror mode (runtime/hle/mirror.c; as renderer.m): the scene's composite into the window image is mirrored
@@ -5799,6 +5821,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (mirror_draw(composite)) {
             vkey.flip_x = fkey.flip_x = true;
             pr = get_program(st.program, &vkey, &fkey);
+            pr = program_ready(pr);
             if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
             g_mirror_w = (float)st.rt.color[0]->width;
         }
