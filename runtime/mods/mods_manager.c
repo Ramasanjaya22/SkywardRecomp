@@ -26,9 +26,11 @@ typedef struct {
     int job, index;
     bool cancel;
     ModsSnapshot s;
+    // Thumbnails of the page on screen: the last requested ids and how many download threads are still running.
+    int thumb_ids[8], thumb_n, thumb_running;
 } Manager;
 
-static Manager g = {{0}, {0}, false, PTHREAD_MUTEX_INITIALIZER, 0, false, 0, 0, false, {0}};
+static Manager g = {{0}, {0}, false, PTHREAD_MUTEX_INITIALIZER, 0, false, 0, 0, false, {0}, {0}, 0, 0};
 
 static void status(const char *fmt, ...) {
     va_list ap;
@@ -90,30 +92,44 @@ void mods_manager_init(const char *data_root) {
     pthread_mutex_unlock(&g.lock);
 }
 
-// Preview thumbnails are optional: a failure just leaves that row without a picture. The files stay in the cache so
-// the next launcher start shows them without a download.
-static void fetch_thumbs(void) {
+// Thumbnails are optional: a failure just leaves that row without a picture. Files stay in the cache so the next
+// launcher start (and every page turn) shows them without a download.
+static void *thumb_worker(void *arg) {
+    (void)arg;
+    int ids[8];
+    char urls[8][512];
+    int n;
+    pthread_mutex_lock(&g.lock);
+    n = g.thumb_n;
+    for (int i = 0; i < n; i++) {
+        ids[i] = g.thumb_ids[i];
+        urls[i][0] = 0;
+        for (int k = 0; k < g.s.browse_n; k++)
+            if (g.s.browse[k].id == ids[i]) {
+                snprintf(urls[i], sizeof urls[i], "%s", g.s.browse[k].image);
+                break;
+            }
+    }
+    pthread_mutex_unlock(&g.lock);
     char dir[P];
     snprintf(dir, sizeof dir, "%s/cache/mods/thumbs", g.root);
     mkdir(dir, 0755);
-    ModsUiItem items[MODS_UI_MAX_BROWSE];
-    int n;
-    pthread_mutex_lock(&g.lock);
-    n = g.s.browse_n;
-    memcpy(items, g.s.browse, sizeof *items * (size_t)n);
-    pthread_mutex_unlock(&g.lock);
     ModsHttpOpts opts;
     mods_http_defaults(&opts);
     opts.max_bytes = 4u << 20;
     opts.timeout_ms = 10000;
     for (int i = 0; i < n; i++) {
-        if (!items[i].image[0]) continue;
+        if (!urls[i][0] || !ids[i]) continue;
         char path[P], err[256];
-        snprintf(path, sizeof path, "%s/%d.jpg", dir, items[i].id);
+        snprintf(path, sizeof path, "%s/%d.jpg", dir, ids[i]);
         FILE *f = fopen(path, "rb");
         if (f) { fclose(f); continue; }
-        mods_http_download(items[i].image, path, &opts, err, sizeof err);
+        mods_http_download(urls[i], path, &opts, err, sizeof err);
     }
+    pthread_mutex_lock(&g.lock);
+    g.thumb_running--;
+    pthread_mutex_unlock(&g.lock);
+    return NULL;
 }
 
 static void *worker(void *arg) {
@@ -121,8 +137,13 @@ static void *worker(void *arg) {
     if (job == JOB_REFRESH) {
         ModsCatalog cat = {0};
         char err[256] = {0};
+        char cache[P], cdir[P];
+        snprintf(cache, sizeof cache, "%s/cache", g.root);
+        snprintf(cdir, sizeof cdir, "%s/cache/mods", g.root);
+        mkdir(cache, 0755);
+        mkdir(cdir, 0755);
         status("Loading mods…");
-        if (mods_catalog_fetch(&cat, err, sizeof err)) {
+        if (mods_catalog_fetch(&cat, g.root, err, sizeof err)) {
             pthread_mutex_lock(&g.lock);
             g.s.browse_n = 0;
             for (int i = 0; i < cat.n && g.s.browse_n < MODS_UI_MAX_BROWSE; i++) {
@@ -130,7 +151,7 @@ static void *worker(void *arg) {
                 memset(u, 0, sizeof *u);
                 u->id = cat.items[i].id, u->file_id = cat.items[i].file_id;
                 snprintf(u->title, sizeof u->title, "%s", cat.items[i].name);
-                snprintf(u->desc, sizeof u->desc, "%s", cat.items[i].desc);
+                snprintf(u->category, sizeof u->category, "%s", cat.items[i].category);
                 snprintf(u->author, sizeof u->author, "%s", cat.items[i].author);
                 snprintf(u->image, sizeof u->image, "%s", cat.items[i].image);
                 snprintf(u->file, sizeof u->file, "%s", cat.items[i].file);
@@ -145,18 +166,27 @@ static void *worker(void *arg) {
             errorf("%s", err);
         }
         mods_catalog_free(&cat);
-        fetch_thumbs();
     } else if (job == JOB_INSTALL) {
         ModsUiItem item;
         memset(&item, 0, sizeof item);
         pthread_mutex_lock(&g.lock);
         if (g.index >= 0 && g.index < g.s.browse_n) item = g.s.browse[g.index];
         pthread_mutex_unlock(&g.lock);
-        if (!item.id || !*item.url) { errorf("that mod has no downloadable file"); goto done; }
+        if (!item.id) { errorf("that mod has no downloadable file"); goto done; }
         char dir[P], zip[P], staging[P], err[256] = {0};
+        int file_id = item.file_id;
+        char url[512];
+        snprintf(url, sizeof url, "%s", item.url);
         snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
-        snprintf(zip, sizeof zip, "%s/%d-%d.arc", dir, item.id, item.file_id);  // format is sniffed, not named
-        snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, item.id, item.file_id);
+        if (!url[0]) {  // the list carries no file: look it up once, now
+            status("Looking up %s…", item.title);
+            if (!mods_catalog_resolve(item.id, &file_id, url, sizeof url, NULL, err, sizeof err)) {
+                errorf("%s", err);
+                goto done;
+            }
+        }
+        snprintf(zip, sizeof zip, "%s/%d-%d.arc", dir, item.id, file_id);  // format is sniffed, not named
+        snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, item.id, file_id);
         char cache[P];
         snprintf(cache, sizeof cache, "%s/cache", g.root);
         mkdir(cache, 0755);
@@ -166,7 +196,7 @@ static void *worker(void *arg) {
         mods_http_defaults(&opts);
         opts.progress = progress;
         opts.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
-        if (!mods_http_download(item.url, zip, &opts, err, sizeof err)) {
+        if (!mods_http_download(url, zip, &opts, err, sizeof err)) {
             errorf("%s", err);
             remove(zip);
             goto done;
@@ -179,7 +209,7 @@ static void *worker(void *arg) {
             goto done;
         }
         status("Installing…");
-        if (!mods_install_from_staging(g.root, staging, item.title, item.id, item.file_id, err, sizeof err))
+        if (!mods_install_from_staging(g.root, staging, item.title, item.id, file_id, err, sizeof err))
             errorf("%s", err);
         else status("Installed — restart the game to use it");
         remove(zip);
@@ -244,6 +274,38 @@ static bool start_job(int job, int index) {
         return false;
     }
     return true;
+}
+
+void mods_manager_request_thumbs(const int *ids, int n) {
+    if (!g.ready || !ids || n <= 0) return;
+    if (n > 8) n = 8;
+    pthread_mutex_lock(&g.lock);
+    bool same = n == g.thumb_n;
+    for (int i = 0; same && i < n; i++) same = ids[i] == g.thumb_ids[i];
+    if (same) {
+        pthread_mutex_unlock(&g.lock);
+        return;
+    }
+    for (int i = 0; i < n; i++) g.thumb_ids[i] = ids[i];
+    g.thumb_n = n, g.thumb_running++;
+    pthread_mutex_unlock(&g.lock);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    if (pthread_create(&t, &attr, thumb_worker, NULL)) {
+        pthread_mutex_lock(&g.lock);
+        g.thumb_running--;
+        pthread_mutex_unlock(&g.lock);
+    }
+    pthread_attr_destroy(&attr);
+}
+
+bool mods_manager_thumbs_pending(void) {
+    pthread_mutex_lock(&g.lock);
+    bool pending = g.thumb_running > 0;
+    pthread_mutex_unlock(&g.lock);
+    return pending;
 }
 
 void mods_manager_refresh(void) { start_job(JOB_REFRESH, -1); }

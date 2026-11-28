@@ -1338,7 +1338,8 @@ static ImTextureID mod_thumb(const ModsUiItem &m, int &tw, int &th, int &budget)
     decltype(g_bg) tex{};
     int w = 0, h = 0;
     load_frame(g_ui_dev, path, 0, tex, w, h);
-    g_mod_thumbs.push_back({m.id, tex, w, h});  // remember a miss too: don't retry it every frame
+    // While a download is still running the file may only be missing this frame, so don't record that as final.
+    if (w > 0 || !mods_manager_thumbs_pending()) g_mod_thumbs.push_back({m.id, tex, w, h});
     tw = w, th = h;
 #ifdef __APPLE__
     return (ImTextureID)(__bridge void *)tex;
@@ -1417,6 +1418,12 @@ void mods_tab_draw(float sc) {
         if (browse_page < 0) browse_page = 0;
         int first = browse_page * PER_PAGE, last = first + PER_PAGE;
         if (last > (int)hits.size()) last = (int)hits.size();
+        // Download only the previews of the rows on screen (the manager dedupes the set).
+        if (!snap.busy) {
+            int ids[PER_PAGE];
+            for (int k = first; k < last; k++) ids[k - first] = snap.browse[hits[k]].id;
+            if (last > first) mods_manager_request_thumbs(ids, last - first);
+        }
 
         ImGui::BeginChild("##mods_browse", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
         if (!snap.browse_n && !snap.busy) ImGui::TextDisabled("Press Refresh to load mods from GameBanana, or install a file.");
@@ -1434,8 +1441,10 @@ void mods_tab_draw(float sc) {
             ImGui::BeginGroup();
             ImGui::TextWrapped("%s", m.title);
             ImGui::PushFont(g_font_small);
-            if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
-            if (m.desc[0]) ImGui::TextDisabled("%.90s", m.desc);
+            char meta[128];
+            snprintf(meta, sizeof meta, "%s%s%s", m.author[0] ? m.author : "",
+                     (m.author[0] && m.category[0]) ? "  ·  " : "", m.category);
+            if (meta[0]) ImGui::TextDisabled("%s", meta);
             if (m.installed) ImGui::TextColored(ImVec4(0.70f, 0.86f, 0.70f, 1), "Installed");
             ImGui::PopFont();
             ImGui::EndGroup();
