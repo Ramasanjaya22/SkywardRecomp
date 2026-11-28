@@ -1,4 +1,5 @@
-// Browser state and one worker thread. All public calls are safe from the UI thread; only snapshot() copies state out.
+// Browser state, the list worker and independent install jobs. Every public call is safe from the UI thread; only
+// snapshot() copies state out. Installs run on their own threads, so the player may start the game while one runs.
 #include "mods_manager.h"
 
 #include "arch_safe.h"
@@ -14,23 +15,32 @@
 #include <string.h>
 
 #define P 1024
-enum { JOB_REFRESH = 1, JOB_INSTALL = 2, JOB_INSTALL_LOCAL = 3 };
+
+typedef struct {
+    bool used, finished, ok, cancel;
+    int id, file_id;
+    char title[160], url[512], local[1100];
+    uint64_t done, total;
+    char status[128], err[256];
+} Job;
 
 typedef struct {
     char root[P];
-    char local[P];  // JOB_INSTALL_LOCAL: the file the player picked
     bool ready;
     pthread_mutex_t lock;
-    pthread_t thread;
-    bool thread_on;
-    int job, index;
-    bool cancel;
-    ModsSnapshot s;
-    // Thumbnails of the page on screen: the last requested ids and how many download threads are still running.
+    ModsSnapshot s;       // refresh state and the copied lists
+    Job jobs[MODS_UI_MAX_JOBS];
     int thumb_ids[8], thumb_n, thumb_running;
 } Manager;
 
-static Manager g = {{0}, {0}, false, PTHREAD_MUTEX_INITIALIZER, 0, false, 0, 0, false, {0}, {0}, 0, 0};
+static Manager g = {.root = {0},
+                    .ready = false,
+                    .lock = PTHREAD_MUTEX_INITIALIZER,
+                    .s = {0},
+                    .jobs = {{0}},
+                    .thumb_ids = {0},
+                    .thumb_n = 0,
+                    .thumb_running = 0};
 
 static void status(const char *fmt, ...) {
     va_list ap;
@@ -48,17 +58,6 @@ static void errorf(const char *fmt, ...) {
     g.s.status[0] = 0;
     pthread_mutex_unlock(&g.lock);
     va_end(ap);
-}
-
-static bool progress(uint64_t done, uint64_t total, void *user) {
-    (void)user;
-    pthread_mutex_lock(&g.lock);
-    bool keep = !g.cancel;
-    g.s.done = done, g.s.total = total;
-    if (keep) snprintf(g.s.status, sizeof g.s.status, "Downloading… %llu MB of %llu MB",
-                       (unsigned long long)(done >> 20), (unsigned long long)(total >> 20));
-    pthread_mutex_unlock(&g.lock);
-    return keep;
 }
 
 static void load_installed_locked(void) {
@@ -92,8 +91,139 @@ void mods_manager_init(const char *data_root) {
     pthread_mutex_unlock(&g.lock);
 }
 
-// Thumbnails are optional: a failure just leaves that row without a picture. Files stay in the cache so the next
-// launcher start (and every page turn) shows them without a download.
+// ------------------------------------------------------------------ install jobs (async)
+static void job_status(Job *j, const char *s) {
+    pthread_mutex_lock(&g.lock);
+    snprintf(j->status, sizeof j->status, "%s", s);
+    pthread_mutex_unlock(&g.lock);
+}
+
+static bool job_cancelled(Job *j) {
+    pthread_mutex_lock(&g.lock);
+    bool c = j->cancel;
+    pthread_mutex_unlock(&g.lock);
+    return c;
+}
+
+static bool job_progress(uint64_t done, uint64_t total, void *user) {
+    Job *j = (Job *)user;
+    pthread_mutex_lock(&g.lock);
+    j->done = done, j->total = total;
+    bool keep = !j->cancel;
+    pthread_mutex_unlock(&g.lock);
+    return keep;
+}
+
+static void *install_worker(void *arg) {
+    Job *j = (Job *)arg;
+    char title[160], url[512], local[1100], err[256] = {0};
+    int id, file_id;
+    pthread_mutex_lock(&g.lock);
+    snprintf(title, sizeof title, "%s", j->title);
+    snprintf(url, sizeof url, "%s", j->url);
+    snprintf(local, sizeof local, "%s", j->local);
+    id = j->id, file_id = j->file_id;
+    pthread_mutex_unlock(&g.lock);
+
+    char cache[P], dir[P], zip[P], staging[P];
+    snprintf(cache, sizeof cache, "%s/cache", g.root);
+    snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
+    mkdir(cache, 0755);
+    mkdir(dir, 0755);
+    bool ok = true;
+
+    if (*local) {  // a file the player picked (its own staging name, so two local installs can run together)
+        snprintf(staging, sizeof staging, "%s/stage-local-%p", dir, (void *)j);
+        job_status(j, "Installing…");
+        plat_remove_tree(staging);
+        if (!mods_unpack(local, staging, NULL, err, sizeof err) ||
+            !mods_install_from_staging(g.root, staging, title, 0, 0, err, sizeof err))
+            ok = false;
+        plat_remove_tree(staging);
+    } else {
+        if (!url[0]) {  // the list carries no file: look it up once, now
+            job_status(j, "Looking up…");
+            if (!mods_catalog_resolve(id, &file_id, url, sizeof url, NULL, err, sizeof err)) ok = false;
+        }
+        if (ok && job_cancelled(j)) { snprintf(err, sizeof err, "download was cancelled"); ok = false; }
+        if (ok) {
+            snprintf(zip, sizeof zip, "%s/%d-%d.arc", dir, id, file_id);  // format is sniffed, not named
+            snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, id, file_id);
+            job_status(j, "Downloading…");
+            ModsHttpOpts o;
+            mods_http_defaults(&o);
+            o.progress = job_progress, o.user = j;
+            o.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
+            if (!mods_http_download(url, zip, &o, err, sizeof err)) {
+                ok = false;
+                remove(zip);
+            } else {
+                job_status(j, "Unpacking…");
+                plat_remove_tree(staging);
+                if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
+                    ok = false;
+                    remove(zip);
+                } else {
+                    job_status(j, "Installing…");
+                    if (!mods_install_from_staging(g.root, staging, title, id, file_id, err, sizeof err)) ok = false;
+                    remove(zip);
+                    plat_remove_tree(staging);
+                }
+            }
+        }
+    }
+
+    pthread_mutex_lock(&g.lock);
+    j->ok = ok, j->finished = true;
+    if (!ok) {
+        snprintf(j->err, sizeof j->err, "%s", err[0] ? err : "the install failed");
+        snprintf(j->status, sizeof j->status, "Failed");
+    } else {
+        snprintf(j->status, sizeof j->status, "Installed — restart to use");
+    }
+    load_installed_locked();
+    pthread_mutex_unlock(&g.lock);
+    return NULL;
+}
+
+static void start_install(const char *title, int id, int file_id, const char *url, const char *local) {
+    if (!g.ready) return;
+    pthread_mutex_lock(&g.lock);
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++)  // one install per mod at a time
+        if (g.jobs[i].used && !g.jobs[i].finished && id && g.jobs[i].id == id) {
+            pthread_mutex_unlock(&g.lock);
+            return;
+        }
+    Job *j = NULL;
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++)
+        if (!g.jobs[i].used) { j = &g.jobs[i]; break; }
+    if (!j) {
+        snprintf(g.s.error, sizeof g.s.error, "too many installs at once; wait for one to finish");
+        pthread_mutex_unlock(&g.lock);
+        return;
+    }
+    memset(j, 0, sizeof *j);
+    j->used = true, j->ok = true, j->id = id, j->file_id = file_id;
+    snprintf(j->title, sizeof j->title, "%s", title);
+    if (url) snprintf(j->url, sizeof j->url, "%s", url);
+    if (local) snprintf(j->local, sizeof j->local, "%s", local);
+    snprintf(j->status, sizeof j->status, "Queued");
+    pthread_mutex_unlock(&g.lock);
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    if (pthread_create(&t, &attr, install_worker, j)) {
+        pthread_mutex_lock(&g.lock);
+        j->used = false;
+        snprintf(g.s.error, sizeof g.s.error, "the install couldn't start");
+        pthread_mutex_unlock(&g.lock);
+    }
+    pthread_attr_destroy(&attr);
+}
+
+// ------------------------------------------------------------------ thumbnails
 static void *thumb_worker(void *arg) {
     (void)arg;
     int ids[8];
@@ -132,150 +262,47 @@ static void *thumb_worker(void *arg) {
     return NULL;
 }
 
+// ------------------------------------------------------------------ list worker
 static void *worker(void *arg) {
-    int job = (intptr_t)arg;
-    if (job == JOB_REFRESH) {
-        ModsCatalog cat = {0};
-        char err[256] = {0};
-        char cache[P], cdir[P];
-        snprintf(cache, sizeof cache, "%s/cache", g.root);
-        snprintf(cdir, sizeof cdir, "%s/cache/mods", g.root);
-        mkdir(cache, 0755);
-        mkdir(cdir, 0755);
-        status("Loading mods…");
-        if (mods_catalog_fetch(&cat, g.root, err, sizeof err)) {
-            pthread_mutex_lock(&g.lock);
-            g.s.browse_n = 0;
-            for (int i = 0; i < cat.n && g.s.browse_n < MODS_UI_MAX_BROWSE; i++) {
-                ModsUiItem *u = &g.s.browse[g.s.browse_n++];
-                memset(u, 0, sizeof *u);
-                u->id = cat.items[i].id, u->file_id = cat.items[i].file_id;
-                snprintf(u->title, sizeof u->title, "%s", cat.items[i].name);
-                snprintf(u->category, sizeof u->category, "%s", cat.items[i].category);
-                snprintf(u->author, sizeof u->author, "%s", cat.items[i].author);
-                snprintf(u->image, sizeof u->image, "%s", cat.items[i].image);
-                snprintf(u->file, sizeof u->file, "%s", cat.items[i].file);
-                snprintf(u->url, sizeof u->url, "%s", cat.items[i].url);
-                snprintf(u->name, sizeof u->name, "%d-%s", u->id, cat.items[i].name);
-            }
-            load_installed_locked();
-            snprintf(g.s.status, sizeof g.s.status, "%d mods found", g.s.browse_n);
-            g.s.error[0] = 0;
-            pthread_mutex_unlock(&g.lock);
-        } else {
-            errorf("%s", err);
-        }
-        mods_catalog_free(&cat);
-    } else if (job == JOB_INSTALL) {
-        ModsUiItem item;
-        memset(&item, 0, sizeof item);
+    (void)arg;
+    ModsCatalog cat = {0};
+    char err[256] = {0};
+    char cache[P], cdir[P];
+    snprintf(cache, sizeof cache, "%s/cache", g.root);
+    snprintf(cdir, sizeof cdir, "%s/cache/mods", g.root);
+    mkdir(cache, 0755);
+    mkdir(cdir, 0755);
+    status("Loading mods…");
+    if (mods_catalog_fetch(&cat, g.root, err, sizeof err)) {
         pthread_mutex_lock(&g.lock);
-        if (g.index >= 0 && g.index < g.s.browse_n) item = g.s.browse[g.index];
-        pthread_mutex_unlock(&g.lock);
-        if (!item.id) { errorf("that mod has no downloadable file"); goto done; }
-        char dir[P], zip[P], staging[P], err[256] = {0};
-        int file_id = item.file_id;
-        char url[512];
-        snprintf(url, sizeof url, "%s", item.url);
-        snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
-        if (!url[0]) {  // the list carries no file: look it up once, now
-            status("Looking up %s…", item.title);
-            if (!mods_catalog_resolve(item.id, &file_id, url, sizeof url, NULL, err, sizeof err)) {
-                errorf("%s", err);
-                goto done;
-            }
+        g.s.browse_n = 0;
+        for (int i = 0; i < cat.n && g.s.browse_n < MODS_UI_MAX_BROWSE; i++) {
+            ModsUiItem *u = &g.s.browse[g.s.browse_n++];
+            memset(u, 0, sizeof *u);
+            u->id = cat.items[i].id, u->file_id = cat.items[i].file_id;
+            snprintf(u->title, sizeof u->title, "%s", cat.items[i].name);
+            snprintf(u->category, sizeof u->category, "%s", cat.items[i].category);
+            snprintf(u->author, sizeof u->author, "%s", cat.items[i].author);
+            snprintf(u->image, sizeof u->image, "%s", cat.items[i].image);
+            snprintf(u->file, sizeof u->file, "%s", cat.items[i].file);
+            snprintf(u->url, sizeof u->url, "%s", cat.items[i].url);
+            snprintf(u->name, sizeof u->name, "%d-%s", u->id, cat.items[i].name);
         }
-        snprintf(zip, sizeof zip, "%s/%d-%d.arc", dir, item.id, file_id);  // format is sniffed, not named
-        snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, item.id, file_id);
-        char cache[P];
-        snprintf(cache, sizeof cache, "%s/cache", g.root);
-        mkdir(cache, 0755);
-        mkdir(dir, 0755);
-        status("Downloading %s…", item.title);
-        ModsHttpOpts opts;
-        mods_http_defaults(&opts);
-        opts.progress = progress;
-        opts.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
-        if (!mods_http_download(url, zip, &opts, err, sizeof err)) {
-            errorf("%s", err);
-            remove(zip);
-            goto done;
-        }
-        status("Unpacking…");
-        plat_remove_tree(staging);  // a fresh staging folder for this attempt
-        if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
-            errorf("%s", err);
-            remove(zip);
-            goto done;
-        }
-        status("Installing…");
-        if (!mods_install_from_staging(g.root, staging, item.title, item.id, file_id, err, sizeof err))
-            errorf("%s", err);
-        else status("Installed — restart the game to use it");
-        remove(zip);
-        plat_remove_tree(staging);
-        pthread_mutex_lock(&g.lock);
         load_installed_locked();
+        snprintf(g.s.status, sizeof g.s.status, "%d mods found", g.s.browse_n);
+        g.s.error[0] = 0;
         pthread_mutex_unlock(&g.lock);
-    } else if (job == JOB_INSTALL_LOCAL) {
-        char path[P], staging[P], dir[P], cache[P], err[256] = {0};
-        pthread_mutex_lock(&g.lock);
-        snprintf(path, sizeof path, "%s", g.local);
-        pthread_mutex_unlock(&g.lock);
-        snprintf(cache, sizeof cache, "%s/cache", g.root);
-        snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
-        mkdir(cache, 0755);
-        mkdir(dir, 0755);
-        snprintf(staging, sizeof staging, "%s/stage-local", dir);
-        const char *base = path;
-        for (const char *c = path; *c; c++)
-            if (*c == '/' || *c == '\\') base = c + 1;
-        char title[160];
-        snprintf(title, sizeof title, "%s", base);
-        char *dot = strrchr(title, '.');
-        if (dot && dot != title) *dot = 0;  // "MyMod.zip" -> "MyMod"
-        status("Installing %s…", title);
-        plat_remove_tree(staging);
-        if (!mods_unpack(path, staging, NULL, err, sizeof err)) {
-            errorf("%s", err);
-            goto done;
-        }
-        if (!mods_install_from_staging(g.root, staging, title, 0, 0, err, sizeof err)) errorf("%s", err);
-        else status("Installed — restart the game to use it");
-        plat_remove_tree(staging);
-        pthread_mutex_lock(&g.lock);
-        load_installed_locked();
-        pthread_mutex_unlock(&g.lock);
+    } else {
+        errorf("%s", err);
     }
-done:
+    mods_catalog_free(&cat);
     pthread_mutex_lock(&g.lock);
-    g.s.busy = false, g.s.done = g.s.total = 0, g.job = 0;
+    g.s.busy = false;
     pthread_mutex_unlock(&g.lock);
     return NULL;
 }
 
-static bool start_job(int job, int index) {
-    if (!g.ready) return false;
-    pthread_mutex_lock(&g.lock);
-    if (g.s.busy) { pthread_mutex_unlock(&g.lock); return false; }
-    g.s.busy = true, g.cancel = false, g.job = job, g.index = index;
-    g.s.error[0] = 0, g.s.done = g.s.total = 0;
-    pthread_mutex_unlock(&g.lock);
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&g.thread, &attr, worker, (void *)(intptr_t)job);
-    pthread_attr_destroy(&attr);
-    if (rc) {
-        pthread_mutex_lock(&g.lock);
-        g.s.busy = false;
-        snprintf(g.s.error, sizeof g.s.error, "the mod job couldn't start");
-        pthread_mutex_unlock(&g.lock);
-        return false;
-    }
-    return true;
-}
-
+// ------------------------------------------------------------------ public calls
 void mods_manager_request_thumbs(const int *ids, int n) {
     if (!g.ready || !ids || n <= 0) return;
     if (n > 8) n = 8;
@@ -308,27 +335,86 @@ bool mods_manager_thumbs_pending(void) {
     return pending;
 }
 
-void mods_manager_refresh(void) { start_job(JOB_REFRESH, -1); }
-void mods_manager_install(int index) { start_job(JOB_INSTALL, index); }
+void mods_manager_refresh(void) {
+    if (!g.ready) return;
+    pthread_mutex_lock(&g.lock);
+    if (g.s.busy) {
+        pthread_mutex_unlock(&g.lock);
+        return;
+    }
+    g.s.busy = true, g.s.error[0] = 0;
+    pthread_mutex_unlock(&g.lock);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    if (pthread_create(&t, &attr, worker, NULL)) {
+        pthread_mutex_lock(&g.lock);
+        g.s.busy = false;
+        snprintf(g.s.error, sizeof g.s.error, "the mod list couldn't load");
+        pthread_mutex_unlock(&g.lock);
+    }
+    pthread_attr_destroy(&attr);
+}
+
+void mods_manager_install(int index) {
+    if (!g.ready) return;
+    pthread_mutex_lock(&g.lock);
+    ModsUiItem item;
+    memset(&item, 0, sizeof item);
+    if (index >= 0 && index < g.s.browse_n) item = g.s.browse[index];
+    pthread_mutex_unlock(&g.lock);
+    if (item.id) start_install(item.title, item.id, item.file_id, item.url, NULL);
+}
+
 void mods_manager_install_local(const char *path) {
     if (!g.ready || !path || !*path) return;
-    pthread_mutex_lock(&g.lock);
-    snprintf(g.local, sizeof g.local, "%s", path);
-    pthread_mutex_unlock(&g.lock);
-    start_job(JOB_INSTALL_LOCAL, -1);
+    const char *base = path;
+    for (const char *c = path; *c; c++)
+        if (*c == '/' || *c == '\\') base = c + 1;
+    char title[160];
+    snprintf(title, sizeof title, "%s", base);
+    char *dot = strrchr(title, '.');
+    if (dot && dot != title) *dot = 0;  // "MyMod.zip" -> "MyMod"
+    start_install(title, 0, 0, NULL, path);
 }
+
 void mods_manager_cancel(void) {
     pthread_mutex_lock(&g.lock);
-    g.cancel = true;
-    snprintf(g.s.status, sizeof g.s.status, "Cancelling…");
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++)
+        if (g.jobs[i].used && !g.jobs[i].finished) g.jobs[i].cancel = true;
     pthread_mutex_unlock(&g.lock);
+}
+
+bool mods_manager_active(int mod_id) {
+    bool active = false;
+    pthread_mutex_lock(&g.lock);
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++)
+        if (g.jobs[i].used && !g.jobs[i].finished && mod_id && g.jobs[i].id == mod_id) active = true;
+    pthread_mutex_unlock(&g.lock);
+    return active;
+}
+
+void mods_manager_dismiss(int slot) {
+    if (slot < 0 || slot >= MODS_UI_MAX_JOBS) return;
+    pthread_mutex_lock(&g.lock);
+    if (g.jobs[slot].used && g.jobs[slot].finished) g.jobs[slot].used = false;
+    pthread_mutex_unlock(&g.lock);
+}
+
+bool mods_manager_note_pending(void) {
+    bool pending = false;
+    pthread_mutex_lock(&g.lock);
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++)
+        if (g.jobs[i].used && g.jobs[i].finished && g.jobs[i].ok) pending = true;
+    pthread_mutex_unlock(&g.lock);
+    return pending;
 }
 
 void mods_manager_toggle(const char *name, bool enabled) {
     if (!g.ready) return;
     char err[256];
     if (!mods_install_set_enabled(g.root, name, enabled, err, sizeof err)) errorf("%s", err);
-    else { status(enabled ? "Mod turned on — restart needed" : "Mod turned off — restart needed"); }
     pthread_mutex_lock(&g.lock);
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);
@@ -338,7 +424,6 @@ void mods_manager_remove(const char *name) {
     if (!g.ready) return;
     char err[256];
     if (!mods_install_remove(g.root, name, err, sizeof err)) errorf("%s", err);
-    else status("Mod removed");
     pthread_mutex_lock(&g.lock);
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);
@@ -348,6 +433,16 @@ void mods_manager_snapshot(ModsSnapshot *out) {
     if (!out) return;
     pthread_mutex_lock(&g.lock);
     *out = g.s;
+    out->jobs_n = 0;
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++) {
+        if (!g.jobs[i].used) continue;
+        ModsJobUi *u = &out->jobs[out->jobs_n++];
+        snprintf(u->title, sizeof u->title, "%s", g.jobs[i].title);
+        snprintf(u->status, sizeof u->status, "%s", g.jobs[i].status);
+        snprintf(u->err, sizeof u->err, "%s", g.jobs[i].err);
+        u->done = g.jobs[i].done, u->total = g.jobs[i].total;
+        u->id = g.jobs[i].id, u->slot = i, u->ok = g.jobs[i].ok, u->finished = g.jobs[i].finished;
+    }
     pthread_mutex_unlock(&g.lock);
 }
 
