@@ -173,8 +173,28 @@ RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/
 # no path of this machine in what ships: debug info and __FILE__ name the checkout as "." (Windows: its C:/ form too)
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(PATHMAP)
+# NVIDIA DLSS (SKY-28): export LARECOMP_NGX_SDK=<folder with include/ and lib/nvsdk_ngx_s.lib> to compile the engine
+# in and link NVIDIA's static loader (never committed: NVIDIA's license). Unset: dlss.c's stubs, nothing extra links.
+ifeq ($(PLATFORM),windows)
+NGX_SDK ?= $(LARECOMP_NGX_SDK)
+ifneq ($(NGX_SDK),)
+RTFLAGS += -DLARECOMP_NGX -I$(NGX_SDK)/include
+NGX_CXX := -DLARECOMP_NGX -I$(NGX_SDK)/include  # (ngx_msvc_rt.cpp: added to its rule below, after CXXFLAGS is set)
+# (NVIDIA's static loader was built with MSVC: its objects ask the linker for MSVC's CRT libs by default-lib
+# directives. The mingw CRT provides the symbols; the directives are suppressed.)
+LDFLAGS += $(NGX_SDK)/lib/nvsdk_ngx_s.lib -Wl,/NODEFAULTLIB:libLIBCMT.a -Wl,/NODEFAULTLIB:libOLDNAMES.a -Wl,/NODEFAULTLIB:liblibcpmt.a
+# The static loader's objects name MSVC's CRT archives in default-lib directives the GNU driver does not let us
+# suppress: empty archives by those names satisfy the lookup (the symbols come from MinGW's CRT and ngx_msvc_*).
+NGX_EXTRA_DEPS := $(B)/ngx/libLIBCMT.a $(B)/ngx/libOLDNAMES.a $(B)/ngx/liblibcpmt.a
+$(B)/ngx/lib%.a:
+	@mkdir -p $(dir $@)
+	ar rcs $@
+LDFLAGS += -L$(B)/ngx
+endif
+endif
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP) \
             $(if $(and $(filter windows,$(PLATFORM)),$(filter aarch64,$(ARCH))),-stdlib=libc++)
+$(B)/rt/nvn/vulkan/ngx_msvc_rt.o: CXXFLAGS += $(NGX_CXX)  # (empty without LARECOMP_NGX_SDK)
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) tools-venv
 
@@ -252,7 +272,7 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(NGX_EXTRA_DEPS)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@

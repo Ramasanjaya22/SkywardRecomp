@@ -8,7 +8,9 @@ enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25
 // (11 was 67% of the display: skywardrecomp.ini "67%" now loads as RES_Q75)
 // New values go at the end: saved settings must not change meaning (SKY-24).
 enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */,
-       UPSCALE_FSR = 3 /* Vulkan: AMD FSR 3.1 / 4, only when the DLLs are present */ };
+       UPSCALE_FSR = 3 /* Vulkan: AMD FSR 3.1 / 4, only when the DLLs are present */,
+       UPSCALE_DLSS = 4 /* Vulkan: NVIDIA DLSS, only on an RTX GPU with the NGX runtime */,
+       UPSCALE_DLAA = 5 /* Vulkan: NVIDIA DLAA, the same network without scaling */ };
 #ifdef __APPLE__
 #define UPSCALE_SHARP UPSCALE_METALFX  // each OS's non-bilinear upscaler (the default)
 #else
@@ -48,6 +50,9 @@ typedef struct {
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
+    bool vsync;              // Vulkan: FIFO present (waits for the display). Off: mailbox/immediate (SDL menu row, next launch)
+    int fullscreen_monitor;  // 0 Auto: the window's current display; else the 1-based SDL display order
+    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch)
     int fps_target;      // FPS_*: the frame rate (Auto: the game's own choice)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool free_cam;       // free camera without holding L
@@ -95,7 +100,7 @@ typedef struct {
     CosColour leaves, grass;  // the overworld's foliage, runtime/nvn/recolour_seasons.c
     CosColour sand;           // the beaches, the desert, the sandy south (recolour_seasons.c)
     int enemy_colours;        // 0 Off, 1 Random per seed, 2 Random every load (runtime/nvn/recolour_enemies.c)
-    int screen_filter;        // 0 Off, 1 Game Boy, 2 Game Boy Color, 3 Grayscale, 4 Vivid (runtime/nvn/screen_filter.h)
+    int screen_filter;        // 0 Off, 1 Grayscale, 2 Vivid, 3 4K Mod (runtime/nvn/screen_filter.h)
     // speedrun (Gameplay tab; runtime/hle/run_timer.c, runtime/livesplit.c)
     bool timer;            // the in-game run timer in the corner (game time: level loads don't count)
     int timer_pos;         // TIMER_POS_*: which bottom corner it sits in
@@ -106,7 +111,7 @@ typedef struct {
 } Settings;
 
 
-enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 5 };
+enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
 

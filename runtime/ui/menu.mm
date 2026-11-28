@@ -35,6 +35,7 @@ extern "C" {
 #include "../settings.h"
 #ifndef __APPLE__
 #include "nvn/vulkan/fsr.h"  // fsr_available(): the row is only offered when AMD's DLLs can run here
+#include "nvn/vulkan/dlss.h"  // dlss_available(): likewise for NVIDIA's runtime on an RTX GPU
 #endif
 #include "menu.h"
 void input_reset(void);
@@ -284,6 +285,14 @@ void menu_apply_window_requests(void *win) {
     static bool first = true;
     if (first || g_want_fullscreen_apply.exchange(false)) {
         first = false;
+        if (g_settings.fullscreen && g_settings.fullscreen_monitor > 0) {  // (Fullscreen monitor: move there first)
+            int nd = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&nd);
+            SDL_Rect r;
+            if (ids && g_settings.fullscreen_monitor <= nd && SDL_GetDisplayBounds(ids[g_settings.fullscreen_monitor - 1], &r))
+                SDL_SetWindowPosition(w, r.x + r.w / 4, r.y + r.h / 4);
+            SDL_free(ids);
+        }
         SDL_SetWindowFullscreen(w, g_settings.fullscreen);
     }
     if (uint32_t r = __atomic_exchange_n(&g_window_resize_request, 0u, __ATOMIC_RELAXED))
@@ -403,6 +412,37 @@ static void tab_display(void) {
         g_settings.fullscreen = fs;
         g_want_fullscreen_apply.store(true);
     }
+    {   // Fullscreen monitor (as Longshot's row): Auto + each display SDL lists, by name
+        static char labels[9][64];
+        static const char *items[9];
+        static int n;
+        if (!n) {
+            items[n++] = "Auto";
+            int nd = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&nd);
+            for (int i = 0; ids && i < nd && n < 9; i++) {
+                const char *name = SDL_GetDisplayName(ids[i]);
+                snprintf(labels[n - 1], sizeof labels[0], "%s", name && *name ? name : "Display");
+                items[n] = labels[n - 1];
+                n++;
+            }
+            SDL_free(ids);
+        }
+        int mi = g_settings.fullscreen_monitor;
+        if (mi < 0 || mi >= n) mi = 0;
+        if (opt_choice("Fullscreen monitor", &mi, items, n, 0,
+                       "The screen Fullscreen, F11 and Alt+Enter use. Auto: the window's current screen.")) {
+            g_settings.fullscreen_monitor = mi;
+            g_want_fullscreen_apply.store(true);
+        }
+    }
+    if (opt_toggle("V-Sync", &g_settings.vsync, false,
+                   "On: the picture waits for the display (no tearing). Off: as fast as the display allows. "
+                   "Applies on the next launch."))
+        settings_save();
+    if (opt_toggle("AMD Anti-Lag 2", &g_settings.anti_lag, false,
+                   "Lower input latency on AMD Vulkan GPUs. Applies on the next launch."))
+        settings_save();
     if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false,
                    "Start the game directly on launch.")) {
         settings_save();
@@ -458,15 +498,19 @@ static void tab_display(void) {
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
-        const char *ups[3] = {"Bilinear", "AMD FSR 1", "AMD FSR 3.1 / 4"};
+        static const char *ups[] = {"Bilinear", "AMD FSR 1", "AMD FSR 3.1 / 4", "NVIDIA DLSS", "NVIDIA DLAA"};
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
                          "edge-aware upscaling and sharpening, sharper. AMD FSR 3.1 / 4: temporal, needs AMD's DLLs. "
-                         "Bilinear: plain and soft.";
+                         "NVIDIA DLSS / DLAA: NVIDIA's network, needs an RTX GPU and the DLSS runtime. DLAA: no scaling, "
+                         "just its anti-aliasing at full size. Bilinear: plain and soft.";
         int nu = fsr_available() ? 3 : 2;  // (no DLL: the row is not offered and an old value falls back to FSR 1)
+        if (fsr_available() && dlss_available()) nu = 5;  // (the indexes below stay fixed: 3 DLSS, 4 DLAA)
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
 #ifndef __APPLE__
         if (g_settings.upscaler == UPSCALE_FSR) ui = 2;
+        if (g_settings.upscaler == UPSCALE_DLSS) ui = 3;
+        if (g_settings.upscaler == UPSCALE_DLAA) ui = 4;
         if (ui >= nu) ui = 1;
 #endif
         char udm[512];
@@ -476,7 +520,8 @@ static void tab_display(void) {
             opt_disable_next();
         }
         if (opt_choice("Upscaler", &ui, ups, nu, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : UPSCALE_SHARP),
+            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : ui == 3 ? UPSCALE_DLSS
+                                 : ui == 4 ? UPSCALE_DLAA : UPSCALE_SHARP),
                 g_settings.upscaler_auto = false;
     }
     {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader

@@ -28,6 +28,7 @@ FROZEN_KEYS = (
     "timer_position", "timer", "livesplit", "livesplit_host",
     "tunic", "hearts", "hair", "shield", "skin", "leaves", "grass", "sand",
     "enemy_colours", "screen_filter", "rando_seed", "rando_options",
+    "vsync", "fullscreen_monitor", "anti_lag",
 )
 
 # Saved strings per key, in write order. Table names are C tables in
@@ -51,7 +52,7 @@ FROZEN_VALUES = {
     "prompts": ("auto", "nintendo", "xbox", "playstation"),
     "letters": ("off", "explored", "map"),
     "k_enemy_colour_keys": ("off", "seed", "load"),
-    "k_screen_filter_keys": ("off", "gameboy", "gameboy_color", "grayscale", "vivid"),
+    "k_screen_filter_keys": ("off", "grayscale", "vivid", "civer"),
 }
 
 TABLES = frozenset((

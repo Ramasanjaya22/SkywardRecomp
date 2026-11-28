@@ -347,9 +347,10 @@ static void create_device(void) {
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
     bool has_antilag = false;
 #ifdef VK_AMD_anti_lag
-    // Anti-Lag 2: AMD only, on by default (LARECOMP_VK_ANTILAG=0 off). Cuts the render queue just before present.
+    // Anti-Lag 2: AMD only, on by default (Antilag row in the menu, LARECOMP_VK_ANTILAG=0 off). Cuts the render
+    // queue just before present.
     const char *antilag_e = getenv("LARECOMP_VK_ANTILAG");
-    has_antilag = g_vk.props.vendorID == 0x1002 && has_ext(ep, ne, VK_AMD_ANTI_LAG_EXTENSION_NAME) &&
+    has_antilag = g_vk.props.vendorID == 0x1002 && has_ext(ep, ne, VK_AMD_ANTI_LAG_EXTENSION_NAME) && g_settings.anti_lag &&
                   !(antilag_e && *antilag_e && !atoi(antilag_e));
     if (has_antilag) ext[n_ext++] = VK_AMD_ANTI_LAG_EXTENSION_NAME;
     g_vk.antilag = has_antilag;
@@ -670,8 +671,9 @@ static VkPresentModeKHR present_mode(void) {
     // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
     // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
     const char *e = getenv("LARECOMP_VK_PRESENT");
-    VkPresentModeKHR want = !e || !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR want = e ? (!strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR)
+                             : g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
