@@ -27,6 +27,7 @@
 #include "../shader_prep.h"
 #include "../temporal.h"
 #include "fsr.h"
+#include "dlss.h"
 #include "../../settings.h"
 
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
@@ -1278,6 +1279,7 @@ void vk_exec_init(void) {
     rec_set_pipe_resolver(pipe_resolve);
     rec_init(prof != 0);
     fsr_init(g_vk.dev, g_vk.phys);  // optional AMD DLLs: probe once, before the menu opens
+    dlss_init(g_vk.inst, g_vk.dev, g_vk.phys);  // optional NVIDIA DLSS (NGX SDK build + runtime + RTX)
 }
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
@@ -7194,14 +7196,17 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     if (cw > b->width) cw = b->width;
     if (ch > b->height) ch = b->height;
     bool upscale = ow > cw + 1 || oh > ch + 1;
-    // Temporal FSR needs the game's camera motion and a 32-bit float depth. Anything else falls back to FSR 1.
-    bool temporal_ok = g_settings.upscaler == UPSCALE_FSR && upscale && fsr_available() && mot_cap.valid &&
-                       !mot_cap.stale && mot_cap.color == b && mot_cap.depth &&
-                       (mot_cap.depth->format == VK_FORMAT_D32_SFLOAT ||
-                        mot_cap.depth->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-                        mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
-                       !mot_cap.minus_one;
-    bool temporal_fsr = temporal_ok;
+    // Temporal upscalers need the game's camera motion and a 32-bit float depth. Anything else falls back to FSR 1.
+    bool depth_ok = mot_cap.valid && !mot_cap.stale && mot_cap.color == b && mot_cap.depth &&
+                    (mot_cap.depth->format == VK_FORMAT_D32_SFLOAT ||
+                     mot_cap.depth->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                     mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
+                    !mot_cap.minus_one;
+    bool temporal_ok = g_settings.upscaler == UPSCALE_FSR && upscale && fsr_available() && depth_ok;
+    // DLSS / DLAA: NVIDIA's chain over the same inputs (DLAA runs at the output size, so no upscale is needed).
+    bool dlss_want = (g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available() &&
+                     depth_ok && (upscale || g_settings.upscaler == UPSCALE_DLAA);
+    bool temporal_fsr = temporal_ok || dlss_want;
     bool fsr = upscale && (g_settings.upscaler == UPSCALE_FSR1 ||
                            (g_settings.upscaler == UPSCALE_FSR && !temporal_ok));
     bool sharp = g_settings.sharpen && !fsr && !temporal_fsr;  // FSR 1 already sharpened its own output
@@ -7237,8 +7242,12 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     }
     if (temporal_fsr) {
         static TemporalChain chain;
-        const TemporalEngine *eng = fsr_engine();
-        if (!chain.engine && eng) temporal_chain_init(&chain, eng);
+        const TemporalEngine *eng = dlss_want ? (g_settings.upscaler == UPSCALE_DLAA ? dlaa_engine() : dlss_engine())
+                                              : fsr_engine();
+        if (eng && chain.engine != eng) {
+            if (chain.engine) temporal_chain_release(&chain);
+            temporal_chain_init(&chain, eng);
+        }
         if (chain.engine) {
             static uint64_t last_ns;
             uint64_t now = SDL_GetTicksNS();
@@ -7255,24 +7264,45 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
             // AMD's ffxDispatch records directly into cb on this thread: drain the recorder ring first so
             // vk_frame_suspend, motion_run, SMAA and post_image layout inits have all been recorded into cb.
             rec_drain();
-            FsrFrame ff;
-            memset(&ff, 0, sizeof ff);
-            ff.cb = cb;
-            ff.color = scene->image; ff.color_format = scene->format;
-            ff.color_w = scene->width; ff.color_h = scene->height;
-            ff.depth = mot_cap.depth->image; ff.depth_format = mot_cap.depth->format;
-            ff.depth_w = mot_cap.depth->width; ff.depth_h = mot_cap.depth->height;
-            ff.motion = mv->image; ff.motion_format = mv->format;
-            ff.motion_w = mv->width; ff.motion_h = mv->height;
-            ff.output = tfo->image; ff.output_format = tfo->format;
-            ff.output_w = ow; ff.output_h = oh;
-            ff.force_reset = !mot_ok;
-            ff.has_jitter = frame_has_jitter;
-            ff.jitter_x = frame_jx; ff.jitter_y = frame_jy;
-            double zn = 0.1, zf = 100.0, fov = 1.0;
-            fsr_camera_planes(mot_cap.vp, mot_cap.view, &zn, &zf, &fov);  // fallback: typical SS camera planes
-            ff.near_z = (float)zn; ff.far_z = (float)zf; ff.fov_y = (float)fov;
-            fsr_set_frame(&ff);
+            if (dlss_want) {
+                DlssFrame df;
+                memset(&df, 0, sizeof df);
+                df.cb = cb;
+                df.color = scene->image; df.color_view = v; df.color_format = scene->format;
+                df.color_w = scene->width; df.color_h = scene->height;
+                df.depth = mot_cap.depth->image; df.depth_format = mot_cap.depth->format;
+                df.depth_w = mot_cap.depth->width; df.depth_h = mot_cap.depth->height;
+                VkComponentMapping ident = {0};
+                df.depth_view = vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, ident,
+                                              VK_IMAGE_ASPECT_DEPTH_BIT);
+                df.motion = mv->image; df.motion_view = post_view(mv); df.motion_format = mv->format;
+                df.motion_w = mv->width; df.motion_h = mv->height;
+                df.output = tfo->image; df.output_view = post_view(tfo); df.output_format = tfo->format;
+                df.output_w = ow; df.output_h = oh;
+                df.force_reset = !mot_ok;
+                df.has_jitter = frame_has_jitter;
+                df.jitter_x = frame_jx; df.jitter_y = frame_jy;
+                dlss_set_frame(&df);
+            } else {
+                FsrFrame ff;
+                memset(&ff, 0, sizeof ff);
+                ff.cb = cb;
+                ff.color = scene->image; ff.color_format = scene->format;
+                ff.color_w = scene->width; ff.color_h = scene->height;
+                ff.depth = mot_cap.depth->image; ff.depth_format = mot_cap.depth->format;
+                ff.depth_w = mot_cap.depth->width; ff.depth_h = mot_cap.depth->height;
+                ff.motion = mv->image; ff.motion_format = mv->format;
+                ff.motion_w = mv->width; ff.motion_h = mv->height;
+                ff.output = tfo->image; ff.output_format = tfo->format;
+                ff.output_w = ow; ff.output_h = oh;
+                ff.force_reset = !mot_ok;
+                ff.has_jitter = frame_has_jitter;
+                ff.jitter_x = frame_jx; ff.jitter_y = frame_jy;
+                double zn = 0.1, zf = 100.0, fov = 1.0;
+                fsr_camera_planes(mot_cap.vp, mot_cap.view, &zn, &zf, &fov);  // fallback: typical SS camera planes
+                ff.near_z = (float)zn; ff.far_z = (float)zf; ff.fov_y = (float)fov;
+                fsr_set_frame(&ff);
+            }
             TemporalInputs ti;
             if (temporal_chain_frame(&chain, cw, ch, ow, oh, false, false,
                                      mot_cap.view, ms, &ti)) {
