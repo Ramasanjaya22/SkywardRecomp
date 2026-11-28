@@ -41,6 +41,7 @@ jobs:
           build/test-movie-extractor build/movie-test
           python3 tools/test_movie_audio.py  # (webm part skips without ffmpeg; synthetic formats always run)
           python3 tools/test_movie_frame_rate.py
+          python3 tools/test_movie_texture_output.py
       - name: Kernel condition-variable regression
         run: |
           clang -O2 -pthread tools/test_condvar.c -o build/test-condvar
@@ -173,6 +174,7 @@ jobs:
           mkdir -p build/movie-test
           build/test-movie-extractor build/movie-test
           PKG_CONFIG_PATH="$(brew --prefix ffmpeg)/lib/pkgconfig" python3 tools/test_movie_audio.py
+          python3 tools/test_movie_texture_output.py  # (Homebrew ffmpeg, pkg-config not required)
       - name: Kernel condition-variable regression
         run: |
           clang -O2 -pthread tools/test_condvar.c -o build/test-condvar
@@ -300,6 +302,7 @@ jobs:
           mkdir -p build/movie-test
           build/test-movie-extractor.exe build/movie-test
           python3 tools/test_movie_audio.py
+          python3 tools/test_movie_texture_output.py
       - name: Kernel condition-variable regression
         run: |
           clang -O2 -pthread -Iruntime tools/test_condvar.c -o build/test-condvar.exe

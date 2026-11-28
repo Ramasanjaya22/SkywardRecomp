@@ -422,8 +422,10 @@ static uint64_t builder_storage_size(uint64_t b) {
 NVN(nvnTextureBuilderGetStorageSize) { RET(builder_storage_size(A(0))); }
 NVN(nvnTextureBuilderGetStorageAlignment) { RET(is_linear(A(0)) ? 32 : 512); }
 
+static void nvn_texture_reg(NvnTexture *t);
 static NvnTexture *texture_from_builder(uint64_t b) {
     NvnTexture *t = calloc(1, sizeof *t);
+    nvn_texture_reg(t);
     t->target = G(uint32_t, b, 0xC);
     t->flags = G(uint32_t, b, 8);
     t->width = G(uint32_t, b, 0x10);
@@ -453,6 +455,35 @@ NVN(nvnTextureInitialize) {
     RET(1);
 }
 static void pool_entries_forget(NvnTexture *t);
+// Live host NvnTexture addresses. The movie HLE confirms that a guest buffer really names a texture before rendering
+// into it (runtime/hle/movie.c dec_get_output_buffer), so an arbitrary buffer never gets dereferenced as one.
+static NvnTexture **g_ntex_live;
+static size_t g_ntex_n, g_ntex_cap;
+static pthread_mutex_t g_ntex_lock = PTHREAD_MUTEX_INITIALIZER;
+bool nvn_texture_known(const void *p) {
+    bool found = false;
+    if (!p) return false;
+    pthread_mutex_lock(&g_ntex_lock);
+    for (size_t i = 0; i < g_ntex_n && !found; i++) found = g_ntex_live[i] == p;
+    pthread_mutex_unlock(&g_ntex_lock);
+    return found;
+}
+static void nvn_texture_reg(NvnTexture *t) {
+    pthread_mutex_lock(&g_ntex_lock);
+    if (g_ntex_n == g_ntex_cap) {
+        size_t cap = g_ntex_cap ? g_ntex_cap * 2 : 256;
+        NvnTexture **p = realloc(g_ntex_live, cap * sizeof *p);
+        if (p) g_ntex_live = p, g_ntex_cap = cap;
+    }
+    if (g_ntex_n < g_ntex_cap) g_ntex_live[g_ntex_n++] = t;
+    pthread_mutex_unlock(&g_ntex_lock);
+}
+static void nvn_texture_unreg(NvnTexture *t) {
+    pthread_mutex_lock(&g_ntex_lock);
+    for (size_t i = 0; i < g_ntex_n; i++)
+        if (g_ntex_live[i] == t) { g_ntex_live[i] = g_ntex_live[--g_ntex_n]; break; }
+    pthread_mutex_unlock(&g_ntex_lock);
+}
 // The end of a finalized texture: its texture pool slots emptied (pool_entries_forget), the backend's copy, the host
 // object. With the render thread, it runs there in queue order (rq_destroy_texture): lists queued before the
 // finalize still sample it through its slots, as they did when they were translated at submit; lists queued after
@@ -461,6 +492,7 @@ static void pool_entries_forget(NvnTexture *t);
 void nvn_texture_destroy(NvnTexture *t) {
     pool_entries_forget(t);
     backend_texture_destroyed(t);
+    nvn_texture_unreg(t);
     free(t);
 }
 NVN(nvnTextureFinalize) {

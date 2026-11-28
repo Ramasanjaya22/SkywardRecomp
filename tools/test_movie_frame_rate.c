@@ -37,6 +37,7 @@ bool renderer_upload_nv12(NvnTexture *t, const void *nv12, uint32_t w, uint32_t 
     (void)t; (void)nv12; (void)w; (void)h; (void)stride; (void)uv_off;
     return false;
 }
+bool nvn_texture_known(const void *p) { (void)p; return false; }
 
 #include "runtime/hle/movie.c"
 

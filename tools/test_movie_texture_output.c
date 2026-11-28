@@ -35,6 +35,8 @@ void pace_hitch(const char *why) { (void)why; }
 
 static NvnTexture *uploaded, *uploaded_rgba;
 static int uploads, uploads_rgba;
+static const void *known_texture;  // the one live host texture this fixture knows (runtime/nvn/objects.c registry)
+bool nvn_texture_known(const void *p) { return p && p == known_texture; }
 void renderer_upload_rgba(NvnTexture *t, const void *rgba, uint32_t w, uint32_t h, uint32_t stride) {
     (void)rgba, (void)w, (void)h, (void)stride;
     uploaded_rgba = t, uploads_rgba++;
@@ -75,6 +77,7 @@ int main(void) {
     decoder_init(&d);
     NvnTexture tex = {0};       // the game's video texture
     NvnTexture *wrapper[1] = {&tex};  // the guest wrapper object: first word = the texture
+    known_texture = &tex;
 
     // SS: capacity is the RGBA frame size, base points at the wrapper -> the frame goes into the texture.
     MBuffer b = {.base = (uint64_t)(uintptr_t)wrapper, .capacity = (uint64_t)d.width * d.height * 4};
@@ -88,6 +91,14 @@ int main(void) {
     uploads = 0, uploaded = NULL;
     assert(get_output(&d, &la, 0) == 0);
     assert(uploads == 1 && uploaded == &tex);
+
+    // A buffer sized like an RGBA frame whose base is not a live texture handle stays a byte buffer (no crash, no
+    // upload): the capacity alone never selects the texture path.
+    NvnTexture *stranger[1] = {(NvnTexture *)0x1234};
+    MBuffer fake = {.base = (uint64_t)(uintptr_t)stranger, .capacity = (uint64_t)d.width * d.height * 4};
+    uploads = 0, uploaded = NULL;
+    assert(get_output(&d, &fake, 0) == 0);
+    assert(uploads == 0 && fake.base == (uint64_t)(uintptr_t)d.out_mem[0]);
 
     // Any other buffer is a byte buffer: the host hands the guest its NV12 frame and draws nothing.
     MBuffer plain = {.base = (uint64_t)(uintptr_t)wrapper, .capacity = d.out_cap};
