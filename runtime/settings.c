@@ -38,6 +38,9 @@ Settings g_settings = {
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
+    .vsync = false,
+    .fullscreen_monitor = 0,
+    .anti_lag = true,
     .anisotropy = 16,
     .inv_keys = true,
     .tracker = true,
@@ -170,6 +173,9 @@ void settings_load(void) {
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
+        else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "fullscreen_monitor")) g_settings.fullscreen_monitor = atoi(val);
+        else if (!strcmp(key, "anti_lag")) g_settings.anti_lag = atoi(val) != 0;
         else if (!strcmp(key, "fps")) {  // (auto, 30, 60, 90, 120, unlocked: anything else is auto)
             int n = atoi(val);
             g_settings.fps_target = !strcmp(val, "unlocked") ? FPS_UNLOCKED
@@ -354,5 +360,8 @@ void settings_save(void) {
     bind_settings_save(f);
     fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
     if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
+    fprintf(f, "vsync = %d\n", g_settings.vsync);
+    fprintf(f, "fullscreen_monitor = %d\n", g_settings.fullscreen_monitor);
+    fprintf(f, "anti_lag = %d\n", g_settings.anti_lag);
     fclose(f);
 }

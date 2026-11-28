@@ -48,6 +48,9 @@ typedef struct {
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
+    bool vsync;              // Vulkan: FIFO present (waits for the display). Off: mailbox/immediate (SDL menu row, next launch)
+    int fullscreen_monitor;  // 0 Auto: the window's current display; else the 1-based SDL display order
+    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch)
     int fps_target;      // FPS_*: the frame rate (Auto: the game's own choice)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool free_cam;       // free camera without holding L

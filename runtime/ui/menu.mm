@@ -284,6 +284,14 @@ void menu_apply_window_requests(void *win) {
     static bool first = true;
     if (first || g_want_fullscreen_apply.exchange(false)) {
         first = false;
+        if (g_settings.fullscreen && g_settings.fullscreen_monitor > 0) {  // (Fullscreen monitor: move there first)
+            int nd = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&nd);
+            SDL_Rect r;
+            if (ids && g_settings.fullscreen_monitor <= nd && SDL_GetDisplayBounds(ids[g_settings.fullscreen_monitor - 1], &r))
+                SDL_SetWindowPosition(w, r.x + r.w / 4, r.y + r.h / 4);
+            SDL_free(ids);
+        }
         SDL_SetWindowFullscreen(w, g_settings.fullscreen);
     }
     if (uint32_t r = __atomic_exchange_n(&g_window_resize_request, 0u, __ATOMIC_RELAXED))
@@ -403,6 +411,37 @@ static void tab_display(void) {
         g_settings.fullscreen = fs;
         g_want_fullscreen_apply.store(true);
     }
+    {   // Fullscreen monitor (as Longshot's row): Auto + each display SDL lists, by name
+        static char labels[9][64];
+        static const char *items[9];
+        static int n;
+        if (!n) {
+            items[n++] = "Auto";
+            int nd = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&nd);
+            for (int i = 0; ids && i < nd && n < 9; i++) {
+                const char *name = SDL_GetDisplayName(ids[i]);
+                snprintf(labels[n - 1], sizeof labels[0], "%s", name && *name ? name : "Display");
+                items[n] = labels[n - 1];
+                n++;
+            }
+            SDL_free(ids);
+        }
+        int mi = g_settings.fullscreen_monitor;
+        if (mi < 0 || mi >= n) mi = 0;
+        if (opt_choice("Fullscreen monitor", &mi, items, n, 0,
+                       "The screen Fullscreen, F11 and Alt+Enter use. Auto: the window's current screen.")) {
+            g_settings.fullscreen_monitor = mi;
+            g_want_fullscreen_apply.store(true);
+        }
+    }
+    if (opt_toggle("V-Sync", &g_settings.vsync, false,
+                   "On: the picture waits for the display (no tearing). Off: as fast as the display allows. "
+                   "Applies on the next launch."))
+        settings_save();
+    if (opt_toggle("AMD Anti-Lag 2", &g_settings.anti_lag, false,
+                   "Lower input latency on AMD Vulkan GPUs. Applies on the next launch."))
+        settings_save();
     if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false,
                    "Start the game directly on launch.")) {
         settings_save();
