@@ -15,6 +15,7 @@
 #include "imgui.h"
 #include "option_rows.h"
 #include "palette.h"
+#include "shell.h"
 #include "mods.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
@@ -304,23 +305,13 @@ static bool g_inited;
 static ImGuiContext *g_ctx;  // ours: the start screen (back to it after a reboot) has its own context
 static ImFont *g_font, *g_font_big;
 static ImFont *g_menu_font, *g_menu_font_big;  // the menu window (Baloo 2); everything else keeps g_font
-static int g_tab, g_tab_request = -2;  // (-2: no request; -1 is the Prelaunch tab)
-static int g_focus_tab = -99;  // put the nav cursor on this tab next frame (-100: the selected one; -99: none)
-static int g_focus_frames;
+int g_tab_request_ext = -1;  // (test hook: LARECOMP_MENU_TAB / launcher settings:<tab>: a legacy page id)
 
-// The start screen's Settings opening: the controller's cursor starts on the first tab the first time in a session,
-// later on the tab that's selected
-static bool g_page_fresh_seen;  // (focus_check: the menu opened)
-static bool g_page_fresh;  // the page shown hasn't been entered yet: the first Down goes to its first enabled row
-static bool g_page_focus_next;  // (that page has no option rows: its first control takes the cursor next frame)
-static int g_shown_tab = -1000;  // the page drawn last (its id)
-int g_tab_request_ext = -1;
-void menu_tabs_focus(bool first_tab) {
-    g_focus_tab = first_tab ? -1 : -100, g_focus_frames = 0, g_page_fresh = g_page_fresh_seen = true;
-}
-void menu_tabs_focus_tab(int id) {
-    g_tab_request_ext = id, menu_tabs_focus(false);
-}
+// Focus requests from outside the shell (the menu opening, the start screen's Settings): applied on the next draw.
+static bool s_want_focus, s_want_first_page;
+static int s_want_tab = -1;
+void menu_tabs_focus(bool first_tab) { s_want_focus = true, s_want_first_page = first_tab; }
+void menu_tabs_focus_tab(int id) { s_want_tab = id, s_want_focus = true, s_want_first_page = false; }
 
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
@@ -738,201 +729,57 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     return ok;
 }
 
-// LARECOMP_MENU_FOCUS_LOG=1 (test; tools/menu_focus_sweep.sh): every Down / Up on a page of option rows is checked a
-// few frames later against the rows' order and logged "[menu] focus check ... OK / FAIL": the first Down after a tab
-// switch (however it came) or the menu opening, and Down from the tab bar, land on the page's first enabled row; Down
-// goes to the next row (the last one stays), Up to the row before, and Up from the top row onto the selected tab.
-static void focus_check(bool down, bool up, bool any_down, int focused_tab, int tab, const char *tab_name) {
-    static int on = -1;
-    if (on < 0) on = getenv("LARECOMP_MENU_FOCUS_LOG") != NULL;
-    if (!on) return;
-    static int shown = -1000, due_in, want, from, prev_focus = -1;  // (want: a row index, -1: the selected tab)
-    static bool first_down_due;
-    static const char *what;
-    if (tab != shown || g_page_fresh_seen) shown = tab, first_down_due = true, g_page_fresh_seen = false, prev_focus = -1;
-    int n = opt_row_count(), first = opt_first_row(), focus = opt_focused_row();
-    if (any_down && !down) first_down_due = false;  // (a held Down's repeat: the first Down was checked or skipped)
-    if ((down || up) && !due_in && n > 0) {
-        from = prev_focus, due_in = 4;
-        if (down && (first_down_due || from < 0)) want = first, what = first_down_due ? "first Down" : "Down from the tab bar";
-        else if (down) want = from + 1 < n ? from + 1 : from, what = "Down";
-        else if (from > 0) want = from - 1, what = "Up";
-        else if (from == 0) want = -1, what = "Up from the top row";
-        else due_in = 0;  // (Up on the tab bar: not a page move)
-        if (down) first_down_due = false;
-    } else if (down && n == 0 && first_down_due) {
-        first_down_due = false;
-        LOG("[menu] focus check: first Down on %s SKIP (no option rows)\n", tab_name);
+// (LARECOMP_MENU_FOCUS_LOG lived on the old tab-bar bookkeeping; the shell's focus manager is the one place now.)
+
+// The pages of each surface, into the shell (shell.mm). In game: the settings pages plus Mods and Quit. On the start
+// screen: Prelaunch first, no Quit, and the launcher's own Saves page. Ids and order are the rail's.
+static void add_page(unsigned surface, const char *id, const char *label, int icon, ShellBuildFn build, int flags,
+                     int legacy_id) {
+    ShellPage p = {id, label, icon, build, flags, legacy_id};
+    shell_page_add(surface, &p);
+}
+static void page_video(float) { tab_display(); }
+static void page_audio(float) { tab_audio(); }
+static void page_saves(float) { tab_saves(); }
+static void page_quit(float scale) { tab_quit(scale, true); }
+
+static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
+                      void (*save_data)(float)) {
+    unsigned surface = in_game ? SHELL_IN_GAME : SHELL_LAUNCHER;
+    shell_pages_reset(surface);
+    if (!in_game && prelaunch) add_page(surface, "prelaunch", "Prelaunch", SHELL_ICON_FOLDER, prelaunch, 0, -1);
+    add_page(surface, "video", "Video", SHELL_ICON_VIDEO, page_video, 0, 0);
+    add_page(surface, "audio", "Audio", SHELL_ICON_AUDIO, page_audio, 0, 1);
+    add_page(surface, "gameplay", "Gameplay", SHELL_ICON_SLIDER, difficulty_draw, 0, 6);
+    add_page(surface, "controls", "Controls", SHELL_ICON_GAMEPAD, controls_tab_draw, 0, 8);
+    if (in_game) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, page_saves, 0, 10);
+    else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
+    add_page(surface, "mods", "Mods", SHELL_ICON_MOD, mods_tab_draw, 0, 11);
+    if (in_game) add_page(surface, "quit", "Quit", SHELL_ICON_EXIT, page_quit, 0, 9);
+    int n = 0;
+    const ShellPage *pages = shell_pages(surface, &n);
+    if (s_want_first_page && n) shell_select(surface, pages[0].id);
+    if (s_want_tab >= 0) shell_select_legacy(surface, s_want_tab);
+    if (g_tab_request_ext >= 0) {  // (test hook: LARECOMP_MENU_TAB / settings:<tab>)
+        shell_select_legacy(surface, g_tab_request_ext);
+        g_tab_request_ext = -1;
     }
-    prev_focus = focus;
-    if (!due_in || --due_in) return;
-    bool ok = want >= 0 ? focus == want : focused_tab == tab;
-    char got[160];
-    if (focus >= 0) snprintf(got, sizeof got, "\"%s\"", opt_row_label(focus));
-    else snprintf(got, sizeof got, "tab %d", focused_tab);
-    char exp[160];
-    if (want >= 0) snprintf(exp, sizeof exp, "\"%s\"", opt_row_label(want));
-    else snprintf(exp, sizeof exp, "tab %d", tab);
-    LOG("[menu] focus check: %s on %s from %s -> %s (want %s) %s\n", what, tab_name,
-        from >= 0 ? opt_row_label(from) : "the tab bar", got, exp, ok ? "OK" : "FAIL");
+    if (s_want_focus) sf_want_first(true);
+    s_want_tab = -1, s_want_focus = s_want_first_page = false;
+    return shell_draw(surface, scale, font, font_big, SHELL_CHROME_CLOSE);
 }
 
-// The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
-// false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
-// first tab, game files and fonts, drawn by launcher.mm).
-static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), void (*save_data)(float)) {
-    // (id: the page; -1 = Prelaunch)
-    struct Tab { const char *name; int id; bool on; };
-    Tab tabs[11];
-    int ntabs = 0;
-    if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
-    static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
-                                  "Cosmetics", "Controls", "Quit", "Saves", "Mods"};
-    static const int order[] = {8, 0, 1, 6, 10, 9};  // Controls, Video, Audio, Gameplay, Saves, Quit (ids stay: test hooks;
-                                                     // Quit and Mods: in game only. Mods is implemented in runtime/mods but left out of
-                                                     // this menu: its ten tabs already fill the bar; the launcher's MODS page is the way in.
-    for (int i : order)  // (Quit and Mods: in game only - the start screen has its own QUIT, and a tab too many cut names short)
-        if ((i != 9 && i != 11) || !prelaunch) tabs[ntabs++] = {names[i], i, true};
-    int cur = 0;  // g_tab / g_tab_request hold ids
-    for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
-    if (!tabs[cur].on) cur = 0;
-    // L/R (or Q/E) switch tabs, skipping greyed-out ones (not while typing: Q / E are letters then, and the on-screen
-    // keyboard has the controller)
-    if (g_tab_request_ext >= 0) { g_tab_request = g_tab_request_ext; g_tab_request_ext = -1; }
-    bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
-    static int focused_tab = -99;  // the tab the controller's cursor is on (from the frame before; -99: none)
-    bool switching = false;  // (L / R this frame: the page changes next frame)
-    if (!any_popup && !typing) {
-        int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
-                 : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
-        if (step) {
-            int i = cur;
-            do i = (i + step + ntabs) % ntabs; while (!tabs[i].on);
-            g_tab_request = tabs[i].id;
-            // the cursor goes onto the new tab (left behind on the tab bar, A on it switched straight back - user
-            // 2026-10-11; left in the old page, it stayed on a row that is gone, and Down went on from where that row
-            // had been)
-            g_focus_tab = tabs[i].id, g_focus_frames = 0;
-            switching = true;
-        }
-    }
-    bool down = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
-                                          ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
-                                          ImGui::IsKeyPressed(ImGuiKey_DownArrow));
-    bool up = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
-                                        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) || ImGui::IsKeyPressed(ImGuiKey_UpArrow));
-    // The first Down on a page just switched to (L / R, a click or A on a tab, the menu opening), or Down with the
-    // cursor on the tab bar: the page's first enabled row, top to bottom - never ImGui's pick from wherever its cursor
-    // was (a row of the page before, the tab bar's x). Option rows take it (opt_focus_first); a page without them gets
-    // its first control (g_page_focus_next).
-    if (ImGui::GetIO().MouseClicked[0]) g_page_fresh = false;  // (the mouse went into the page)
-    bool down_from_tab = down && !switching &&
-                         ((focused_tab != -99 && ImGui::GetCurrentContext()->NavCursorVisible) || g_page_fresh);
-    if (down_from_tab) {
-        ImGui::NavMoveRequestCancel();  // (ImGui's own move this frame)
-        g_page_fresh = false;
-        g_focus_tab = -99, g_focus_frames = 0;  // (the cursor stops going back to the tab)
-    }
-    opt_focus_first(down_from_tab);
-    // Up / Down on a page of option rows: the next / previous row in order (opt_nav_step), not ImGui's spatial pick
-    if ((down || up) && !down_from_tab && !switching && opt_nav_step(down ? 1 : -1)) ImGui::NavMoveRequestCancel();
-    opt_frame_reset();
-    // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
-    // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
-    // rows), or the close button
-    ImGuiContext &g = *ImGui::GetCurrentContext();
-    ImGuiWindow *root = ImGui::GetCurrentWindow()->RootWindow;
-    static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
-    if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
-    if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
-        for (int k = 0; k < ntabs; k++) {
-            const Tab &t = tabs[k];
-            ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
-            char lbl[64];
-            snprintf(lbl, sizeof lbl, prelaunch ? " %s " : "  %s  ", t.name);  // (ten tabs: tighter, so none is cut short)
-            ImGui::BeginDisabled(!t.on);  // (out of the game: Save Editor, Warp, Cheats)
-            // focus (controller / keyboard): the tab lights up a little with a gold bar along its bottom, instead of
-            // ImGui's outline (it sits 4 px outside the tab and the tab bar's clipping could cut its top off on macOS)
-            // (focused_tab: from the frame before - colours go in before the tab is drawn)
-            bool lit = focused_tab == t.id && ImGui::GetCurrentContext()->NavCursorVisible;
-            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-            if (lit) {
-                ImGui::PushStyleColor(ImGuiCol_Tab, ImVec4(0.19f, 0.27f, 0.22f, 1));
-                ImGui::PushStyleColor(ImGuiCol_TabHovered, ImVec4(0.19f, 0.27f, 0.22f, 1));
-            }
-            if (g_focus_tab == -1 && !prelaunch) g_focus_tab = 8;  // (no Prelaunch in game: Controls, the first tab)
-            bool focus_here = g_focus_tab == t.id || (g_focus_tab == -100 && t.id == g_tab);
-            bool open = ImGui::BeginTabItem(lbl, NULL, f);
-            ImGui::PopStyleColor(lit ? 3 : 1);
-            if (focus_here) {  // the controller's cursor starts on this tab (SetKeyboardFocusHere skips tabs: no tab stop)
-                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
-                ImGui::SetNavCursorVisible(true);
-                // a few frames: the page's child window appearing makes ImGui pick its first widget once it's laid out
-                if (++g_focus_frames >= 4) g_focus_tab = -99, g_focus_frames = 0;
-                else g_focus_tab = t.id;
-            }
-            if (lit) {
-                ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-                float h = 4 * scale > 2 ? 4 * scale : 2;
-                ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x + 2, b.y - h), ImVec2(b.x - 2, b.y),
-                                                          IM_COL32(236, 194, 84, 255));  // (the menu's gold)
-            }
-            if (ImGui::IsItemFocused()) focused_tab = t.id;
-            else if (focused_tab == t.id) focused_tab = -99;
-            ImGui::EndDisabled();
-            if (open) {
-                if (t.id != g_shown_tab) g_shown_tab = t.id, g_page_fresh = true, g_page_focus_next = false;
-                g_tab = t.id;
-                ImGui::Spacing();
-                ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
-                                  ImGuiWindowFlags_NavFlattened);
-                if (g_page_focus_next) {  // (a page without option rows: its first control)
-                    g_page_focus_next = false;
-                    ImGui::SetKeyboardFocusHere();
-                    ImGui::SetNavCursorVisible(true);
-                }
-                switch (t.id) {
-                case -1: prelaunch(scale); break;
-                case 0: tab_display(); break;
-                case 1: tab_audio(); break;
-                case 6: difficulty_draw(scale); break;
-                case 8: controls_tab_draw(scale); break;
-                case 9: tab_quit(scale, in_game); break;
-                case 10: if (save_data) save_data(scale); else tab_saves(); break;
-                case 11: mods_tab_draw(scale); break;  // (state shared with the launcher: mods.h)
-                }
-                static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
-                if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
-                // no enabled option row took the cursor: the page's first control, next frame (SetKeyboardFocusHere:
-                // the first item that takes the cursor, in order)
-                if (opt_focus_first_left() && down_from_tab) g_page_focus_next = true;
-                ImGui::EndChild();
-                ImGui::EndTabItem();
-            }
-        }
-        g_tab_request = -2;
-        opt_focus_first_left();  // (no page drawn: nothing took it)
-        ImGui::EndTabBar();
-    }
-    nav_in_page = g.NavWindow && g.NavWindow != g.NavWindow->RootWindow && g.NavWindow->RootWindow == root;
-    // (checks: fresh presses only - a held key's repeats come faster than a check's few frames)
-    bool down1 = down && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false) ||
-                          ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, false) || ImGui::IsKeyPressed(ImGuiKey_DownArrow, false));
-    bool up1 = up && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, false) ||
-                      ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, false) || ImGui::IsKeyPressed(ImGuiKey_UpArrow, false));
-    for (int k = 0; k < ntabs; k++)
-        if (tabs[k].id == g_tab) focus_check(down1, up1, down, focused_tab, g_tab, tabs[k].name);
-}
-
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), void (*save_data)(float)) {
+bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
+                    void (*save_data)(float)) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)
     style_init();
     ImGui::GetStyle().ScaleAllSizes(scale);
-    tabs_body(scale, in_game, prelaunch, save_data);
+    bool back = tabs_body(scale, font, font_big, in_game, prelaunch, save_data);
     ImGui::GetStyle() = saved;
     g_font = f0, g_font_big = f1;
+    return back;
 }
 
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
@@ -1074,32 +921,12 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
         g_font_big = g_menu_font_big;
         ImGui::PushFont(g_menu_font);
-        // header as on the start screen's Settings: the title, and a close X in the corner (B / Esc too). ("Title
-        // screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
-        ImGui::PushFont(g_font_big);
-        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Settings");
-        ImGui::PopFont();
-        {
-            float bx = 44 * scale;
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-            bool close = ImGui::InvisibleButton("##close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-            ImGui::PopStyleColor();
-            bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-            ImU32 col = hot ? IM_COL32(236, 194, 84, 255) : IM_COL32(220, 216, 205, 255);
-            float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * scale);
-            dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-            dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-            if (close) set_open(false);
-        }
-
-        bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();  // (before the
-        tabs_body(scale, true, NULL, NULL);                                                                        //  pages run)
-        // B with nothing focused-deeper closes the menu (not the Esc / B that ends typing: typing is from the frame
-        // before, so it's still true the frame a field lets go)
+        // the shell's header (title + close X) and rail, then the page
+        bool back = tabs_body(scale, g_menu_font, g_menu_font_big, true, NULL, NULL);
+        if (back) set_open(false);
+        // B with nothing deeper open closes the menu (typing is from the frame before: still true the frame a field
+        // lets go)
+        bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
         if (!any_popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
             ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))

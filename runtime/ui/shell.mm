@@ -1,0 +1,313 @@
+// The shared launcher / in-game shell: page registry, nav rail, and the focus manager the option rows report to.
+// See shell.h. Nothing here caches an ImFont* or an ImGuiID across frames: the two surfaces have separate contexts.
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+#include "imgui.h"
+#include "imgui_internal.h"  // (SetFocusID, NavCursorVisible, NavMoveRequestCancel)
+#include "shell.h"
+#include "palette.h"
+#include "osk.h"
+
+static std::vector<ShellPage> g_pages[2];
+static char g_sel[2][32];
+
+static int surface_index(unsigned surface) { return surface == SHELL_LAUNCHER ? 0 : 1; }
+
+void shell_pages_reset(unsigned surface) { g_pages[surface_index(surface)].clear(); }
+void shell_page_add(unsigned surface, const ShellPage *page) { g_pages[surface_index(surface)].push_back(*page); }
+const ShellPage *shell_pages(unsigned surface, int *count) {
+    std::vector<ShellPage> &v = g_pages[surface_index(surface)];
+    if (count) *count = (int)v.size();
+    return v.empty() ? NULL : v.data();
+}
+
+void shell_select(unsigned surface, const char *id) {
+    char *dst = g_sel[surface_index(surface)];
+    snprintf(dst, 32, "%s", id ? id : "");
+}
+
+const ShellPage *shell_current(unsigned surface) {
+    std::vector<ShellPage> &v = g_pages[surface_index(surface)];
+    if (v.empty()) return NULL;
+    const char *sel = g_sel[surface_index(surface)];
+    for (size_t i = 0; i < v.size(); i++)
+        if (!strcmp(v[i].id, sel)) return &v[i];
+    snprintf(g_sel[surface_index(surface)], 32, "%s", v[0].id);  // the first page when nothing is selected yet
+    return &v[0];
+}
+
+const char *shell_selected(unsigned surface) {
+    const ShellPage *p = shell_current(surface);
+    return p ? p->id : "";
+}
+
+bool shell_select_legacy(unsigned surface, int legacy_id) {
+    std::vector<ShellPage> &v = g_pages[surface_index(surface)];
+    for (size_t i = 0; i < v.size(); i++)
+        if (v[i].legacy_id == legacy_id) return shell_select(surface, v[i].id), true;
+    return false;
+}
+
+// ------------------------------------------------------------------ focus manager
+static std::vector<std::string> s_rows;
+static std::vector<int> s_panes;
+static int s_first = -1, s_focused = -1;
+static bool s_req, s_take_first;
+static int s_req_row = -1;
+static bool s_rail_req, s_rail_focused;
+
+void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_first = s_focused = -1; }
+void sf_begin_page(void) {
+    s_take_first = s_req;
+    s_req = false;
+    if (s_take_first) ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
+}
+void sf_add_row(const char *label, int pane, bool enabled, bool focused) {
+    int i = (int)s_rows.size();
+    s_rows.push_back(label ? label : "");
+    s_panes.push_back(pane);
+    if (enabled && s_first < 0) s_first = i;
+    if (focused) s_focused = i;
+}
+bool sf_take_first(bool row_enabled) {
+    if (s_take_first && row_enabled) {
+        s_take_first = false;
+        return true;
+    }
+    return false;
+}
+bool sf_take_request(int index) {
+    if (s_req_row < 0 || s_req_row != index) return false;
+    s_req_row = -1;
+    return true;
+}
+bool sf_pending(void) {
+    bool left = s_req || s_take_first;
+    s_req = s_take_first = false;
+    s_req_row = -1;
+    return left;
+}
+bool sf_nav_step(int dir) {
+    int from = s_focused, n = (int)s_panes.size();  // (the frame before's rows)
+    if (from < 0 || from >= n) return false;        // (the cursor isn't on an option row)
+    int to = from + dir;
+    while (to >= 0 && to < n && s_panes[to] != s_panes[from]) to += dir;  // (the same pane)
+    if (to < 0 || to >= n) {
+        if (dir < 0) return false;  // Up from the top row: out of the page
+        to = from;                  // Down from the last row: stays
+    }
+    s_req_row = to;
+    return true;
+}
+int sf_rows(void) { return (int)s_rows.size(); }
+const char *sf_label(int i) { return i >= 0 && i < (int)s_rows.size() ? s_rows[i].c_str() : ""; }
+int sf_first(void) { return s_first; }
+int sf_focused(void) { return s_focused; }
+void sf_want_first(bool on) { s_req = on; }
+void sf_want_row(int i) { s_req_row = i; }
+void sf_request_rail(void) { s_rail_req = true; }
+bool sf_rail_focused(void) { return s_rail_focused; }
+
+// ------------------------------------------------------------------ search
+static char s_search[128];
+const char *shell_search_text(void) { return s_search; }
+void shell_search_clear(void) { s_search[0] = 0; }
+bool shell_search_match(const char *label, const char *desc) {
+    if (!s_search[0]) return true;
+    auto has = [](const char *hay, const char *needle) {
+        if (!hay) return false;
+        size_t n = strlen(needle);
+        for (; *hay; hay++) {
+            size_t i = 0;
+            while (i < n && hay[i] && tolower((unsigned char)hay[i]) == tolower((unsigned char)needle[i])) i++;
+            if (i == n) return true;
+        }
+        return false;
+    };
+    return has(label, s_search) || has(desc, s_search);
+}
+
+// ------------------------------------------------------------------ rail
+static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
+    const float t = fmaxf(1.6f, r * 0.22f);
+    switch (icon) {
+    case SHELL_ICON_VIDEO:
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.72f), ImVec2(c.x + r, c.y + r * 0.72f), col, r * 0.25f, 0, t);
+        dl->AddTriangleFilled(ImVec2(c.x - r * 0.22f, c.y - r * 0.4f), ImVec2(c.x - r * 0.22f, c.y + r * 0.4f),
+                              ImVec2(c.x + r * 0.42f, c.y), col);
+        break;
+    case SHELL_ICON_AUDIO:  // three bars
+        for (int i = -1; i <= 1; i++)
+            dl->AddLine(ImVec2(c.x + i * r * 0.5f, c.y - r * (i ? 0.55f : 0.85f)),
+                        ImVec2(c.x + i * r * 0.5f, c.y + r * (i ? 0.55f : 0.85f)), col, t * 1.3f);
+        break;
+    case SHELL_ICON_GAMEPAD:
+        dl->AddCircle(c, r * 0.78f, col, 0, t);
+        dl->AddLine(ImVec2(c.x - r * 0.38f, c.y), ImVec2(c.x - r * 0.05f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x - r * 0.215f, c.y - r * 0.17f), ImVec2(c.x - r * 0.215f, c.y + r * 0.17f), col, t);
+        dl->AddCircleFilled(ImVec2(c.x + r * 0.3f, c.y), r * 0.13f, col);
+        break;
+    case SHELL_ICON_SLIDER:  // three settings lines with a knob
+        for (int i = -1; i <= 1; i++) {
+            float y = c.y + i * r * 0.55f;
+            dl->AddLine(ImVec2(c.x - r, y), ImVec2(c.x + r, y), col, t);
+            dl->AddCircleFilled(ImVec2(c.x + (i == 0 ? r * 0.35f : -r * 0.3f * i), y), r * 0.22f, col);
+        }
+        break;
+    case SHELL_ICON_SAVE:
+        dl->AddRect(ImVec2(c.x - r * 0.85f, c.y - r * 0.85f), ImVec2(c.x + r * 0.85f, c.y + r * 0.85f), col,
+                    r * 0.15f, 0, t);
+        dl->AddRectFilled(ImVec2(c.x - r * 0.45f, c.y - r * 0.85f), ImVec2(c.x + r * 0.45f, c.y - r * 0.15f), col,
+                          r * 0.08f);
+        break;
+    case SHELL_ICON_MOD:  // a box
+        dl->AddRect(ImVec2(c.x - r * 0.8f, c.y - r * 0.8f), ImVec2(c.x + r * 0.8f, c.y + r * 0.8f), col, r * 0.2f,
+                    0, t);
+        dl->AddLine(ImVec2(c.x - r * 0.8f, c.y), ImVec2(c.x + r * 0.8f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x, c.y), ImVec2(c.x, c.y + r * 0.8f), col, t);
+        break;
+    case SHELL_ICON_EXIT:
+        dl->AddRect(ImVec2(c.x - r * 0.8f, c.y - r * 0.85f), ImVec2(c.x + r * 0.1f, c.y + r * 0.85f), col, 0, 0, t);
+        dl->AddLine(ImVec2(c.x - r * 0.1f, c.y), ImVec2(c.x + r * 0.95f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x + r * 0.6f, c.y - r * 0.35f), ImVec2(c.x + r * 0.95f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x + r * 0.6f, c.y + r * 0.35f), ImVec2(c.x + r * 0.95f, c.y), col, t);
+        break;
+    case SHELL_ICON_FOLDER:
+        dl->AddRect(ImVec2(c.x - r * 0.9f, c.y - r * 0.55f), ImVec2(c.x + r * 0.9f, c.y + r * 0.7f), col, r * 0.15f,
+                    0, t);
+        dl->AddLine(ImVec2(c.x - r * 0.9f, c.y - r * 0.2f), ImVec2(c.x + r * 0.9f, c.y - r * 0.2f), col, t * 0.8f);
+        break;
+    case SHELL_ICON_WRENCH:
+        dl->AddLine(ImVec2(c.x - r * 0.7f, c.y + r * 0.7f), ImVec2(c.x + r * 0.25f, c.y - r * 0.25f), col, t * 1.4f);
+        dl->AddCircle(ImVec2(c.x + r * 0.45f, c.y - r * 0.45f), r * 0.35f, col, 0, t * 1.3f);
+        break;
+    }
+}
+
+// One rail entry. Returns true when chosen.
+static bool rail_item(const ShellPage *p, bool selected, bool disabled, float scale, bool request_focus,
+                      bool *focused_out) {
+    float h = 46 * scale, w = ImGui::GetContentRegionAvail().x;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+    ImGui::BeginDisabled(disabled);
+    bool clicked = ImGui::InvisibleButton(p->id, ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    ImGui::EndDisabled();
+    ImGui::PopStyleColor();
+    bool focused = ImGui::IsItemFocused();
+    if (focused_out) *focused_out = focused;
+    bool hot = ImGui::IsItemHovered() || focused;
+    if (request_focus && selected) {
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float r = 9 * scale;
+    if (selected || hot)
+        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), selected ? PAL_ACCENT_A(38) : IM_COL32(255, 255, 255, 16), r);
+    if (selected) dl->AddRectFilled(a, ImVec2(a.x + 4 * scale, a.y + h), PAL_ACCENT, r);
+    ImU32 col = disabled ? PAL_OFF : selected || hot ? PAL_ACCENT : PAL_TEXT;
+    draw_icon(dl, p->icon, ImVec2(a.x + 26 * scale, a.y + h * 0.5f), 9 * scale, col);
+    float fs = ImGui::GetFontSize(), ty = a.y + (h - fs) * 0.5f;
+    dl->AddText(ImVec2(a.x + 48 * scale, ty), col, p->label);
+    return clicked;
+}
+
+bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, unsigned chrome) {
+    std::vector<ShellPage> &pages = g_pages[surface_index(surface)];
+    const ShellPage *cur = shell_current(surface);
+    if (!cur) return false;
+    bool back = false;
+
+    ImGuiIO &io = ImGui::GetIO();
+    (void)io;
+    bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
+    // L / R (or Q / E) switch pages, skipping greyed-out ones
+    if (!popup && !typing) {
+        int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
+                 : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
+        if (step) {
+            int n = (int)pages.size(), at = (int)(cur - pages.data());
+            for (int k = 1; k <= n; k++) {
+                const ShellPage &p = pages[(at + step * k + n * 2) % n];
+                if (!(p.flags & SHELL_PAGE_NEEDS_GAME) || surface != SHELL_LAUNCHER) {
+                    shell_select(surface, p.id);
+                    cur = &p;
+                    sf_want_first(true);
+                    break;
+                }
+            }
+        }
+    }
+
+    // header: the page's name, and close / back at the right
+    ImGui::PushFont(font_big);
+    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", cur->label);
+    ImGui::PopFont();
+    if (chrome & (SHELL_CHROME_CLOSE | SHELL_CHROME_BACK)) {
+        float bx = 44 * scale;
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+        bool hit = ImGui::InvisibleButton("##shell_back", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
+        ImGui::PopStyleColor();
+        bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        ImU32 col = hot ? IM_COL32(236, 194, 84, 255) : IM_COL32(220, 216, 205, 255);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * scale);
+        float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
+        if (chrome & SHELL_CHROME_BACK) {  // a left arrow
+            dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx * 0.5f), col, t);
+            dl->AddLine(ImVec2(p.x + m, p.y + bx * 0.5f), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
+        } else {  // an X
+            dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
+            dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
+        }
+        if (hit) back = true;
+    }
+
+    float rail_w = fminf(230 * scale, ImGui::GetContentRegionAvail().x * 0.32f);
+    ImGui::PushFont(font);
+    ImGui::BeginChild("##rail", ImVec2(rail_w, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+    bool rail_take = s_rail_req, rail_focused = false;
+    s_rail_req = false;
+    for (size_t i = 0; i < pages.size(); i++) {
+        const ShellPage &p = pages[i];
+        bool disabled = (p.flags & SHELL_PAGE_NEEDS_GAME) && surface == SHELL_LAUNCHER;
+        bool focused = false;
+        bool chosen = rail_item(&p, !strcmp(p.id, cur->id), disabled, scale, rail_take, &focused);
+        rail_focused = rail_focused || focused;
+        if (chosen && !disabled) shell_select(surface, p.id), cur = &p, sf_want_first(true);
+    }
+    s_rail_focused = rail_focused;
+    ImGui::EndChild();
+
+    bool down = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
+                                      ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
+                                      ImGui::IsKeyPressed(ImGuiKey_DownArrow) ||
+                                      ImGui::IsKeyPressed(ImGuiKey_RightArrow) ||
+                                      ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight));
+    bool up = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
+                                    ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
+                                    ImGui::IsKeyPressed(ImGuiKey_UpArrow));
+    // Down / Right on the rail enters the page at its first row; Up from the page's top row returns to the rail.
+    // Both are decided against the frame before's rows, so this runs before the row list is cleared.
+    if (down && rail_focused) {
+        ImGui::NavMoveRequestCancel();
+        sf_want_first(true);
+    }
+    if (up && !rail_focused && !sf_nav_step(-1)) sf_request_rail();
+    if (down && !rail_focused) ImGui::NavMoveRequestCancel();  // (never ImGui's pick across the two panes)
+
+    ImGui::SameLine(0, 12 * scale);
+    ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+    sf_begin_frame();
+    cur->build(scale);
+    ImGui::EndChild();
+    ImGui::PopFont();
+    return back;
+}
