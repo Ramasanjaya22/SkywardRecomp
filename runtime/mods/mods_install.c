@@ -28,6 +28,8 @@ typedef struct {
     int n, count;
 } Names;
 
+bool mods_name_disabled(const char *name) { return name && !strncmp(name, "off_", 4); }
+
 static void join(char *out, size_t n, const char *a, const char *b) {
     snprintf(out, n, "%s/%s", a, b);
 }

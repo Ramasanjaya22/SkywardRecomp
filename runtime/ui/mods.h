@@ -11,7 +11,9 @@ extern "C" {
 typedef struct { bool available; } ModsSource;
 extern ModsSource g_mods_source;
 const char *mods_not_available(void);
-// Browse-tab body (search, list, thumbnail placeholder, author, description, Install). The caller owns the frame.
+// An install finished and the player hasn't been told yet (in-game toast / launcher banner).
+bool mods_note_pending(void);
+// Browse + Installed body (tables, category filter, active installs, notifications). The caller owns the frame.
 void mods_tab_draw(float scale);
 
 #ifdef __cplusplus

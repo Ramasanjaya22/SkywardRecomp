@@ -1,14 +1,19 @@
-// Public GameBanana Core API: newest SS HD mods, then one detail call per mod for its newest .zip file.
+// GameBanana mod list for the launcher. One Index request returns name, author, category and preview for every mod;
+// the list is cached as JSON so a later launch (or an offline one) needs no network. The download file is resolved
+// separately, once, when the player installs.
 #include "mods_catalog.h"
 
 #include "mods_http.h"
 #include "mods_json.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
-enum { LIST_URLS = 40, BUF_CAP = 2 << 20 };
+enum { LIST_CAP = 50, BUF_CAP = 4 << 20, CACHE_TTL = 3600 };
 
 typedef struct { char *buf; size_t len, cap; } Buf;
 
@@ -43,7 +48,7 @@ void mods_catalog_free(ModsCatalog *c) {
 
 static bool push(ModsCatalog *c, const ModsCatalogItem *it) {
     if (c->n == c->cap) {
-        int cap = c->cap ? c->cap * 2 : 8;
+        int cap = c->cap ? c->cap * 2 : 16;
         ModsCatalogItem *items = (ModsCatalogItem *)realloc(c->items, (size_t)cap * sizeof *items);
         if (!items) return false;
         c->items = items, c->cap = cap;
@@ -52,32 +57,137 @@ static bool push(ModsCatalog *c, const ModsCatalogItem *it) {
     return true;
 }
 
-static bool ends_zip(const char *s) {
+// Formats runtime/mods/arch_safe.c can unpack. Multi-part rar is not offered: one download would be only a piece.
+static bool ends_archive(const char *s) {
     size_t n = strlen(s);
-    return n >= 4 && !strcasecmp(s + n - 4, ".zip");
+    if (n >= 4 && !strcasecmp(s + n - 4, ".zip")) return true;
+    if (n >= 3 && !strcasecmp(s + n - 3, ".7z")) return true;
+    if (n < 4 || strcasecmp(s + n - 4, ".rar")) return false;
+    for (const char *p = s; p[0] && p[1] && p[2] && p[3]; p++) {  // part1., part01., pack_11part2.: a split archive
+        if (tolower((unsigned char)p[0]) != 'p' || tolower((unsigned char)p[1]) != 'a' ||
+            tolower((unsigned char)p[2]) != 'r' || tolower((unsigned char)p[3]) != 't')
+            continue;
+        const char *d = p + 4;
+        if (*d < '0' || *d > '9') continue;
+        while (*d >= '0' && *d <= '9') d++;
+        if (*d == '.') return false;
+    }
+    return true;
 }
 
-static bool detail(int id, ModsCatalogItem *out) {
-    char url[512], err[256];
-    snprintf(url, sizeof url,
-             "https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=%d"
-             "&fields=name,Files().aFiles()&return_keys=1&format=json", id);
-    Buf b;
-    if (!fetch(url, &b, err, sizeof err)) return false;
+// ---------------------------------------------------------------- list (one request)
+static void parse_index(const char *text, size_t len, ModsCatalog *c, char *err, size_t err_size) {
     ModsJson j;
-    bool ok = mods_json_parse(b.buf, b.len, &j, err, sizeof err);
+    if (!mods_json_parse(text, len, &j, err, err_size)) return;
+    for (int i = 0; i < LIST_CAP; i++) {
+        char path[128];
+        snprintf(path, sizeof path, "_aRecords[%d]/_idRow", i);
+        const char *id = mods_json_get(&j, path);
+        if (!id) break;
+        ModsCatalogItem it;
+        memset(&it, 0, sizeof it);
+        it.id = (int)strtol(id, NULL, 10);
+        snprintf(path, sizeof path, "_aRecords[%d]/_sName", i);
+        const char *name = mods_json_get(&j, path);
+        if (!name || !*name) continue;
+        snprintf(it.name, sizeof it.name, "%s", name);
+        snprintf(path, sizeof path, "_aRecords[%d]/_aSubmitter/_sName", i);
+        const char *author = mods_json_get(&j, path);
+        if (author) snprintf(it.author, sizeof it.author, "%s", author);
+        snprintf(path, sizeof path, "_aRecords[%d]/_aRootCategory/_sName", i);
+        const char *cat = mods_json_get(&j, path);
+        if (cat) snprintf(it.category, sizeof it.category, "%s", cat);
+        char path2[160];
+        snprintf(path, sizeof path, "_aRecords[%d]/_aPreviewMedia/_aImages[0]/_sBaseUrl", i);
+        snprintf(path2, sizeof path2, "_aRecords[%d]/_aPreviewMedia/_aImages[0]/_sFile220", i);
+        const char *base = mods_json_get(&j, path), *file = mods_json_get(&j, path2);
+        if (base && file && !strncmp(base, "https://", 8))
+            snprintf(it.image, sizeof it.image, "%s/%s", base, file);
+        if (!push(c, &it)) break;
+    }
+    mods_json_free(&j);
+}
+
+static bool read_all(const char *path, Buf *b) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END)) { fclose(f); return false; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return false; }
+    rewind(f);
+    b->len = (size_t)sz, b->cap = b->len + 1;
+    b->buf = (char *)malloc(b->cap);
+    if (!b->buf || fread(b->buf, 1, b->len, f) != b->len) { free(b->buf); b->buf = NULL; fclose(f); return false; }
+    b->buf[b->len] = 0;
+    fclose(f);
+    return true;
+}
+
+static bool cache_fresh(const char *path) {
+    struct stat st;
+    if (stat(path, &st)) return false;
+    return (time_t)st.st_mtime + CACHE_TTL > time(NULL);
+}
+
+bool mods_catalog_fetch(ModsCatalog *c, const char *root, char *err, size_t err_size) {
+    if (err && err_size) err[0] = 0;
+    if (!c) return false;
+    mods_catalog_free(c);
+    char cache[1100] = {0};
+    if (root && *root) snprintf(cache, sizeof cache, "%s/cache/mods/catalog.json", root);
+    Buf b = {0};
+    bool from_net = false;
+    bool got = *cache && cache_fresh(cache) && read_all(cache, &b);
+    if (!got) {
+        // The filtered v11 list carries every SS HD mod in one response; the old Core list is a fallback.
+        static const char *const url =
+            "https://gamebanana.com/apiv11/Mod/Index?_aFilters%5BGeneric_Game%5D=12657&_nPerpage=50&_nPage=1"
+            "&_csvProperties=_idRow,_sName,_aSubmitter,_aPreviewMedia,_aRootCategory";
+        if (fetch(url, &b, err, err_size)) {
+            got = from_net = true;
+        } else if (*cache && read_all(cache, &b)) {
+            got = true;  // offline or the API is down: an older list still beats an empty page
+        }
+    }
+    if (!got) {
+        if (err && err_size && !err[0]) snprintf(err, err_size, "the mod list couldn't be downloaded (check your connection)");
+        return false;
+    }
+    parse_index(b.buf, b.len, c, err, err_size);
+    if (from_net && c->n && *cache) {  // a failed or empty response is never cached as fresh
+        FILE *f = fopen(cache, "wb");
+        if (f) {
+            fwrite(b.buf, 1, b.len, f);
+            fclose(f);
+        }
+    }
+    free(b.buf);
+    if (!c->n) {
+        if (err && err_size && !err[0]) snprintf(err, err_size, "no mods were found");
+        mods_catalog_free(c);
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- one mod's file (install only)
+bool mods_catalog_resolve(int id, int *file_id, char *url, size_t url_size, uint64_t *size, char *err,
+                          size_t err_size) {
+    char link[512] = {0}, api[512];
+    snprintf(api, sizeof api,
+             "https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=%d"
+             "&fields=Files().aFiles()&return_keys=1&format=json", id);
+    Buf b;
+    if (!fetch(api, &b, err, err_size)) return false;
+    ModsJson j;
+    bool ok = mods_json_parse(b.buf, b.len, &j, err, err_size);
     free(b.buf);
     if (!ok) return false;
-    const char *name = mods_json_get(&j, "name");
-    if (!name || !*name) { mods_json_free(&j); return false; }
-    memset(out, 0, sizeof *out);
-    snprintf(out->name, sizeof out->name, "%s", name);
-    out->id = id;
-    char path[MODS_JSON_PATH];
     int best = 0;
-    uint64_t best_time = 0;
+    uint64_t best_time = 0, best_size = 0;
     const char *prefix = "Files().aFiles()/";
     size_t plen = strlen(prefix);
+    char path[MODS_JSON_PATH];
     for (int k = 0; k < j.n; k++) {
         const char *p = j.items[k].path;
         if (strncmp(p, prefix, plen)) continue;
@@ -89,7 +199,7 @@ static bool detail(int id, ModsCatalogItem *out) {
         memcpy(row, p + plen, rn), row[rn] = 0;
         snprintf(path, sizeof path, "Files().aFiles()/%s/_sFile", row);
         const char *file = mods_json_get(&j, path);
-        if (!file || !ends_zip(file)) continue;
+        if (!file || !ends_archive(file)) continue;
         snprintf(path, sizeof path, "Files().aFiles()/%s/_bIsArchived", row);
         const char *archived = mods_json_get(&j, path);
         if (archived && !strcmp(archived, "true")) continue;
@@ -98,61 +208,22 @@ static bool detail(int id, ModsCatalogItem *out) {
         uint64_t when = ts ? strtoull(ts, NULL, 10) : 0;
         if (!best || when >= best_time) {
             snprintf(path, sizeof path, "Files().aFiles()/%s/_sDownloadUrl", row);
-            const char *link = mods_json_get(&j, path);
-            if (!link || strncmp(link, "https://", 8)) continue;
+            const char *dl = mods_json_get(&j, path);
+            if (!dl || strncmp(dl, "https://", 8)) continue;
             best = (int)strtol(row, NULL, 10), best_time = when;
-            snprintf(out->file, sizeof out->file, "%s", file);
-            snprintf(out->url, sizeof out->url, "%s", link);
+            snprintf(link, sizeof link, "%s", dl);
             snprintf(path, sizeof path, "Files().aFiles()/%s/_nFilesize", row);
-            const char *size = mods_json_get(&j, path);
-            out->size = size ? strtoull(size, NULL, 10) : 0;
+            const char *sz = mods_json_get(&j, path);
+            best_size = sz ? strtoull(sz, NULL, 10) : 0;
         }
     }
     mods_json_free(&j);
-    return best != 0;
-}
-
-bool mods_catalog_fetch(ModsCatalog *c, char *err, size_t err_size) {
-    if (err && err_size) err[0] = 0;
-    if (!c) return false;
-    mods_catalog_free(c);
-    // The filtered v11 list covers all 34 SS HD mods; the old Core list is a fallback for API changes.
-    static const char *const lists[] = {
-        "https://gamebanana.com/apiv11/Mod/Index?_aFilters%5BGeneric_Game%5D=12657&_nPerpage=50&_nPage=1",
-        "https://api.gamebanana.com/Core/List/New?page=1&itemtype=Mod&gameid=12657&format=json",
-    };
-    Buf b;
-    bool v11 = true;
-    if (!fetch(lists[0], &b, err, err_size)) {
-        v11 = false;
-        if (!fetch(lists[1], &b, err, err_size)) {
-            if (err && err_size) snprintf(err, err_size, "the mod list couldn't be downloaded (check your connection)");
-            return false;
-        }
-    }
-    ModsJson j;
-    bool ok = mods_json_parse(b.buf, b.len, &j, err, err_size);
-    free(b.buf);
-    if (!ok) return false;
-    for (int i = 0; i < LIST_URLS; i++) {
-        char path[96];
-        if (v11) snprintf(path, sizeof path, "_aRecords[%d]/_idRow", i);
-        else snprintf(path, sizeof path, "[%d][1]", i);
-        const char *id = mods_json_get(&j, path);
-        if (!id) break;
-        if (!v11) {
-            snprintf(path, sizeof path, "[%d][0]", i);
-            const char *type = mods_json_get(&j, path);
-            if (!type || strcmp(type, "Mod")) continue;
-        }
-        ModsCatalogItem it;
-        if (detail((int)strtol(id, NULL, 10), &it) && !push(c, &it)) break;
-    }
-    mods_json_free(&j);
-    if (!c->n) {
-        if (err && err_size) snprintf(err, err_size, "no downloadable mods were found");
-        mods_catalog_free(c);
+    if (!best) {
+        if (err && err_size) snprintf(err, err_size, "this mod has no downloadable zip, 7z or rar");
         return false;
     }
+    *file_id = best;
+    if (size) *size = best_size;
+    snprintf(url, url_size, "%s", link);
     return true;
 }

@@ -20,6 +20,7 @@
 #include "../ipc.h"
 #include "../game_addresses.h"
 #include "../platform.h"
+#include "../mods/mods_install.h"  // mods_name_disabled: one definition of "turned off" for the scanner and the mapper
 #include "../romfs_build.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -393,6 +394,9 @@ static void mods_scan(void) {
     int cap = 0;
     for (struct dirent *e; (e = readdir(d));) {
         if (e->d_name[0] == '.') continue;
+        // A mod turned off in the launcher is renamed to mods/off_<name>; skip it or the RomFS overlay would keep
+        // loading it after the toggle said it was off.
+        if (mods_name_disabled(e->d_name)) continue;
         for (int s = 0; s < 2; s++) {
             char p[1400];
             struct stat sb;

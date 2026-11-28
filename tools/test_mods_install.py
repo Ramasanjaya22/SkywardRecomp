@@ -46,8 +46,11 @@ def main():
         assert out == f'{name}|No HUD|741857|1892964|1|on', out
 
         # Disable renames the folder (the runtime's mod scanner skips the off_ prefix); re-enable restores it.
+        assert run(exe, 'skip', name) == (0, 'load')
         assert run(exe, 'toggle', data, name, 0) == (0, 'OK')
         assert not (data / 'mods' / name).exists() and (data / 'mods' / ('off_' + name)).exists()
+        # The scanner and the mapper share mods_name_disabled: what the toggle produces is exactly what boot skips.
+        assert run(exe, 'skip', 'off_' + name) == (0, 'skip')
         assert '|off' in run(exe, 'list', data)[1]
         assert run(exe, 'toggle', data, name, 1) == (0, 'OK')
         assert (data / 'mods' / name).exists() and not (data / 'mods' / ('off_' + name)).exists()
