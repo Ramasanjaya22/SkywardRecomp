@@ -1726,9 +1726,14 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 static int mot_on = -1;
 static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf, jx, jy; } mot_cap;
 static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
+// Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
+// (Vulkan: motion_capture and cbuf_info).
+static bool temporal_wanted(void) {
+    return fsr_wanted() || ((g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available());
+}
 static bool motion_on(void) {
     if (mot_on < 0) { const char *e = getenv("LARECOMP_VK_MOTION"); mot_on = e && atoi(e) != 0; }
-    return mot_on || fsr_wanted();  // temporal FSR needs the camera motion too
+    return mot_on || temporal_wanted();  // temporal engines need the camera motion too
 }
 // u: the scene camera UBO (view u[0..15], view-projection u[32..47]); vx..vh and zn, zf as set_viewport got them
 static void motion_capture(const float *u, float vx, float vy, float vw, float vh, float zn, float zf, TexBackend *color,
@@ -3617,7 +3622,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // and widescreen's view keep the game's matrices. Only an upscaler that accumulates frames should turn it on.
     static int jitter = -1;
     if (jitter < 0) { const char *e = getenv("LARECOMP_VK_JITTER"); jitter = e && atoi(e) != 0; }
-    bool j = jitter || fsr_wanted();  // (the FSR row needs jitter; the switch alone stays optional)
+    bool j = jitter || temporal_wanted();  // (the FSR and DLSS rows need jitter; the switch alone stays optional)
     if (j && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO, as widescreen_scene_ubo reads it)
         extern uint64_t vk_frame_counter(void);
         extern void renderer_get_scale(float *sx, float *sy);
