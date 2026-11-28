@@ -83,7 +83,12 @@ static int wait_pipes = -1;
 
 bool rec_on(void) { return on > 0; }
 bool rec_wait_pipes(void) {
-    if (wait_pipes < 0) wait_pipes = getenv("LARECOMP_VK_RECORDER_WAIT_PIPES") && atoi(getenv("LARECOMP_VK_RECORDER_WAIT_PIPES")) != 0;
+    // On by default: the wait runs on the recorder thread, and a draw skipped for a pipeline that is still building
+    // is a missing object for those frames (SKY-27). LARECOMP_VK_RECORDER_WAIT_PIPES=0: skip instead.
+    if (wait_pipes < 0) {
+        const char *e = getenv("LARECOMP_VK_RECORDER_WAIT_PIPES");
+        wait_pipes = !(e && *e && !atoi(e));
+    }
     return wait_pipes;
 }
 void rec_set_pipe_resolver(RecPipeResolve f) { pipe_resolve = f; }
