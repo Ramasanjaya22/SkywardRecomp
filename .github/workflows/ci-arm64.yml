@@ -1,0 +1,157 @@
+# Native Windows ARM64 CI: builds and packages the complete player-facing ZIP on a real ARM64 GitHub-hosted runner.
+# Deliberately workflow_dispatch-only while it is being validated: x64 ci.yml/release*.yml are untouched.
+# This does NOT prove gameplay. It proves build/package/architecture correctness; game code is built by the player
+# from their own game files, and no Nintendo files are ever downloaded, built or shipped here.
+name: CI (Windows ARM64)
+
+on:
+  workflow_dispatch:
+  # Add push/pull_request triggers only after the first successful native run.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64:
+    name: native windows-11-arm build + package
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    env:
+      CI: true
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify native ARM64 host
+        shell: pwsh
+        run: |
+          $pa  = $env:PROCESSOR_ARCHITECTURE
+          $w64 = $env:PROCESSOR_ARCHITEW6432
+          $os  = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $pr  = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+          Write-Host "PROCESSOR_ARCHITECTURE=$pa"
+          Write-Host "PROCESSOR_ARCHITEW6432=$w64"
+          Write-Host "OSArchitecture=$os"
+          Write-Host "ProcessArchitecture=$pr"
+          if ($pa -ne 'ARM64' -or $w64 -or "$os" -ne 'Arm' -or "$pr" -ne 'Arm') {
+            throw "Expected a native ARM64 host, got PROCESSOR_ARCHITECTURE=$pa OSArchitecture=$os ProcessArchitecture=$pr"
+          }
+          Write-Host "ARM64 CI HOST VERIFIED"
+
+      - name: MSYS2 CLANGARM64 toolchain and dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: true
+          # pacboy has no CLANGARM64 prefix; use the full package names.
+          install: >-
+            make git python pkgconf nasm
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-lld
+            mingw-w64-clang-aarch64-sdl3
+            mingw-w64-clang-aarch64-vulkan-headers
+            mingw-w64-clang-aarch64-vulkan-loader
+            mingw-w64-clang-aarch64-vulkan-memory-allocator
+            mingw-w64-clang-aarch64-vulkan-validation-layers
+            mingw-w64-clang-aarch64-shaderc
+            mingw-w64-clang-aarch64-spirv-headers
+            mingw-w64-clang-aarch64-spirv-tools
+
+      - name: Host Python (ARM64) for the PyInstaller helpers
+        shell: pwsh
+        run: |
+          py -0p
+          py -3.12 -c "import platform,struct; print('python', platform.python_version(), 'arch', platform.machine(), 'ptr', struct.calcsize('P')*8)"
+          if ((py -3.12 -c "import platform; raise SystemExit(0 if platform.machine().lower() in ('arm64','aarch64') else 1)") -ne 0) {
+            throw "Python is not ARM64"
+          }
+
+      - name: Toolchain versions
+        run: |
+          uname -a
+          clang --version | head -2
+          python3 --version
+          echo "MSYSTEM=$MSYSTEM"
+
+      - name: Download and verify ARM64 Zig 0.17.0
+        run: |
+          env ZIG_TARGET=aarch64-windows bash tools/fetch_zig.sh
+          python3 tools/arm64_pe_audit.py --file build/zig/zig.exe
+          build/zig/zig.exe version
+
+      - name: LGPL FFmpeg ARM64 dependency prefix
+        run: make deps-windows
+
+      - name: Build the ARM64 app
+        run: make ARCH=aarch64 -j"$(nproc)" build/skywardrecomp.exe
+      - name: ARM64 app architecture
+        run: python3 tools/arm64_pe_audit.py --file build/skywardrecomp.exe
+
+      - name: Build ARM64 PyInstaller helpers
+        run: make ARCH=aarch64 RANDO_PY="py -3.12" gen-helper extract-helper
+      - name: Helper architecture
+        run: |
+          python3 tools/arm64_pe_audit.py --file build/helper/skywardgen/skywardgen.exe
+          python3 tools/arm64_pe_audit.py --file build/helper/skywardextract/skywardextract.exe
+      - name: Generator smoke test (no game files)
+        run: build/helper/skywardgen/skywardgen.exe --help >/dev/null
+
+      - name: Assemble the ARM64 package
+        run: make ARCH=aarch64 dist
+
+      - name: Package architecture audit
+        run: python3 tools/arm64_pe_audit.py build/dist/SkywardRecomp-aarch64 --report build/dist/arm64-package-report.txt
+
+      - name: Package smoke test (shipped zig + generator, no game files)
+        run: bash tools/smoke_package.sh build/dist/SkywardRecomp-aarch64
+
+      - name: Manifest and checksums
+        shell: pwsh
+        run: |
+          $pkg = "build/dist/SkywardRecomp-aarch64"
+          $zip = Get-ChildItem -Path build/dist -Filter '*-windows-aarch64.zip' | Select-Object -First 1
+          if (-not $zip) { throw "ARM64 package ZIP missing" }
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($zip.Name)" | Set-Content -Path build/dist/SHA256SUMS.txt
+          $manifest = [ordered]@{
+            commit        = "${{ github.sha }}"
+            runner        = "windows-11-arm"
+            host_arch     = $env:PROCESSOR_ARCHITECTURE
+            zig_version   = & .\build\zig\zig.exe version
+            zig_sha256    = "0a59d91fa1cb40cf068e9b0954434ce973500c7a2ea749f1e01af62cdab52d26"
+            python        = (py -3.12 -c "import platform;print(platform.python_version())")
+            compiler      = (clang --version | Select-Object -First 1)
+            package       = $zip.Name
+            package_sha256 = $hash
+            recomplauncher = "external descriptor only (recomplauncher.json); no official Windows ARM64 launcher exists"
+            runtime_gameplay = "NOT VERIFIED - community testing pending"
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path build/dist/arm64-build-manifest.json
+          Get-Content build/dist/SHA256SUMS.txt
+
+      - name: Upload ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skywardrecomp-windows-arm64
+          path: |
+            build/dist/*-windows-aarch64.zip
+            build/dist/SHA256SUMS.txt
+            build/dist/arm64-package-report.txt
+            build/dist/arm64-build-manifest.json
+          if-no-files-found: error
+
+      - name: Runtime status
+        shell: pwsh
+        run: |
+          Write-Host "BUILD VERIFIED - PACKAGE VERIFIED - ARCHITECTURE VERIFIED"
+          Write-Host "RecompLauncher: NOT BUNDLED - the external project publishes no Windows ARM64 build; recomplauncher.json ships so users can install the launcher separately"
+          Write-Host "Game code DLL: NOT BUILT IN CI - it is generated on the player's machine from their own game files"
+          Write-Host "NOT TESTED: native game runtime requires real Windows ARM64 graphics environment and the player's own game files"

@@ -18,7 +18,8 @@ AppImages, checks the packages, and publishes them on a GitHub release with a `S
    ```
 4. Watch *Actions -> Release (auto)*. When it is green the release is live (marked *latest*) with:
    `SkywardRecomp-v0.8.1-windows.zip`, `...-linux-x86_64.AppImage`, `...-linux-aarch64.AppImage`, `SHA256SUMS`, and notes
-   (the merged PRs since the previous release, the download table, the checksums).
+   (the merged PRs since the previous release, the download table, the checksums). Windows ARM64 is not published
+   yet: it is an experimental cross build, and the release workflow has no ARM64 dependency prefix or runner.
 
 ## What the workflow does
 

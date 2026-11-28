@@ -13,6 +13,7 @@ extern "C" {
 typedef struct {
     uint8_t *rgba;      // decoded PNG, w * h * 4
     uint32_t w, h;
+    char stem[256];     // Kenji-NX basename without extension (for per-mip <stem>_<lv>x<layer>.png)
 } TexPackPng;
 
 typedef struct {
@@ -26,8 +27,10 @@ typedef struct {
 
 // Scan once. Missing folder is logged once and is not an error.
 void texpack_packs_init(void);
-// True when at least one .dds file is available (cheap early-out for the upload hook).
+// True when at least one .dds or .png pack file is available (cheap early-out for the upload hook).
 bool texpack_packs_enabled(void);
+// True when any pack filename matches dimensions w x h x d (avoids hashing textures that have no candidate).
+bool texpack_packs_has_size(uint32_t w, uint32_t h, uint32_t d);
 
 // Build the Kenji-NX filename for a guest texture. hash[0] = high 64 bits, hash[1] = low.
 void texpack_packs_name(char *out, size_t n, uint32_t nvn_target,

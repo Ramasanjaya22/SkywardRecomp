@@ -338,6 +338,27 @@ static VkFormat srgb_twin(VkFormat f) {
     }
 }
 
+static bool is_srgb_vk_format(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_SRGB:
+    case VK_FORMAT_R8G8_SRGB:
+    case VK_FORMAT_R8G8B8_SRGB:
+    case VK_FORMAT_B8G8R8_SRGB:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+    case VK_FORMAT_BC2_SRGB_BLOCK:
+    case VK_FORMAT_BC3_SRGB_BLOCK:
+    case VK_FORMAT_BC7_SRGB_BLOCK:
+        return true;
+    default:
+        return f >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK &&
+               ((f - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) & 1) != 0;
+    }
+}
+
 VkFormat vk_view_format(TexBackend *b, VkFormat want) {
     if (!b || !b->nview_fmt || want == b->format) return want;
     for (int i = 0; i < b->nview_fmt; i++) if (b->view_fmt[i] == want) return want;
@@ -506,6 +527,47 @@ static void destroy_image(TexBackend *b) {
     b->mem = VK_NULL_HANDLE;
 }
 
+// Recreate a texture's backing VkImage as RGBA8 (UNORM or sRGB) when a PNG texture pack replaces a compressed
+// (BCn) or non-RGBA8 guest texture. Preserves dimensions, mip levels, array layers, and lean_usage format list.
+static bool recreate_image_rgba8(TexBackend *b, bool srgb) {
+    VkFormat vf = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    if (b->image && b->format == vf) return true;
+    VkImageType type = b->base_type == VK_IMAGE_VIEW_TYPE_1D || b->base_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY
+                           ? VK_IMAGE_TYPE_1D
+                           : b->base_type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkImageCreateFlags flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    if (type == VK_IMAGE_TYPE_2D && b->layers >= 6 && b->width == b->height && b->samples == 1)
+        flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    VkImageFormatListCreateInfo fl = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    VkFormat view_fmt[2] = {vf, srgb_twin(vf)};
+    uint8_t nview_fmt = 0;
+    if (g_vk.lean_usage) {
+        nview_fmt = 2;
+        fl.viewFormatCount = 2;
+        fl.pViewFormats = view_fmt;
+    }
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = fl.viewFormatCount ? &fl : NULL,
+                            .flags = flags, .imageType = type, .format = vf,
+                            .extent = {b->width, b->height, b->depth}, .mipLevels = b->levels, .arrayLayers = b->layers,
+                            .samples = (VkSampleCountFlagBits)b->samples, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = usage, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage img = VK_NULL_HANDLE;
+    VmaAllocation mem = VK_NULL_HANDLE;
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) return false;
+    destroy_image(b);
+    b->image = img;
+    b->mem = mem;
+    b->format = vf;
+    b->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    b->nview_fmt = nview_fmt;
+    if (nview_fmt) { b->view_fmt[0] = view_fmt[0]; b->view_fmt[1] = view_fmt[1]; }
+    vk_image_init_layout(vk_upload_cmd(), b->image, b->aspect);
+    return true;
+}
+
 // Live game textures: an in-place reboot (vk_textures_reset) destroys them all.
 static NvnTexture **g_live;
 static int g_nlive, g_cap_live;
@@ -619,17 +681,48 @@ static void upload_pending(TexBackend *b) {
 }
 
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
+// Temporary diagnostic: LARECOMP_TEXPACK_DUMP_HASH=1 logs the Kenji-NX name the runtime computes for each texture,
+// so a pack that "doesn't load" can be compared against the filenames in textures/. Off by default.
+static bool dump_hash_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_TEXPACK_DUMP_HASH");
+        on = e && *e && strcmp(e, "0") ? 1 : 0;
+    }
+    return on != 0;
+}
+static void dump_hash_name(const char *name, uint64_t guest_hash, NvnTexture *t) {
+    enum { MAX_DUMP = 2048 };
+    static uint32_t seen[MAX_DUMP];
+    static uint64_t hashes[MAX_DUMP];
+    for (int i = 0; i < MAX_DUMP; i++) {
+        if (!__sync_bool_compare_and_swap(&seen[i], 0, 1)) continue;
+        hashes[i] = guest_hash;
+        fprintf(stderr, "[texpack-dump] %s fmt=%u %ux%u guest=%016llx\n", name,
+                (unsigned)t->format, t->layout.width, t->layout.height,
+                (unsigned long long)guest_hash);
+        return;
+    }
+}
 // Kenji-NX identity (MIT): XXH3-128 of the fully linearized guest texture, all levels and layers.
 static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
-    if (b->pack_checked && b->pack_data_hash == guest_hash) return b->pack != NULL;
-    if (!texpack_packs_enabled()) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
+    bool dump = dump_hash_enabled();
+    if (b->pack_checked && b->pack_data_hash == guest_hash) return b->pack != NULL || b->pack_png != NULL;
+    if (!texpack_packs_enabled() && !dump) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
+    bool had_png = b->pack_png != NULL;
     if (b->pack) { texpack_packs_dds_free((TexPackDds *)b->pack); free(b->pack); b->pack = NULL; }
     if (b->pack_png) { texpack_packs_png_free((TexPackPng *)b->pack_png); free(b->pack_png); b->pack_png = NULL; }
     b->pack_checked = true;
     b->pack_data_hash = guest_hash;
-    if (b->astc_bw) return false;  // no BCn pack can replace an ASTC upload in v1
-
     VkFmt mf = fmt_of(t->format);
+    if (renderer_format_is_depth(t->format)) return false;
+
+    uint32_t d = (t->layout.depth ? t->layout.depth : 1) * (t->layout.layers ? t->layout.layers : 1);
+    if (!dump && !texpack_packs_has_size(t->layout.width, t->layout.height, d)) {
+        if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
+        return false;
+    }
+
     uint8_t bc = 0;
     switch (mf.vf) {
     case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
@@ -640,12 +733,12 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK: bc = 7; break;
     default: break;
     }
-    if (!bc) return false;
 
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
     uint32_t levels = t->layout.levels < b->levels ? t->layout.levels : b->levels;
     const FormatInfo *fi = t->layout.fmt;
+    if (!fi || !fi->bpb) return false;
     uint8_t bpb = fi->bpb;
     size_t total = 0;
     for (uint32_t layer = 0; layer < layers; layer++)
@@ -677,50 +770,61 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     free(buf);
 
     char name[256];
-    uint32_t d = (t->layout.depth ? t->layout.depth : 1) * (t->layout.layers ? t->layout.layers : 1);
     texpack_packs_name(name, sizeof name, t->target, hash, t->layout.width, t->layout.height, d);
-    const char *path = texpack_packs_find(name);
-    if (!path) {  // KenjiNX also writes a level/slice-suffixed name for level 0, slice 0
-        char sliced[256];
-        size_t nl = strlen(name);
-        if (nl > 4) {
-            memcpy(sliced, name, nl - 4);
-            snprintf(sliced + nl - 4, sizeof sliced - (nl - 4), "_0x0.dds");
+    if (dump) dump_hash_name(name, guest_hash, t);
+
+    char stem[256];
+    size_t nl0 = strlen(name);
+    if (nl0 > 4) { memcpy(stem, name, nl0 - 4); stem[nl0 - 4] = 0; }
+    else snprintf(stem, sizeof stem, "%s", name);
+
+    const char *path = NULL;
+    if (!b->astc_bw && bc) {  // DDS packs replace BCn blocks directly
+        path = texpack_packs_find(name);
+        if (!path) {  // KenjiNX also writes a level/slice-suffixed name for level 0, slice 0
+            char sliced[256];
+            snprintf(sliced, sizeof sliced, "%s_0x0.dds", stem);
             path = texpack_packs_find(sliced);
         }
     }
     bool is_png = false;
-    if (!path) {  // PNG packs use the same hash and size, with a .png extension
+    if (!path) {  // PNG packs work for ASTC, BCn (recreated as RGBA8), and uncompressed colour textures
         char pn[256];
-        size_t nl0 = strlen(name);
-        memcpy(pn, name, nl0 - 4);
-        memcpy(pn + nl0 - 4, ".png", 5);
+        snprintf(pn, sizeof pn, "%s.png", stem);
         path = texpack_packs_find(pn);
-        if (!path && nl0 > 4) {
-            memcpy(pn, name, nl0 - 4);
-            snprintf(pn + nl0 - 4, sizeof pn - (nl0 - 4), "_0x0.png");
+        if (!path) {
+            snprintf(pn, sizeof pn, "%s_0x0.png", stem);
             path = texpack_packs_find(pn);
         }
         if (path) is_png = true;
     }
     if (!path) {
+        if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
         static int misses;
         if (misses++ < 3) fprintf(stderr, "[texpack] no pack for %s\n", name);
         return false;
     }
     if (is_png) {
-        if (!b->astc_bw) return false;  // RGBA8 cannot replace compressed blocks without re-encoding
         TexPackPng *png = (TexPackPng *)calloc(1, sizeof *png);
         if (!png) return false;
-        // The filename's w/h are the guest dimensions; the image itself is often an upscale of them.
-        // Sampling to each level's guest size below is what makes such packs usable.
+        // The filename's w/h are the guest dimensions; the image itself may match or be an upscale of them.
+        // Per-mip <stem>_<lv>x<layer>.png files are loaded when present; otherwise level 0 is resampled.
         if (!texpack_packs_png_load(path, png) || !png->rgba) {
-            texpack_packs_png_free(png); free(png); return false;
+            texpack_packs_png_free(png); free(png);
+            if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
+            return false;
+        }
+        snprintf(png->stem, sizeof png->stem, "%s", stem);
+        bool srgb = b->astc_bw ? b->astc_srgb : is_srgb_vk_format(mf.vf);
+        if (!recreate_image_rgba8(b, srgb)) {
+            texpack_packs_png_free(png); free(png);
+            return false;
         }
         b->pack_png = png;
         fprintf(stderr, "[texpack] using %s\n", path);
         return true;
     }
+    if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
     TexPackDds *p = (TexPackDds *)calloc(1, sizeof *p);
     if (!p) return false;
     if (!texpack_packs_dds_load(path, p)) { free(p); return false; }
@@ -796,7 +900,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (b->tp > 0) b->tp_gen = texpatch_generation();
     b->data_hash = h;
     b->uploaded = true;
-    if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
+    if (b->format != mf.vf && !b->astc_bw && !b->pack_png) return;  // unsupported format: nothing sensible to copy
     slow_note_upload(total);
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
@@ -807,6 +911,31 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
+            if (b->pack_png) {  // PNG texture pack (replaces ASTC, BCn, or uncompressed colour texture as RGBA8)
+                const TexPackPng *base = (const TexPackPng *)b->pack_png;
+                TexPackPng mip_png;
+                bool has_mip = false;
+                if ((lv > 0 || layer > 0) && base->stem[0]) {
+                    char mname[280];
+                    snprintf(mname, sizeof mname, "%s_%ux%u.png", base->stem, (unsigned)lv, (unsigned)layer);
+                    const char *mpath = texpack_packs_find(mname);
+                    if (mpath && texpack_packs_png_load(mpath, &mip_png) && mip_png.rgba) has_mip = true;
+                }
+                const uint8_t *px = texpack_packs_png_sample(has_mip ? &mip_png : base, l.w, l.h);
+                if (px) {
+                    VkSpan s = vk_transient((uint64_t)l.w * l.h * 4, 16);
+                    memcpy(s.ptr, px, (size_t)l.w * l.h * 4);
+                    VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
+                                            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
+                                            .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv),
+                                                            l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
+                    vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
+                    rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+                    if (has_mip) texpack_packs_png_free(&mip_png);
+                    continue;
+                }
+                if (has_mip) texpack_packs_png_free(&mip_png);
+            }
             if (b->astc_bw) {  // blocks -> linear block rows -> RGBA8 texels
                 const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
                 uint8_t *blocks = malloc((uint64_t)l.wb * l.hb * 16);
@@ -814,12 +943,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, 16, l.block_height_log2, l.block_depth_log2);
                 if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * 16);
                 VkSpan s = vk_transient((uint64_t)l.w * l.h * 4, 16);
-                bool png_used = false;
-                if (b->pack_png) {
-                    const uint8_t *px = texpack_packs_png_sample((TexPackPng *)b->pack_png, l.w, l.h);
-                    if (px) { memcpy(s.ptr, px, (size_t)l.w * l.h * 4); png_used = true; }
-                }
-                if (!png_used) astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
+                astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
                 free(blocks);
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
@@ -1072,7 +1196,9 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     VkFormat fmt = b->format;
     if (v && (v->setmask & 4) && !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
         VkFormat vf = fmt_of(v->format).vf;
-        if (vk_format(t->format) == b->format && vf != fmt) {  // (fallback images keep their own format)
+        if (b->pack_png) {
+            fmt = is_srgb_vk_format(vf) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        } else if (vk_format(t->format) == b->format && vf != fmt) {  // (fallback images keep their own format)
             if (vk_view_compatible(fmt, vf)) fmt = vf;
             else {
                 static int nlog;

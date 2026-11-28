@@ -42,15 +42,25 @@ static void append_chunk(uint8_t *out, size_t *n, const char *type, const uint8_
     putbe32(out + *n + 8 + len, 0);  // CRC not checked by our reader
     *n += (size_t)len + 12;
 }
-static bool write_test_png(const char *path) {
-    const uint8_t ihdr[13] = {0,0,0,2, 0,0,0,2, 8,6, 0,0,0};
-    uint8_t raw[2 * (1 + 2 * 4)];
+static uint8_t paeth_ref(uint8_t a, uint8_t b, uint8_t c) {
+    int p = (int)a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+// Write a 3x2 RGBA PNG encoded with PNG filter type ft (0=None, 1=Sub, 2=Up, 3=Avg, 4=Paeth).
+static bool write_test_png_filtered(const char *path, int ft, const uint8_t px[2 * 3 * 4]) {
+    const uint8_t ihdr[13] = {0,0,0,3, 0,0,0,2, 8,6, 0,0,0};
+    uint8_t raw[2 * (1 + 3 * 4)];
+    const int stride = 3 * 4, bpp = 4;
     for (int y = 0; y < 2; y++) {
-        raw[y * 9] = 0;
-        for (int x = 0; x < 2; x++) {
-            uint8_t *p = raw + y * 9 + 1 + x * 4;
-            p[0] = (uint8_t)(10 + 40 * x); p[1] = (uint8_t)(20 + 50 * y);
-            p[2] = (uint8_t)(30 + x + y); p[3] = 255;
+        uint8_t *dst = raw + y * (stride + 1);
+        dst[0] = (uint8_t)ft;
+        for (int x = 0; x < stride; x++) {
+            uint8_t cur = px[y * stride + x];
+            uint8_t a = x >= bpp ? px[y * stride + x - bpp] : 0;
+            uint8_t b = y ? px[(y - 1) * stride + x] : 0;
+            uint8_t c = (y && x >= bpp) ? px[(y - 1) * stride + x - bpp] : 0;
+            uint8_t pred = ft == 1 ? a : ft == 2 ? b : ft == 3 ? (uint8_t)((a + b) >> 1) : ft == 4 ? paeth_ref(a, b, c) : 0;
+            dst[1 + x] = (uint8_t)(cur - pred);
         }
     }
     uLongf zcap = compressBound(sizeof raw);
@@ -98,18 +108,25 @@ int main(void) {
         texpack_packs_dds_free(&p);
     }
     const char *ppath = "texpack_packs_test.png";
-    if (!write_test_png(ppath)) { printf("FAIL write png\n"); fail++; }
-    else {
+    const uint8_t want_px[2 * 3 * 4] = {
+        10,  20,  30, 255,   50,  65,  80, 200,  110, 140, 175, 128,
+        15,  70,  31, 255,   90, 120, 160, 220,  200,  40,  95, 255,
+    };
+    for (int ft = 0; ft <= 4; ft++) {
+        if (!write_test_png_filtered(ppath, ft, want_px)) { printf("FAIL write png ft=%d\n", ft); fail++; continue; }
         TexPackPng png;
-        if (!texpack_packs_png_load(ppath, &png)) { printf("FAIL load png\n"); fail++; }
+        if (!texpack_packs_png_load(ppath, &png)) { printf("FAIL load png ft=%d\n", ft); fail++; }
         else {
-            if (png.w != 2 || png.h != 2 || png.rgba[0] != 10 || png.rgba[1] != 20 || png.rgba[4] != 50) {
-                printf("FAIL png fields: %ux%u first=%u,%u,%u,%u row1=%u\n", png.w, png.h,
-                       png.rgba[0], png.rgba[1], png.rgba[2], png.rgba[3], png.rgba[4]);
+            if (png.w != 3 || png.h != 2 || memcmp(png.rgba, want_px, sizeof want_px) != 0) {
+                printf("FAIL png decode ft=%d: %ux%u px[0]=%u,%u,%u,%u px[1]=%u,%u,%u,%u\n", ft, png.w, png.h,
+                       png.rgba[0], png.rgba[1], png.rgba[2], png.rgba[3],
+                       png.rgba[4], png.rgba[5], png.rgba[6], png.rgba[7]);
                 fail++;
             }
             const uint8_t *s = texpack_packs_png_sample(&png, 1, 1);
-            if (!s || s[0] != 10 || s[1] != 20) { printf("FAIL png sample\n"); fail++; }
+            if (!s || s[0] != 10 || s[1] != 20) { printf("FAIL png sample ft=%d\n", ft); fail++; }
+            const uint8_t *same = texpack_packs_png_sample(&png, 3, 2);
+            if (same != png.rgba) { printf("FAIL png same-size zero-copy\n"); fail++; }
             texpack_packs_png_free(&png);
         }
         remove(ppath);

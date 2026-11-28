@@ -33,6 +33,9 @@ extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#ifndef __APPLE__
+#include "nvn/vulkan/fsr.h"  // fsr_available(): the row is only offered when AMD's DLLs can run here
+#endif
 #include "menu.h"
 void input_reset(void);
 void save_editor_draw(float scale);  // save_editor.mm
@@ -455,19 +458,26 @@ static void tab_display(void) {
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
-        static const char *ups[] = {"Bilinear", "AMD FSR 1"};
+        const char *ups[3] = {"Bilinear", "AMD FSR 1", "AMD FSR 3.1 / 4"};
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                         "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft.";
+                         "edge-aware upscaling and sharpening, sharper. AMD FSR 3.1 / 4: temporal, needs AMD's DLLs. "
+                         "Bilinear: plain and soft.";
+        int nu = fsr_available() ? 3 : 2;  // (no DLL: the row is not offered and an old value falls back to FSR 1)
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
+#ifndef __APPLE__
+        if (g_settings.upscaler == UPSCALE_FSR) ui = 2;
+        if (ui >= nu) ui = 1;
+#endif
         char udm[512];
         if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
             snprintf(udm, sizeof udm, "%s\n\nNot used at Match display: the game already renders at your display's resolution.", ud);
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
+        if (opt_choice("Upscaler", &ui, ups, nu, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : UPSCALE_SHARP),
+                g_settings.upscaler_auto = false;
     }
     {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader
         static const char *sh[] = {"Off", "On"};
@@ -734,8 +744,8 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), void 
     static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
                                   "Cosmetics", "Controls", "Quit", "Saves", "Mods"};
     static const int order[] = {8, 0, 1, 6, 10, 9};  // Controls, Video, Audio, Gameplay, Saves, Quit (ids stay: test hooks;
-                                                     // LA tabs 2-5 and 7 Cosmetics hidden: they read LA state; Mods hidden
-                                                     // until SKY-45: it is an empty shell)
+                                                     // Quit and Mods: in game only. Mods is implemented in runtime/mods but left out of
+                                                     // this menu: its ten tabs already fill the bar; the launcher's MODS page is the way in.
     for (int i : order)  // (Quit and Mods: in game only - the start screen has its own QUIT, and a tab too many cut names short)
         if ((i != 9 && i != 11) || !prelaunch) tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids

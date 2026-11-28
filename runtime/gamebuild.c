@@ -179,12 +179,15 @@ bool gamebuild_available(void) {
     return find_tools(&t);
 }
 
-// zig cc on Linux: an explicit target, so it uses its own glibc headers and stubs instead of looking for the system's
-// (SteamOS and other systems without development packages have none: "failed to find libc installation", #181)
+// zig cc needs an explicit target where its own headers/libc differ from the host's (SteamOS and systems without
+// development packages have none, #181). Windows x64 uses the host's MinGW sysroot; Windows ARM64 uses zig's mingw
+// headers so a player's helper can build game code without an ARM64 toolchain installed.
 #if defined(__linux__) && defined(__x86_64__)
 #define ZIG_TARGET "x86_64-linux-gnu"
 #elif defined(__linux__) && defined(__aarch64__)
 #define ZIG_TARGET "aarch64-linux-gnu"
+#elif defined(_WIN32) && (defined(__aarch64__) || defined(_M_ARM64))
+#define ZIG_TARGET "aarch64-windows-gnu"
 #else
 #define ZIG_TARGET ""
 #endif

@@ -20,6 +20,8 @@ flags=()  # (the game code's flags as gamebuild.c add_cflags passes them to zig)
 for f in "$@"; do
     case $f in -march=*) c=${f#-march=}; flags+=("-mcpu=${c//-/_}") ;; *) flags+=("$f") ;; esac
 done
+# the import library's machine: x64 by default, arm64 when make dist is cross-building Windows ARM64
+MACHINE=${ZIG_MACHINE:-i386:x86-64}
 
 # 1. the headers: what the generated C (cpu.h, simd.h) and tools/gamelib_entry.c include
 printf '#include "cpu.h"\n#include "simd.h"\n' > $W/probe.c
@@ -39,7 +41,7 @@ cp $Z/lib/std/std.zig $O/lib/std/
 printf 'LIBRARY skywardrecomp.exe\nEXPORTS\nprobe_host\n' > $W/host.def
 printf 'void probe_host(void);\n__declspec(dllexport) void probe(void) { probe_host(); }\n' > $W/dll.c
 ZA=$PWD/$Z/zig.exe
-(cd $W && $ZA dlltool -d host.def -l host.a -m i386:x86-64 && $ZA cc "${flags[@]}" -c dll.c -o dll.o &&
+(cd $W && $ZA dlltool -d host.def -l host.a -m "$MACHINE" && $ZA cc "${flags[@]}" -c dll.c -o dll.o &&
     $ZA cc -shared -s -o probe.dll dll.o host.a -v 2> link.log) || { echo "tools/zig_slim.sh: probe link failed ($W/link.log)"; exit 1; }
 line=$(grep '^lld-link ' $W/link.log | tail -1 | tr -d '\r')
 [ -n "$line" ] || { echo "tools/zig_slim.sh: no lld-link line in $W/link.log"; exit 1; }

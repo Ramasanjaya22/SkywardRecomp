@@ -548,6 +548,7 @@ static void dec_signal(Cpu *c, Decoder *d, int i) {
 typedef struct NvnTexture NvnTexture;
 void renderer_upload_rgba(NvnTexture *t, const void *rgba, uint32_t w, uint32_t h, uint32_t stride);
 bool renderer_upload_nv12(NvnTexture *t, const void *nv12, uint32_t w, uint32_t h, uint32_t stride, uint32_t uv_off);
+bool nvn_texture_known(const void *p);  // (runtime/nvn/objects.c: a live host texture)
 
 static void dec_configure(Cpu *c) {
     Decoder *d = self_state(c);
@@ -806,9 +807,15 @@ static void dec_get_output_buffer(Cpu *c) {
     int i = (int)c->x[1];
     MBuffer *b = BUF(c->x[2]);
     if (i < 0 || i >= NOUT) { c->x[0] = 1; return; }
-    if (d->video && b->base && b->capacity == 8) {
-        // texture output mode: the buffer points at the game's NVNtexture; write RGBA into it
-        NvnTexture *t = *(NvnTexture **)(uintptr_t)b->base;
+    // The buffer names the texture to render into: the LA player passes the sentinel capacity 8, SS's player the
+    // RGBA frame size (its three buffers hold the three video textures' handles at base). The handle must be a live
+    // host texture, so a byte buffer of that size is never dereferenced as one.
+    const void *tex_handle = b->base ? *(const void *const *)(uintptr_t)b->base : NULL;
+    bool texture_out = d->video && b->base && (b->capacity == 8 || b->capacity == (uint64_t)d->width * d->height * 4) &&
+                       nvn_texture_known(tex_handle);  // (capacity first: the registry scan only guards a likely match)
+    if (texture_out) {
+        // write the frame into that texture
+        NvnTexture *t = (NvnTexture *)(uintptr_t)tex_handle;
         int w = d->width, h = d->height;
         // the GPU converts it (renderer_upload_nv12); LARECOMP_MOVIE_CPU_CONVERT=1: swscale + an RGBA upload, as before
         static int gpu = -1;
