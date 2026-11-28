@@ -51,7 +51,7 @@ FROZEN_VALUES = {
     "prompts": ("auto", "nintendo", "xbox", "playstation"),
     "letters": ("off", "explored", "map"),
     "k_enemy_colour_keys": ("off", "seed", "load"),
-    "k_screen_filter_keys": ("off", "gameboy", "gameboy_color", "grayscale", "vivid"),
+    "k_screen_filter_keys": ("off", "grayscale", "vivid", "civer"),
 }
 
 TABLES = frozenset((

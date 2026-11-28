@@ -83,9 +83,10 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert 'fps = ' + saved_as + '\n' in saved, (lines, saved)
         count += 1
-    # Screen filter: each key round-trips (Vivid = 4); none or an unknown one is Off
-    for lines, index, saved_as in [(['screen_filter = grayscale'], '3', 'grayscale'), (['screen_filter = vivid'], '4', 'vivid'),
-                                   (['screen_filter = gameboy'], '1', 'gameboy'), ([], '0', 'off'), (['screen_filter = neon'], '0', 'off')]:
+    # Screen filter: each key round-trips (Civer = 3); none, a removed key or an unknown one is Off
+    for lines, index, saved_as in [(['screen_filter = grayscale'], '1', 'grayscale'), (['screen_filter = vivid'], '2', 'vivid'),
+                                   (['screen_filter = civer'], '3', 'civer'), (['screen_filter = gameboy'], '0', 'off'),
+                                   ([], '0', 'off'), (['screen_filter = neon'], '0', 'off')]:
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
         subprocess.run([str(exe), 'screen-filter', index], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
