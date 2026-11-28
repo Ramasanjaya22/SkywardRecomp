@@ -37,6 +37,7 @@ typedef struct {
 void mods_manager_init(const char *data_root);
 void mods_manager_refresh(void);          // fetch the GameBanana list
 void mods_manager_install(int index);     // one-click download + unpack + install of a browse item
+void mods_manager_install_local(const char *path);  // install a zip/7z/rar the player picked from disk
 void mods_manager_cancel(void);           // cancels the active download (not a half-done install)
 void mods_manager_toggle(const char *name, bool enabled);
 void mods_manager_remove(const char *name);

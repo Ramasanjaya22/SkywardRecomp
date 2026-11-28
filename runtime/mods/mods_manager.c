@@ -14,10 +14,11 @@
 #include <string.h>
 
 #define P 1024
-enum { JOB_REFRESH = 1, JOB_INSTALL = 2 };
+enum { JOB_REFRESH = 1, JOB_INSTALL = 2, JOB_INSTALL_LOCAL = 3 };
 
 typedef struct {
     char root[P];
+    char local[P];  // JOB_INSTALL_LOCAL: the file the player picked
     bool ready;
     pthread_mutex_t lock;
     pthread_t thread;
@@ -27,7 +28,7 @@ typedef struct {
     ModsSnapshot s;
 } Manager;
 
-static Manager g = {{0}, false, PTHREAD_MUTEX_INITIALIZER, 0, false, 0, 0, false, {0}};
+static Manager g = {{0}, {0}, false, PTHREAD_MUTEX_INITIALIZER, 0, false, 0, 0, false, {0}};
 
 static void status(const char *fmt, ...) {
     va_list ap;
@@ -186,6 +187,35 @@ static void *worker(void *arg) {
         pthread_mutex_lock(&g.lock);
         load_installed_locked();
         pthread_mutex_unlock(&g.lock);
+    } else if (job == JOB_INSTALL_LOCAL) {
+        char path[P], staging[P], dir[P], cache[P], err[256] = {0};
+        pthread_mutex_lock(&g.lock);
+        snprintf(path, sizeof path, "%s", g.local);
+        pthread_mutex_unlock(&g.lock);
+        snprintf(cache, sizeof cache, "%s/cache", g.root);
+        snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
+        mkdir(cache, 0755);
+        mkdir(dir, 0755);
+        snprintf(staging, sizeof staging, "%s/stage-local", dir);
+        const char *base = path;
+        for (const char *c = path; *c; c++)
+            if (*c == '/' || *c == '\\') base = c + 1;
+        char title[160];
+        snprintf(title, sizeof title, "%s", base);
+        char *dot = strrchr(title, '.');
+        if (dot && dot != title) *dot = 0;  // "MyMod.zip" -> "MyMod"
+        status("Installing %s…", title);
+        plat_remove_tree(staging);
+        if (!mods_unpack(path, staging, NULL, err, sizeof err)) {
+            errorf("%s", err);
+            goto done;
+        }
+        if (!mods_install_from_staging(g.root, staging, title, 0, 0, err, sizeof err)) errorf("%s", err);
+        else status("Installed — restart the game to use it");
+        plat_remove_tree(staging);
+        pthread_mutex_lock(&g.lock);
+        load_installed_locked();
+        pthread_mutex_unlock(&g.lock);
     }
 done:
     pthread_mutex_lock(&g.lock);
@@ -218,6 +248,13 @@ static bool start_job(int job, int index) {
 
 void mods_manager_refresh(void) { start_job(JOB_REFRESH, -1); }
 void mods_manager_install(int index) { start_job(JOB_INSTALL, index); }
+void mods_manager_install_local(const char *path) {
+    if (!g.ready || !path || !*path) return;
+    pthread_mutex_lock(&g.lock);
+    snprintf(g.local, sizeof g.local, "%s", path);
+    pthread_mutex_unlock(&g.lock);
+    start_job(JOB_INSTALL_LOCAL, -1);
+}
 void mods_manager_cancel(void) {
     pthread_mutex_lock(&g.lock);
     g.cancel = true;

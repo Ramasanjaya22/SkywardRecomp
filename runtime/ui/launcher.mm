@@ -1347,77 +1347,128 @@ static ImTextureID mod_thumb(const ModsUiItem &m, int &tw, int &th, int &budget)
 #endif
 }
 
+// The player may install a mod they already have on disk; the same mapper takes it, so nothing is uploaded anywhere.
+static void SDLCALL picked_mod_file(void *user, const char *const *files, int) {
+    (void)user;
+    if (files && files[0]) mods_manager_install_local(files[0]);
+}
+
 // Browse + Installed tabs, shared by the launcher's Mods page and the in-game menu's Mods tab. The worker thread
 // owns the network and file work; the caller owns the surrounding frame and close/back handling.
+// Rows are compact and the Browse list is paginated: a gamepad reaches every control without scrolling through 30 mods.
 void mods_tab_draw(float sc) {
-    int thumb_budget = 2;  // (mod_thumb is #ifdef'd per backend below)
+    enum { PER_PAGE = 6 };
+    int thumb_budget = 3;  // (mod_thumb is #ifdef'd per backend below)
     static bool inited = false;
     if (!inited && rt_data_root()) { mods_manager_init(rt_data_root()); inited = true; }
     static int page = 0;  // 0 Browse, 1 Installed
+    static int browse_page = 0;
     static char mods_search[128] = "";
+    static std::string last_needle;
     ModsSnapshot snap;
     mods_manager_snapshot(&snap);
     g_mods_source.available = snap.browse_n > 0;
 
-    if (ImGui::Button("Browse")) page = 0;
+    // Tabs (with counts) on the left, Refresh on the right.
+    if (ImGui::Button(page == 0 ? "\xE2\x80\xBA Browse##tab" : "Browse##tab")) page = 0;  // › marks the active tab
     ImGui::SameLine();
-    if (ImGui::Button("Installed")) page = 1;
-    ImGui::SameLine();
+    if (ImGui::Button((std::string("Installed (") + std::to_string(snap.installed_n) + ")##tab").c_str())) page = 1;
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 110 * sc);
     ImGui::BeginDisabled(snap.busy);
-    if (ImGui::Button("Refresh")) mods_manager_refresh();
+    if (ImGui::Button("Refresh##mods", ImVec2(104 * sc, 0))) mods_manager_refresh();
     ImGui::EndDisabled();
-    ImGui::Spacing();
 
     if (snap.error[0]) ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.55f, 1), "%s", snap.error);
     if (snap.busy) {
         ImGui::TextWrapped("%s", snap.status);
         float frac = snap.total ? (float)((double)snap.done / (double)snap.total) : 0.0f;
         ImGui::ProgressBar(frac, ImVec2(-1, 0));
-        if (ImGui::Button("Cancel")) mods_manager_cancel();
-        ImGui::Spacing();
+        if (ImGui::Button("Cancel##mods")) mods_manager_cancel();
     }
+
     if (page == 0) {
-        ImGui::InputTextWithHint("##mods_search", "Search", mods_search, sizeof mods_search);
+        // Search + the local-file actions on one row.
+        float search_w = ImGui::GetWindowWidth() * 0.45f - ImGui::GetStyle().WindowPadding.x;
+        ImGui::SetNextItemWidth(search_w);
+        ImGui::InputTextWithHint("##mods_search", "Search mods", mods_search, sizeof mods_search);
+        ImGui::SameLine();
+        static const SDL_DialogFileFilter mod_f[] = {{"Mod archives (zip, 7z, rar)", "zip;7z;rar"}};
+        if (ImGui::Button("Install from file…##mods"))
+            SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f, 1, NULL, false);
+        ImGui::SameLine();
+        if (ImGui::Button("Open mods folder##mods")) {
+            std::string dir = std::string(rt_data_root()) + "/mods";
+            mkdir(dir.c_str(), 0755);
+            SDL_OpenURL(("file:///" + dir).c_str());
+        }
+
         std::string needle = mods_search;
         for (char &c : needle) c = (char)tolower((unsigned char)c);
-        ImGui::BeginChild("##mods_browse", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-        if (!snap.browse_n && !snap.busy) ImGui::TextDisabled("Press Refresh to load mods.");
+        if (needle != last_needle) browse_page = 0, last_needle = needle;
+        std::vector<int> hits;
         for (int i = 0; i < snap.browse_n; i++) {
-            const ModsUiItem &m = snap.browse[i];
-            std::string title = m.title;
+            std::string title = snap.browse[i].title;
             for (char &c : title) c = (char)tolower((unsigned char)c);
-            if (!needle.empty() && title.find(needle) == std::string::npos) continue;
+            if (needle.empty() || title.find(needle) != std::string::npos) hits.push_back(i);
+        }
+        int pages = ((int)hits.size() + PER_PAGE - 1) / PER_PAGE;
+        if (pages < 1) pages = 1;
+        if (browse_page >= pages) browse_page = pages - 1;
+        if (browse_page < 0) browse_page = 0;
+        int first = browse_page * PER_PAGE, last = first + PER_PAGE;
+        if (last > (int)hits.size()) last = (int)hits.size();
+
+        ImGui::BeginChild("##mods_browse", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+        if (!snap.browse_n && !snap.busy) ImGui::TextDisabled("Press Refresh to load mods from GameBanana, or install a file.");
+        else if (hits.empty()) ImGui::TextDisabled("No mod matches that search.");
+        for (int k = first; k < last; k++) {
+            const ModsUiItem &m = snap.browse[hits[k]];
             ImGui::BeginGroup();
             int tw = 0, th = 0;
             // Only after the worker is done: a row drawn mid-refresh would see no file yet and cache the miss.
             ImTextureID thumb = snap.busy ? 0 : mod_thumb(m, tw, th, thumb_budget);
             if (thumb) {
-                ImGui::Image(thumb, ImVec2(160 * sc, 90 * sc));
+                ImGui::Image(thumb, ImVec2(120 * sc, 68 * sc));
                 ImGui::SameLine();
             }
             ImGui::BeginGroup();
             ImGui::TextWrapped("%s", m.title);
+            ImGui::PushFont(g_font_small);
             if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
-            if (m.desc[0]) ImGui::TextWrapped("%s", m.desc);
-            ImGui::TextDisabled("%s", m.file);
+            if (m.desc[0]) ImGui::TextDisabled("%.90s", m.desc);
             if (m.installed) ImGui::TextColored(ImVec4(0.70f, 0.86f, 0.70f, 1), "Installed");
+            ImGui::PopFont();
             ImGui::EndGroup();
             ImGui::EndGroup();
             ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 100 * sc);
             ImGui::BeginDisabled(snap.busy || m.installed);
-            if (ImGui::Button((std::string("Install##") + std::to_string(i)).c_str(), ImVec2(96 * sc, 0)))
-                mods_manager_install(i);
+            if (ImGui::Button((std::string("Install##") + std::to_string(hits[k])).c_str(), ImVec2(96 * sc, 0)))
+                mods_manager_install(hits[k]);
             ImGui::EndDisabled();
             ImGui::Separator();
         }
         ImGui::EndChild();
+
+        // Pagination under the list: a gamepad only ever walks the rows on screen.
+        ImGui::BeginDisabled(browse_page <= 0);
+        if (ImGui::Button("< Prev##pg")) browse_page--;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::Text("%d / %d  (%d mod%s)", pages ? browse_page + 1 : 0, pages, (int)hits.size(),
+                    hits.size() == 1 ? "" : "s");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(browse_page + 1 >= pages);
+        if (ImGui::Button("Next >##pg")) browse_page++;
+        ImGui::EndDisabled();
     } else {
         ImGui::BeginChild("##mods_installed", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-        if (!snap.installed_n) ImGui::TextDisabled("No mods installed.");
+        if (!snap.installed_n) ImGui::TextDisabled("No mods installed. Install one from Browse or from a file.");
         for (int i = 0; i < snap.installed_n; i++) {
             const ModsUiItem &m = snap.installed[i];
             ImGui::TextWrapped("%s%s", m.title, m.enabled ? "" : " (off)");
-            ImGui::TextDisabled("%s", m.name);
+            ImGui::PushFont(g_font_small);
+            ImGui::TextDisabled("%s", m.type == MODS_TYPE_TEXTURES ? "Texture pack" : "RomFS mod");
+            ImGui::PopFont();
             ImGui::BeginDisabled(snap.busy);
             if (ImGui::Button((std::string(m.enabled ? "Turn off##" : "Turn on##") + m.name).c_str()))
                 mods_manager_toggle(m.name, !m.enabled);
@@ -1427,7 +1478,6 @@ void mods_tab_draw(float sc) {
             ImGui::Separator();
         }
         ImGui::EndChild();
-        ImGui::Spacing();
         ImGui::TextDisabled("Enable, disable and install need a game restart.");
 #ifdef __APPLE__
         for (int i = 0; i < snap.installed_n; i++)
