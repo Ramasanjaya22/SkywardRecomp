@@ -1,5 +1,5 @@
 // GameBanana catalog for the Skyward Sword HD mod browser. Uses only the public Core API; no credentials, no game
-// files. A mod is shown only when it has a downloadable .zip: other formats are out of scope for the safe unpacker.
+// files. A mod is shown when its newest file is a .zip, .7z or single-part .rar the safe unpacker can read.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -14,6 +14,9 @@ typedef struct {
     int file_id;    // the newest .zip file of that mod
     uint64_t size;
     char name[160];
+    char desc[200];    // short plain description for the Browse row (HTML stripped)
+    char author[64];   // submitter name, may be empty
+    char image[512];   // preview thumbnail URL, may be empty
     char file[256];
     char url[512];
 } ModsCatalogItem;

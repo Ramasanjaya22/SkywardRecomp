@@ -10,6 +10,10 @@ extern "C" {
 
 enum { MODS_TYPE_ROMFS = 1, MODS_TYPE_TEXTURES = 2 };
 
+// A disabled mod is renamed to mods/off_<name>. The runtime's RomFS scanner skips those folders, so this predicate is
+// the one place that decides what "turned off" means; keep the mapper and the scanner on it.
+bool mods_name_disabled(const char *name);
+
 typedef struct {
     char name[128];    // folder-safe unique key (source id + title)
     char title[160];

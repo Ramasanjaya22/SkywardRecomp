@@ -14,6 +14,9 @@ enum { MODS_UI_MAX_BROWSE = 32, MODS_UI_MAX_INSTALLED = 64 };
 typedef struct {
     char name[128];    // stable install key
     char title[160];
+    char desc[200];    // Browse rows: short plain description (empty once installed)
+    char author[64];
+    char image[512];   // preview thumbnail URL (the cache keeps a decoded copy per mod)
     char file[256];
     char url[512];
     int id, file_id;

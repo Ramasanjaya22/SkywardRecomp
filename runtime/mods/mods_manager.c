@@ -1,11 +1,11 @@
 // Browser state and one worker thread. All public calls are safe from the UI thread; only snapshot() copies state out.
 #include "mods_manager.h"
 
+#include "arch_safe.h"
 #include "mods_catalog.h"
 #include "mods_http.h"
 #include "mods_install.h"
 #include "platform.h"
-#include "zip_safe.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -89,6 +89,32 @@ void mods_manager_init(const char *data_root) {
     pthread_mutex_unlock(&g.lock);
 }
 
+// Preview thumbnails are optional: a failure just leaves that row without a picture. The files stay in the cache so
+// the next launcher start shows them without a download.
+static void fetch_thumbs(void) {
+    char dir[P];
+    snprintf(dir, sizeof dir, "%s/cache/mods/thumbs", g.root);
+    mkdir(dir, 0755);
+    ModsUiItem items[MODS_UI_MAX_BROWSE];
+    int n;
+    pthread_mutex_lock(&g.lock);
+    n = g.s.browse_n;
+    memcpy(items, g.s.browse, sizeof *items * (size_t)n);
+    pthread_mutex_unlock(&g.lock);
+    ModsHttpOpts opts;
+    mods_http_defaults(&opts);
+    opts.max_bytes = 4u << 20;
+    opts.timeout_ms = 10000;
+    for (int i = 0; i < n; i++) {
+        if (!items[i].image[0]) continue;
+        char path[P], err[256];
+        snprintf(path, sizeof path, "%s/%d.jpg", dir, items[i].id);
+        FILE *f = fopen(path, "rb");
+        if (f) { fclose(f); continue; }
+        mods_http_download(items[i].image, path, &opts, err, sizeof err);
+    }
+}
+
 static void *worker(void *arg) {
     int job = (intptr_t)arg;
     if (job == JOB_REFRESH) {
@@ -103,6 +129,9 @@ static void *worker(void *arg) {
                 memset(u, 0, sizeof *u);
                 u->id = cat.items[i].id, u->file_id = cat.items[i].file_id;
                 snprintf(u->title, sizeof u->title, "%s", cat.items[i].name);
+                snprintf(u->desc, sizeof u->desc, "%s", cat.items[i].desc);
+                snprintf(u->author, sizeof u->author, "%s", cat.items[i].author);
+                snprintf(u->image, sizeof u->image, "%s", cat.items[i].image);
                 snprintf(u->file, sizeof u->file, "%s", cat.items[i].file);
                 snprintf(u->url, sizeof u->url, "%s", cat.items[i].url);
                 snprintf(u->name, sizeof u->name, "%d-%s", u->id, cat.items[i].name);
@@ -115,6 +144,7 @@ static void *worker(void *arg) {
             errorf("%s", err);
         }
         mods_catalog_free(&cat);
+        fetch_thumbs();
     } else if (job == JOB_INSTALL) {
         ModsUiItem item;
         memset(&item, 0, sizeof item);
@@ -124,7 +154,7 @@ static void *worker(void *arg) {
         if (!item.id || !*item.url) { errorf("that mod has no downloadable file"); goto done; }
         char dir[P], zip[P], staging[P], err[256] = {0};
         snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
-        snprintf(zip, sizeof zip, "%s/%d-%d.zip", dir, item.id, item.file_id);
+        snprintf(zip, sizeof zip, "%s/%d-%d.arc", dir, item.id, item.file_id);  // format is sniffed, not named
         snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, item.id, item.file_id);
         char cache[P];
         snprintf(cache, sizeof cache, "%s/cache", g.root);
@@ -142,7 +172,7 @@ static void *worker(void *arg) {
         }
         status("Unpacking…");
         plat_remove_tree(staging);  // a fresh staging folder for this attempt
-        if (!zip_safe_extract(zip, staging, NULL, err, sizeof err)) {
+        if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
             errorf("%s", err);
             remove(zip);
             goto done;

@@ -27,6 +27,7 @@
 #include "option_rows.h"
 #include "palette.h"
 #include "mods.h"
+#include "mods/mods_install.h"
 #include "mods/mods_manager.h"
 #include "extract_current.h"
 #include "osk.h"
@@ -1207,6 +1208,9 @@ static int g_bg_w, g_bg_h;
 // of the title movie frame, and behind the setup page.
 static decltype(g_bg) g_art;
 static int g_art_w, g_art_h;
+// Render device kept for the Mods page's preview thumbnails, which are decoded and uploaded lazily on the render
+// thread the first time their row is drawn (see mods_tab_draw). Unused on the in-game menu path.
+static GpuDevice g_ui_dev;
 
 // The first frame at or after `at` seconds of a video, or a picture (at <= 0), as a texture.
 static void load_frame(GpuDevice dev, const std::string &path, double at, decltype(g_bg) &tex, int &tw, int &th) {
@@ -1309,10 +1313,44 @@ static int g_refocus = MAIN;  // back on the main page: select the item of the p
 ModsSource g_mods_source = {false};
 const char *mods_not_available() { return "Mods need network. Mods will appear here when available."; }
 
+// Preview thumbnails: the mod manager downloads them into the cache on its worker thread; here the first sighting of
+// a row decodes the JPG and uploads one texture per mod. A per-frame budget keeps the first fill from stalling.
+struct ModThumb { int id; decltype(g_bg) tex; int w, h; };
+static std::vector<ModThumb> g_mod_thumbs;
+static ImTextureID mod_thumb(const ModsUiItem &m, int &tw, int &th, int &budget) {
+    tw = th = 0;
+    for (const auto &t : g_mod_thumbs)
+        if (t.id == m.id) {
+            tw = t.w, th = t.h;
+#ifdef __APPLE__
+            return (ImTextureID)(__bridge void *)t.tex;
+#else
+            return (ImTextureID)t.tex;
+#endif
+        }
+    if (budget <= 0 || !m.id) return 0;
+#ifdef __APPLE__
+    if (!g_ui_dev) return 0;  // (Vulkan uploads through the global context and needs no device)
+#endif
+    budget--;
+    char path[1200];
+    snprintf(path, sizeof path, "%s/cache/mods/thumbs/%d.jpg", rt_data_root(), m.id);
+    decltype(g_bg) tex{};
+    int w = 0, h = 0;
+    load_frame(g_ui_dev, path, 0, tex, w, h);
+    g_mod_thumbs.push_back({m.id, tex, w, h});  // remember a miss too: don't retry it every frame
+    tw = w, th = h;
+#ifdef __APPLE__
+    return (ImTextureID)(__bridge void *)tex;
+#else
+    return (ImTextureID)tex;
+#endif
+}
+
 // Browse + Installed tabs, shared by the launcher's Mods page and the in-game menu's Mods tab. The worker thread
 // owns the network and file work; the caller owns the surrounding frame and close/back handling.
 void mods_tab_draw(float sc) {
-    (void)sc;
+    int thumb_budget = 2;  // (mod_thumb is #ifdef'd per backend below)
     static bool inited = false;
     if (!inited && rt_data_root()) { mods_manager_init(rt_data_root()); inited = true; }
     static int page = 0;  // 0 Browse, 1 Installed
@@ -1350,9 +1388,20 @@ void mods_tab_draw(float sc) {
             for (char &c : title) c = (char)tolower((unsigned char)c);
             if (!needle.empty() && title.find(needle) == std::string::npos) continue;
             ImGui::BeginGroup();
+            int tw = 0, th = 0;
+            // Only after the worker is done: a row drawn mid-refresh would see no file yet and cache the miss.
+            ImTextureID thumb = snap.busy ? 0 : mod_thumb(m, tw, th, thumb_budget);
+            if (thumb) {
+                ImGui::Image(thumb, ImVec2(160 * sc, 90 * sc));
+                ImGui::SameLine();
+            }
+            ImGui::BeginGroup();
             ImGui::TextWrapped("%s", m.title);
+            if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
+            if (m.desc[0]) ImGui::TextWrapped("%s", m.desc);
             ImGui::TextDisabled("%s", m.file);
             if (m.installed) ImGui::TextColored(ImVec4(0.70f, 0.86f, 0.70f, 1), "Installed");
+            ImGui::EndGroup();
             ImGui::EndGroup();
             ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 100 * sc);
             ImGui::BeginDisabled(snap.busy || m.installed);
@@ -1380,6 +1429,14 @@ void mods_tab_draw(float sc) {
         ImGui::EndChild();
         ImGui::Spacing();
         ImGui::TextDisabled("Enable, disable and install need a game restart.");
+#ifdef __APPLE__
+        for (int i = 0; i < snap.installed_n; i++)
+            if (snap.installed[i].type == MODS_TYPE_TEXTURES) {
+                ImGui::TextColored(ImVec4(1.0f, 0.76f, 0.32f, 1),
+                                   "Texture packs need the Vulkan renderer; they don't load with Metal yet.");
+                break;
+            }
+#endif
     }
 }
 
@@ -2586,6 +2643,7 @@ extern "C" void launcher_run(const char *root) {
     ImGui_ImplSDL3_InitForVulkan(win);
     vk_imgui_backend_init();
 #endif
+    g_ui_dev = dev;
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
     launcher_pad_open_all();
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
@@ -3036,9 +3094,8 @@ extern "C" void launcher_run(const char *root) {
                         if (choices[i] == cur) choice = (int)i;
                 }
             } else if (page == MODS) {
-                // MODS: Browse tab shell. No network in the launcher yet (SKY-45), so it says so plainly instead of
-                // listing invented mods; the real list, download and install land in SKY-45/48/51. Child window like
-                // Settings: NavFlattened + a close X, B / Esc back - keyboard and pad reach every widget.
+                // MODS: the shared Browse/Installed page (mods_tab_draw). The worker does network and files; this is a
+                // child window like Settings: NavFlattened + a close X, B / Esc back - keyboard and pad reach every widget.
                 float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;
                 ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
                                                           ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));

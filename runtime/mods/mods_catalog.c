@@ -1,9 +1,10 @@
-// Public GameBanana Core API: newest SS HD mods, then one detail call per mod for its newest .zip file.
+// Public GameBanana Core API: newest SS HD mods, then one detail call per mod for its newest .zip/.7z/.rar file.
 #include "mods_catalog.h"
 
 #include "mods_http.h"
 #include "mods_json.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,16 +53,52 @@ static bool push(ModsCatalog *c, const ModsCatalogItem *it) {
     return true;
 }
 
-static bool ends_zip(const char *s) {
+// "part1.", "part01.", "pack_11part2." ...: one piece of a split rar, which a single download cannot install.
+static bool looks_multipart(const char *s) {
+    for (const char *p = s; *p; p++) {
+        if (tolower((unsigned char)p[0]) != 'p' || tolower((unsigned char)p[1]) != 'a' ||
+            tolower((unsigned char)p[2]) != 'r' || tolower((unsigned char)p[3]) != 't')
+            continue;
+        const char *d = p + 4;
+        if (*d < '0' || *d > '9') continue;
+        while (*d >= '0' && *d <= '9') d++;
+        if (*d == '.') return true;
+    }
+    return false;
+}
+
+// Formats runtime/mods/arch_safe.c can unpack. Multi-part rar (part1/part2) is not offered: one download would be
+// only a piece of the mod, and the plain "couldn't be unpacked" refusal is worse than not listing it.
+static bool ends_archive(const char *s) {
     size_t n = strlen(s);
-    return n >= 4 && !strcasecmp(s + n - 4, ".zip");
+    if (n >= 4 && !strcasecmp(s + n - 4, ".zip")) return true;
+    if (n >= 3 && !strcasecmp(s + n - 3, ".7z")) return true;
+    if (n >= 4 && !strcasecmp(s + n - 4, ".rar")) return !looks_multipart(s);
+    return false;
+}
+
+// GameBanana descriptions are HTML: keep the text, drop tags, collapse whitespace, stop at the buffer.
+static void plain_blurb(const char *html, char *out, size_t n) {
+    size_t k = 0;
+    bool in_tag = false, space = false;
+    for (const char *c = html; *c && k + 1 < n; c++) {
+        if (*c == '<') { in_tag = true; continue; }
+        if (*c == '>') { in_tag = false, space = true; continue; }
+        if (in_tag) continue;
+        if (*c == '\r' || *c == '\n' || *c == '\t' || *c == ' ') { space = true; continue; }
+        if (space && k) out[k++] = ' ';
+        space = false;
+        out[k++] = *c;
+    }
+    out[k] = 0;
 }
 
 static bool detail(int id, ModsCatalogItem *out) {
     char url[512], err[256];
     snprintf(url, sizeof url,
              "https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=%d"
-             "&fields=name,Files().aFiles()&return_keys=1&format=json", id);
+             "&fields=name,description,Owner().name,Preview().sSubFeedImageUrl(),Files().aFiles()"
+             "&return_keys=1&format=json", id);
     Buf b;
     if (!fetch(url, &b, err, sizeof err)) return false;
     ModsJson j;
@@ -72,6 +109,12 @@ static bool detail(int id, ModsCatalogItem *out) {
     if (!name || !*name) { mods_json_free(&j); return false; }
     memset(out, 0, sizeof *out);
     snprintf(out->name, sizeof out->name, "%s", name);
+    const char *desc = mods_json_get(&j, "description");
+    if (desc) plain_blurb(desc, out->desc, sizeof out->desc);
+    const char *owner = mods_json_get(&j, "Owner().name");
+    if (owner) snprintf(out->author, sizeof out->author, "%s", owner);
+    const char *img = mods_json_get(&j, "Preview().sSubFeedImageUrl()");
+    if (img && !strncmp(img, "https://", 8)) snprintf(out->image, sizeof out->image, "%s", img);
     out->id = id;
     char path[MODS_JSON_PATH];
     int best = 0;
@@ -89,7 +132,7 @@ static bool detail(int id, ModsCatalogItem *out) {
         memcpy(row, p + plen, rn), row[rn] = 0;
         snprintf(path, sizeof path, "Files().aFiles()/%s/_sFile", row);
         const char *file = mods_json_get(&j, path);
-        if (!file || !ends_zip(file)) continue;
+        if (!file || !ends_archive(file)) continue;
         snprintf(path, sizeof path, "Files().aFiles()/%s/_bIsArchived", row);
         const char *archived = mods_json_get(&j, path);
         if (archived && !strcmp(archived, "true")) continue;
