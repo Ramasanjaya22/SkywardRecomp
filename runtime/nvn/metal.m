@@ -847,6 +847,8 @@ static const char *present_src =
 void backend_init(void) {
     while (!atomic_load(&ui_ready)) usleep(1000);
     queue = [dev newCommandQueue];
+    extern int metalfx_temporal_probe(void);  // (SKY-29: the log line says whether this GPU has the temporal scaler)
+    metalfx_temporal_probe();
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:@(present_src) options:nil error:&err];
     if (!lib) FATAL("present shader: %s\n", err.localizedDescription.UTF8String);
@@ -940,6 +942,25 @@ static id<MTLTexture> raw_view(id<MTLTexture> t) {
 }
 
 static void save_png(id<MTLTexture> tex, const char *path) { renderer_save_texture(tex, path); }
+
+// MetalFX temporal (SKY-29): the same inputs the Vulkan temporal chain feeds its engines (colour, depth, motion, jitter).
+// Only the scaler and its probe are here: the Metal renderer has no depth/motion capture or camera jitter yet, so
+// metalfx_temporal_available() stays false, the menu does not offer the value, and the spatial scaler above keeps
+// running. The remaining integration (the Vulkan chain's counterpart on Metal: a motion pass, scene depth capture and
+// temporal_jitter_camera in the camera UBO), and a Mac to verify it on, are the ticket's open work.
+static int metalfx_temporal_supported(void) {
+    static int supported = -1;
+    if (supported < 0) {
+        supported = [MTLFXTemporalScalerDescriptor supportsDevice:dev] ? 1 : 0;
+        LOG("[metalfx] temporal scaler %s (no depth/motion capture on Metal yet: not offered)\n",
+            supported ? "supported by this GPU" : "not supported on this GPU");
+    }
+    return supported;
+}
+int metalfx_temporal_probe(void) { return metalfx_temporal_supported(); }
+bool metalfx_temporal_available(void) {
+    return false;  // (the probe above runs for the log; the chain inputs do not exist on this backend yet)
+}
 
 // MetalFX spatial upscaling (Video tab "Upscaler" = MetalFX). metalfx_upscale() decides (and sets up the scaler for
 // this input / output size); metalfx_encode() runs it and returns the upscaled image.
