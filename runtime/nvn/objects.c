@@ -470,10 +470,11 @@ bool nvn_texture_known(const void *p) {
 }
 static void nvn_texture_reg(NvnTexture *t) {
     pthread_mutex_lock(&g_ntex_lock);
-    if (g_ntex_n == g_ntex_cap) {
+    if (g_ntex_n == g_ntex_cap && g_ntex_cap <= SIZE_MAX / (2 * sizeof *g_ntex_live)) {
         size_t cap = g_ntex_cap ? g_ntex_cap * 2 : 256;
         NvnTexture **p = realloc(g_ntex_live, cap * sizeof *p);
         if (p) g_ntex_live = p, g_ntex_cap = cap;
+        else { static int nlog; if (!nlog++) LOG("[nvn] texture registry: out of memory, new textures are unlisted\n"); }
     }
     if (g_ntex_n < g_ntex_cap) g_ntex_live[g_ntex_n++] = t;
     pthread_mutex_unlock(&g_ntex_lock);

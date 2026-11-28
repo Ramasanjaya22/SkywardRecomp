@@ -811,8 +811,8 @@ static void dec_get_output_buffer(Cpu *c) {
     // RGBA frame size (its three buffers hold the three video textures' handles at base). The handle must be a live
     // host texture, so a byte buffer of that size is never dereferenced as one.
     const void *tex_handle = b->base ? *(const void *const *)(uintptr_t)b->base : NULL;
-    bool texture_out = d->video && b->base && nvn_texture_known(tex_handle) &&
-                       (b->capacity == 8 || b->capacity == (uint64_t)d->width * d->height * 4);
+    bool texture_out = d->video && b->base && (b->capacity == 8 || b->capacity == (uint64_t)d->width * d->height * 4) &&
+                       nvn_texture_known(tex_handle);  // (capacity first: the registry scan only guards a likely match)
     if (texture_out) {
         // write the frame into that texture
         NvnTexture *t = (NvnTexture *)(uintptr_t)tex_handle;
