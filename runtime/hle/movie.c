@@ -806,8 +806,11 @@ static void dec_get_output_buffer(Cpu *c) {
     int i = (int)c->x[1];
     MBuffer *b = BUF(c->x[2]);
     if (i < 0 || i >= NOUT) { c->x[0] = 1; return; }
-    if (d->video && b->base && b->capacity == 8) {
-        // texture output mode: the buffer points at the game's NVNtexture; write RGBA into it
+    // The buffer names the texture to render into: the LA player passes the sentinel capacity 8, SS's player the
+    // RGBA frame size (its three buffers hold the three video textures' handles at base).
+    bool texture_out = d->video && b->base && (b->capacity == 8 || b->capacity == (uint64_t)d->width * d->height * 4);
+    if (texture_out) {
+        // the buffer points at the game's NVNtexture wrapper (its first word): write the frame into that texture
         NvnTexture *t = *(NvnTexture **)(uintptr_t)b->base;
         int w = d->width, h = d->height;
         // the GPU converts it (renderer_upload_nv12); LARECOMP_MOVIE_CPU_CONVERT=1: swscale + an RGBA upload, as before
