@@ -2077,7 +2077,24 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
     if (!h) h = 1;
     uint32_t slot = (uint32_t)(h ^ (h >> 31)) & (PROG_TAB - 1);
-    while (prog_tab[slot].key && prog_tab[slot].key != h) slot = (slot + 1) & (PROG_TAB - 1);
+    uint32_t first = slot;
+    while (prog_tab[slot].key && prog_tab[slot].key != h) {
+        slot = (slot + 1) & (PROG_TAB - 1);
+        if (slot == first) {  // table full (no eviction): build the program uncached rather than loop forever
+            static int nlog;
+            if (!nlog++) LOG("[vk] program table full (%d): programs are no longer cached\n", PROG_TAB);
+            Prog *p = calloc(1, sizeof *p);
+            prog_fp_check(p, np);
+            for (int i = 0; i < 2; i++) {
+                p->code[i] = np->stages[i].code_addr;
+                p->cmax[i] = np->stages[i].const_offset ? np->stages[i].const_offset : 0x10000;
+            }
+            p->vkey = *vkey;
+            p->fkey = *fkey;
+            run_translate(translate_program, p);
+            return p;
+        }
+    }
     if (prog_tab[slot].key) {
         prog_fp_check(prog_tab[slot].prog, np);
         return prog_tab[slot].prog;
@@ -5857,8 +5874,13 @@ static void draw_(CmdRec *r, bool indexed) {
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
         uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
-        while (pipe_tab[pslot].key && pipe_tab[pslot].key != ph) pslot = (pslot + 1) & (PIPE_TAB - 1);
-        pp = pipe_tab[pslot].pipe;
+        uint32_t pfirst = pslot;
+        bool pfull = false;
+        while (pipe_tab[pslot].key && pipe_tab[pslot].key != ph) {
+            pslot = (pslot + 1) & (PIPE_TAB - 1);
+            if (pslot == pfirst) { pfull = true; break; }  // table full (no eviction): build uncached, no hang
+        }
+        pp = pfull ? NULL : pipe_tab[pslot].pipe;
         if (!pp) {
             if (shader_rec_recording()) {
                 ShaderRec rec;
@@ -5881,8 +5903,13 @@ static void draw_(CmdRec *r, bool indexed) {
                 pp->k = k;
                 run_job(build_pipeline, pp);
             }
-            pipe_tab[pslot].key = ph;
-            pipe_tab[pslot].pipe = pp;
+            if (pfull) {
+                static int nlog;
+                if (!nlog++) LOG("[vk] pipeline table full (%d): pipelines are no longer cached\n", PIPE_TAB);
+            } else {
+                pipe_tab[pslot].key = ph;
+                pipe_tab[pslot].pipe = pp;
+            }
         }
         if (pm) {
             pm->gen = key_gen; pm->ncolor = pass_ncolor; pm->samples = pass_samples; pm->depth = pass_depth; pm->stencil = pass_stencil;
