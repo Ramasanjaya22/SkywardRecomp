@@ -26,7 +26,9 @@ void mods_http_defaults(ModsHttpOpts *opts);
 // GET url, hand the body to sink. HTTPS only; redirects are followed (at most 5, each still HTTPS).
 bool mods_http_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err, size_t err_size);
 
-// GET url into a new file. On failure the file is removed. err is always a short, plain reason.
+// GET url into a new file. Big files (>= 8 MB) from a server that honours ranges are fetched in parallel slices, the
+// way a download manager does: the CDN throttles each connection, so several connections reach the line's real speed.
+// On failure the file is removed. err is always a short, plain reason.
 bool mods_http_download(const char *url, const char *path, const ModsHttpOpts *opts, char *err, size_t err_size);
 
 #ifdef __cplusplus
