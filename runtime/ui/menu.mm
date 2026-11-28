@@ -443,10 +443,6 @@ static void tab_display(void) {
     if (opt_toggle("AMD Anti-Lag 2", &g_settings.anti_lag, false,
                    "Lower input latency on AMD Vulkan GPUs. Applies on the next launch."))
         settings_save();
-    if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false,
-                   "Start the game directly on launch.")) {
-        settings_save();
-    }
     opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.");
     {   // display order -> FPS_* (settings.h)
         static const char *fps[] = {"Auto", "30", "60", "90 (experimental)", "120 (experimental)", "Unlocked (experimental)"};
@@ -461,10 +457,7 @@ static void tab_display(void) {
                        "display's refresh rate the image can tear. At 60-120, a PC that can't keep up shows fewer frames, at the game's real speed.", false))
             g_settings.fps_target = fps_value[fi];
     }
-    opt_toggle("Free camera look", &g_settings.free_cam, false, "Move the camera with the right stick without holding L. Tap L to switch it on/off for this session.");
-    if (g_settings.free_cam)
-        opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f", "Camera-only right-stick speed.");
-    opt_toggle("ZR sword jab", &g_settings.zr_attack, false, "A tap of ZR jabs with the sword (the right-stick click). Hold ZR still opens the item wheel.");
+    // (Free camera and ZR sword rows live on the Controls tab: rows are grouped by topic, SKY-13)
 
     opt_section("Rendering");
     // display order -> RES_* (the ini / enum order predates the menu order)
@@ -789,9 +782,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), void 
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
     static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
                                   "Cosmetics", "Controls", "Quit", "Saves", "Mods"};
-    static const int order[] = {8, 0, 1, 6, 10, 9};  // Controls, Video, Audio, Gameplay, Saves, Quit (ids stay: test hooks;
-                                                     // Quit and Mods: in game only. Mods is implemented in runtime/mods but left out of
-                                                     // this menu: its ten tabs already fill the bar; the launcher's MODS page is the way in.
+    static const int order[] = {0, 1, 8, 6, 10, 9};  // Video, Audio, Controls, Gameplay, Saves, Quit - grouped by topic
+                                                     // (SKY-13; ids stay: test hooks). Quit and Mods: in game only. Mods is implemented
+                                                     // in runtime/mods but left out of this menu: its ten tabs already fill the bar; the
+                                                     // launcher's MODS page is the way in.
     for (int i : order)  // (Quit and Mods: in game only - the start screen has its own QUIT, and a tab too many cut names short)
         if ((i != 9 && i != 11) || !prelaunch) tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
