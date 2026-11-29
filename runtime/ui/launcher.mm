@@ -26,8 +26,7 @@
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
 #include "palette.h"
-#include "mods.h"
-#include "mods/mods_manager.h"
+#include "shell.h"
 #include "extract_current.h"
 #include "osk.h"
 #include "pad_nav.h"
@@ -196,6 +195,7 @@ static void start_update_check() {
 
 // ------------------------------------------------------------------ game files
 static std::string g_root;  // extracted game: <root>/exefs, <root>/romfs
+const char *launcher_game_root(void) { return g_root.c_str(); }  // build_page.mm
 
 static bool file_exists(const std::string &p) {
     struct stat st;
@@ -552,12 +552,13 @@ static float extract_progress(void) {
 }
 
 // Builds the game code from the copied files (a few minutes); false = failed (the job line says so)
+int build_jobs(void);  // build_page.mm: Compiler jobs from build-params.txt (this machine's threads by default)
 static bool build_game_code(void) {
     // The build takes the defaults this app was built for; gamebuild_run logs generator, compiler and jobs.
     GameBuildOpts o = {0};
     o.progress = build_progress;
     o.cancelled = build_cancelled;
-    o.jobs = (int)std::thread::hardware_concurrency();
+    o.jobs = build_jobs();
     char why[512] = "";
     g_build_frac = 0;
     bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
@@ -1301,87 +1302,11 @@ static std::vector<std::string> list_seeds() {
 
 // ------------------------------------------------------------------ screen
 static ImFont *g_font_title, *g_font_menu, *g_font_small;
-enum Page { MAIN, SETTINGS, SETUP, MODS };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm)
+enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm)
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
 
-// The Mods state lives in mods.h so the launcher and the in-game menu show the same thing. A downloaded mod is never
-// bundled or executed by the UI.
-ModsSource g_mods_source = {false};
-const char *mods_not_available() { return "Mods need network. Mods will appear here when available."; }
+// The Mods page itself lives in mods_page.mm (shared with the in-game menu).
 
-// Browse + Installed tabs, shared by the launcher's Mods page and the in-game menu's Mods tab. The worker thread
-// owns the network and file work; the caller owns the surrounding frame and close/back handling.
-void mods_tab_draw(float sc) {
-    (void)sc;
-    static bool inited = false;
-    if (!inited && rt_data_root()) { mods_manager_init(rt_data_root()); inited = true; }
-    static int page = 0;  // 0 Browse, 1 Installed
-    static char mods_search[128] = "";
-    ModsSnapshot snap;
-    mods_manager_snapshot(&snap);
-    g_mods_source.available = snap.browse_n > 0;
-
-    if (ImGui::Button("Browse")) page = 0;
-    ImGui::SameLine();
-    if (ImGui::Button("Installed")) page = 1;
-    ImGui::SameLine();
-    ImGui::BeginDisabled(snap.busy);
-    if (ImGui::Button("Refresh")) mods_manager_refresh();
-    ImGui::EndDisabled();
-    ImGui::Spacing();
-
-    if (snap.error[0]) ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.55f, 1), "%s", snap.error);
-    if (snap.busy) {
-        ImGui::TextWrapped("%s", snap.status);
-        float frac = snap.total ? (float)((double)snap.done / (double)snap.total) : 0.0f;
-        ImGui::ProgressBar(frac, ImVec2(-1, 0));
-        if (ImGui::Button("Cancel")) mods_manager_cancel();
-        ImGui::Spacing();
-    }
-    if (page == 0) {
-        ImGui::InputTextWithHint("##mods_search", "Search", mods_search, sizeof mods_search);
-        std::string needle = mods_search;
-        for (char &c : needle) c = (char)tolower((unsigned char)c);
-        ImGui::BeginChild("##mods_browse", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-        if (!snap.browse_n && !snap.busy) ImGui::TextDisabled("Press Refresh to load mods.");
-        for (int i = 0; i < snap.browse_n; i++) {
-            const ModsUiItem &m = snap.browse[i];
-            std::string title = m.title;
-            for (char &c : title) c = (char)tolower((unsigned char)c);
-            if (!needle.empty() && title.find(needle) == std::string::npos) continue;
-            ImGui::BeginGroup();
-            ImGui::TextWrapped("%s", m.title);
-            ImGui::TextDisabled("%s", m.file);
-            if (m.installed) ImGui::TextColored(ImVec4(0.70f, 0.86f, 0.70f, 1), "Installed");
-            ImGui::EndGroup();
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 100 * sc);
-            ImGui::BeginDisabled(snap.busy || m.installed);
-            if (ImGui::Button((std::string("Install##") + std::to_string(i)).c_str(), ImVec2(96 * sc, 0)))
-                mods_manager_install(i);
-            ImGui::EndDisabled();
-            ImGui::Separator();
-        }
-        ImGui::EndChild();
-    } else {
-        ImGui::BeginChild("##mods_installed", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-        if (!snap.installed_n) ImGui::TextDisabled("No mods installed.");
-        for (int i = 0; i < snap.installed_n; i++) {
-            const ModsUiItem &m = snap.installed[i];
-            ImGui::TextWrapped("%s%s", m.title, m.enabled ? "" : " (off)");
-            ImGui::TextDisabled("%s", m.name);
-            ImGui::BeginDisabled(snap.busy);
-            if (ImGui::Button((std::string(m.enabled ? "Turn off##" : "Turn on##") + m.name).c_str()))
-                mods_manager_toggle(m.name, !m.enabled);
-            ImGui::SameLine();
-            if (ImGui::Button((std::string("Remove##") + m.name).c_str())) mods_manager_remove(m.name);
-            ImGui::EndDisabled();
-            ImGui::Separator();
-        }
-        ImGui::EndChild();
-        ImGui::Spacing();
-        ImGui::TextDisabled("Enable, disable and install need a game restart.");
-    }
-}
 
 // A big menu line: gold + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
 static bool g_menu_small;  // sub pages: buttons in the small font
@@ -2953,8 +2878,7 @@ extern "C" void launcher_run(const char *root) {
                     menu_tabs_focus_tab(10);  // Settings opens straight on the Saves tab
                     page = SETTINGS;
                 }
-                if (g_refocus == MODS) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                if (link("MODS", true)) page = MODS;
+                if (link("MODS", true)) menu_tabs_focus_tab(11), page = SETTINGS;  // (the shell's Mods page)
                 {  // a newer release opens its page; otherwise the row asks GitHub again
                     pthread_mutex_lock(&g_update_lock);
                     std::string upd = g_update_tag;
@@ -2999,7 +2923,7 @@ extern "C" void launcher_run(const char *root) {
                 int cap_dev;
                 bind_capture_active(&cap_dev, NULL, NULL);
                 bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
-                if (!popup && !typing && cap_dev < 0 && !controls_ui_took_back() &&
+                if (!popup && !typing && !shell_took_back() && cap_dev < 0 && !controls_ui_took_back() &&
                     ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                     (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                     back = true;
@@ -3017,48 +2941,6 @@ extern "C" void launcher_run(const char *root) {
                     for (size_t i = 0; i < choices.size(); i++)
                         if (choices[i] == cur) choice = (int)i;
                 }
-            } else if (page == MODS) {
-                // MODS: Browse tab shell. No network in the launcher yet (SKY-45), so it says so plainly instead of
-                // listing invented mods; the real list, download and install land in SKY-45/48/51. Child window like
-                // Settings: NavFlattened + a close X, B / Esc back - keyboard and pad reach every widget.
-                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;
-                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
-                ImVec2 wp = ImGui::GetWindowPos();
-                ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.09f, 0.08f, 0.96f));
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14 * sc);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
-                ImGui::BeginChild("##mods", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor();
-                ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
-                ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Mods");
-                ImGui::PopFont();
-                bool back = false;
-                {
-                    float bx = 44 * sc;
-                    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-                    back = ImGui::InvisibleButton("##mods_close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-                    ImGui::PopStyleColor();
-                    bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-                    ImU32 col = hot ? IM_COL32(236, 194, 84, 255) : IM_COL32(220, 216, 205, 255);
-                    float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * sc * 1.5f;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * sc);
-                    dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-                    dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-                }
-                ImGui::Spacing();
-                mods_tab_draw(sc);
-                if (!typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    back = true;
-                ImGui::PopFont();
-                ImGui::EndChild();
-                if (back) page = MAIN, g_refocus = MODS;
             } else if (update_only) {
                 pthread_mutex_lock(&g_lock);
                 std::string job = g_job;

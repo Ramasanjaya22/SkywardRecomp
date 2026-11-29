@@ -114,8 +114,10 @@ bool sf_rail_focused(void) { return s_rail_focused; }
 
 // ------------------------------------------------------------------ search
 static char s_search[128];
+static bool s_search_active, s_took_back;
 const char *shell_search_text(void) { return s_search; }
 void shell_search_clear(void) { s_search[0] = 0; }
+bool shell_took_back(void) { return s_took_back; }
 bool shell_search_match(const char *label, const char *desc) {
     if (!s_search[0]) return true;
     auto has = [](const char *hay, const char *needle) {
@@ -222,6 +224,14 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     const ShellPage *cur = shell_current(surface);
     if (!cur) return false;
     bool back = false;
+    // Esc / B while the search box has the keys clears it instead of closing the window (the caller checks
+    // shell_took_back)
+    s_took_back = false;
+    if (s_search_active && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
+        s_took_back = true;
+        s_search[0] = 0;
+    }
 
     ImGuiIO &io = ImGui::GetIO();
     (void)io;
@@ -284,6 +294,11 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
         if (chosen && !disabled) shell_select(surface, p.id), cur = &p, sf_want_first(true);
     }
     s_rail_focused = rail_focused;
+    // search: filters the option rows of the page (label and description)
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeight());
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::InputTextWithHint("##shell_search", "Search", s_search, sizeof s_search)) sf_want_first(true);
+    s_search_active = ImGui::IsItemActive();
     ImGui::EndChild();
 
     bool down = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
@@ -307,6 +322,7 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     sf_begin_frame();
     cur->build(scale);
+    if (s_search[0] && sf_rows() == 0) ImGui::TextColored(PAL_DIM_V4, "No matches for \"%s\".", s_search);
     ImGui::EndChild();
     ImGui::PopFont();
     return back;
