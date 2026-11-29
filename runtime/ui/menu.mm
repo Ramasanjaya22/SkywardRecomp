@@ -764,7 +764,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
         shell_select_legacy(surface, g_tab_request_ext);
         g_tab_request_ext = -1;
     }
-    if (s_want_focus) sf_want_first(true);
+    if (s_want_focus) sf_request_rail();  // (the cursor starts on the selected rail entry)
     s_want_tab = -1, s_want_focus = s_want_first_page = false;
     return shell_draw(surface, scale, font, font_big, SHELL_CHROME_CLOSE);
 }

@@ -63,6 +63,7 @@ static int s_first = -1, s_focused = -1;
 static bool s_req, s_take_first;
 static int s_req_row = -1;
 static bool s_rail_req, s_rail_focused, s_dbg_forget;
+static const char *s_shown_page[2];  // the page last drawn on each surface
 
 void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_first = s_focused = -1; }
 void sf_begin_page(void) {
@@ -252,7 +253,7 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
                 if (!(p.flags & SHELL_PAGE_NEEDS_GAME) || surface != SHELL_LAUNCHER) {
                     shell_select(surface, p.id);
                     cur = &p;
-                    sf_want_first(true);
+                    sf_request_rail();  // (as the old tab bar: the cursor stays on the rail, Down enters the page)
                     break;
                 }
             }
@@ -288,7 +289,11 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     float rail_w = fminf(230 * scale, ImGui::GetContentRegionAvail().x * 0.32f);
     ImGui::PushFont(font);
     ImGui::BeginChild("##rail", ImVec2(rail_w, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-    bool rail_take = s_rail_req, rail_focused = false;
+    // The cursor starts (and returns, after a page switch) on the selected rail entry: ImGui's default is the window
+    // itself, from which Down would go nowhere.
+    bool page_changed = s_shown_page[surface_index(surface)] != cur->id;
+    s_shown_page[surface_index(surface)] = cur->id;
+    bool rail_take = s_rail_req || page_changed, rail_focused = false;
     s_rail_req = false;
     for (size_t i = 0; i < pages.size(); i++) {
         const ShellPage &p = pages[i];
@@ -296,7 +301,7 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
         bool focused = false;
         bool chosen = rail_item(&p, !strcmp(p.id, cur->id), disabled, scale, rail_take, &focused);
         rail_focused = rail_focused || focused;
-        if (chosen && !disabled) shell_select(surface, p.id), cur = &p, sf_want_first(true);
+        if (chosen && !disabled) shell_select(surface, p.id), cur = &p, sf_request_rail();
     }
     s_rail_focused = rail_focused;
     // search: filters the option rows of the page (label and description)
@@ -314,14 +319,20 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     bool up = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
                                     ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
                                     ImGui::IsKeyPressed(ImGuiKey_UpArrow));
-    // Down / Right on the rail enters the page at its first row; Up from the page's top row returns to the rail.
-    // Both are decided against the frame before's rows, so this runs before the row list is cleared.
-    if (down && rail_focused) {
+    // Down / Up are decided against the frame before's rows (the list is cleared below, just before the page draws).
+    // Down from the rail (or any non-row position) enters the page at its first enabled row; Down / Up in a page step
+    // between the rows of the current pane; Up from the top row goes back to the rail.
+    int prev_row = sf_focused();
+    if (down && prev_row < 0) {
         ImGui::NavMoveRequestCancel();
         sf_want_first(true);
+    } else if (down) {
+        if (sf_nav_step(1)) ImGui::NavMoveRequestCancel();
+    } else if (up) {
+        if (prev_row >= 0 && sf_nav_step(-1)) ImGui::NavMoveRequestCancel();
+        else sf_request_rail();
     }
-    if (up && !rail_focused && !sf_nav_step(-1)) sf_request_rail();
-    if (down && !rail_focused) ImGui::NavMoveRequestCancel();  // (never ImGui's pick across the two panes)
+    if (down) ImGui::NavMoveRequestCancel();  // (never ImGui's pick across the two panes)
 
     ImGui::SameLine(0, 12 * scale);
     ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
@@ -336,25 +347,30 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     static int dbg_on = -1;
     static const char *dbg_page;
     static int dbg_focus = -1;
+    static int dbg_due, dbg_want;
+    static bool dbg_down;
+    static std::string dbg_from;
     if (dbg_on < 0) dbg_on = getenv("LARECOMP_MENU_FOCUS_LOG") != NULL;
     if (dbg_on) {
         if (s_dbg_forget) s_dbg_forget = false, dbg_page = NULL;
-        if (dbg_page != cur->id) dbg_page = cur->id, dbg_focus = -1;  // (a page switch: Down goes to its first row)
+        if (dbg_page != cur->id) dbg_page = cur->id, dbg_focus = -1, dbg_due = 0;  // (a page switch: on the rail)
         bool fd = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false) || ImGui::IsKeyPressed(ImGuiKey_DownArrow, false);
         bool fu = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, false) || ImGui::IsKeyPressed(ImGuiKey_UpArrow, false);
-        if ((fd || fu) && dbg_page == cur->id) {
-            int n = sf_rows(), got = sf_focused(), want;
-            const char *from = dbg_focus >= 0 ? sf_label(dbg_focus) : "the nav rail";
+        if ((fd || fu) && !dbg_due) {
+            int n = sf_rows();
             if (n == 0)
                 LOG("[menu] focus check: %s on %s SKIP (no option rows)\n", fd ? "first Down" : "Up", cur->label);
             else {
-                if (fd) want = dbg_focus < 0 ? sf_first() : dbg_focus + 1 < n ? dbg_focus + 1 : dbg_focus;
-                else want = dbg_focus > 0 ? dbg_focus - 1 : -1;
-                bool ok = got == want;
-                LOG("[menu] focus check: %s on %s from %s -> %s (want %s) %s\n", fd ? "Down" : "Up", cur->label, from,
-                    got >= 0 ? sf_label(got) : "the nav rail", want >= 0 ? sf_label(want) : "the nav rail",
-                    ok ? "OK" : "FAIL");
-            }
+                // (the cursor moves over the next frames: ImGui applies a focus request the frame after it is made)
+                dbg_want = fd ? (dbg_focus < 0 ? sf_first() : dbg_focus + 1 < n ? dbg_focus + 1 : dbg_focus)
+                              : (dbg_focus > 0 ? dbg_focus - 1 : -1);
+                dbg_down = fd, dbg_from = dbg_focus >= 0 ? sf_label(dbg_focus) : "the nav rail", dbg_due = 3;            }
+        }
+        if (dbg_due && --dbg_due == 0) {
+            int got = sf_focused();
+            LOG("[menu] focus check: %s on %s from %s -> %s (want %s) %s\n", dbg_down ? "Down" : "Up", cur->label,
+                dbg_from.c_str(), got >= 0 ? sf_label(got) : "the nav rail",
+                dbg_want >= 0 ? sf_label(dbg_want) : "the nav rail", got == dbg_want ? "OK" : "FAIL");
         }
         dbg_page = cur->id, dbg_focus = sf_focused();
     }
