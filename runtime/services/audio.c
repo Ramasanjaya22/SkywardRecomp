@@ -99,6 +99,11 @@ typedef struct {
     SDL_AudioStream *stream;
     FILE *wav;
     uint32_t wav_bytes;
+    int underruns;  // callbacks that needed more than a few blocks
+    int sink_logged;
+    float res[2 * 4096];  // rendered frames carried to the next callback
+    int res_n;
+    bool threaded;  // renderer_tick runs (no device stream)
     pthread_t thread;
     volatile bool quit;  // reboot (audio_reset)
 } Renderer;
@@ -630,11 +635,16 @@ static void render_frame(Renderer *r, float *stereo) {
     }
 }
 
-// Output gain: menu volume times LARECOMP_AUDIO_GAIN (applied live).
-static void apply_gain(SDL_AudioStream *st) {
+// Output gain: menu volume times LARECOMP_AUDIO_GAIN.
+static float out_gain(void) {
     static double env = -1;
     if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") ? atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0;
-    float g = (float)(env * g_settings.volume);
+    return (float)(env * g_settings.volume);
+}
+
+// audout path: the stream is fed by our own thread, so SDL can apply the gain.
+static void apply_gain(SDL_AudioStream *st) {
+    float g = out_gain();
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }
 
@@ -646,6 +656,49 @@ static void wav_header(FILE *f, uint32_t bytes) {
     fseek(f, 0, SEEK_END);
 }
 
+// SDL pulls exactly what the device needs, so the mixer is paced by the audio clock: no underrun from a late
+// producer tick and no drift against the device's own rate. One sample_count block is rendered per refill and
+// the remainder is carried to the next call, so any chunk size SDL asks for works.
+static void SDLCALL audio_feed(void *arg, SDL_AudioStream *st, int additional, int total) {
+    (void)total;
+    Renderer *r = arg;
+    int block = (int)(2 * sizeof(float) * (r->sample_count > 4096 ? 4096 : r->sample_count));
+    if (additional > 3 * block) {  // the device asked for more than a few blocks at once: the mixer ran late
+        r->underruns++;
+        if (r->underruns == 1 || r->underruns % 100 == 0)
+            LOG("[audren] late callbacks %d (needs %d bytes, block %d)\n", r->underruns, additional, block);
+    }
+    float g = out_gain();  // manual: SDL stream calls from inside its own callback can deadlock
+    while (additional >= (int)(2 * sizeof(float))) {
+        if (!r->res_n) {
+            pthread_mutex_lock(&r->lock);
+            if (r->state == 0) { render_frame(r, r->res); r->elapsed_frames++; }
+            else memset(r->res, 0, (size_t)block);
+            pthread_mutex_unlock(&r->lock);
+            r->res_n = block / (int)(2 * sizeof(float));
+            if (r->wav && r->state == 0) {
+                fwrite(r->res, 1, (size_t)block, r->wav);
+                r->wav_bytes += (uint32_t)block;
+                if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+            }
+            if (g != 1.0f) for (int i = 0; i < 2 * r->res_n; i++) r->res[i] *= g;
+            pthread_mutex_lock(&g_klock);
+            kernel_signal(r->event);
+            pthread_mutex_unlock(&g_klock);
+        }
+        int n = additional / (int)(2 * sizeof(float));
+        if (n <= 0) break;  // less than one frame left: never spin
+        if (n > r->res_n) n = r->res_n;
+        int bytes = n * (int)(2 * sizeof(float));
+        SDL_PutAudioStreamData(st, r->res, bytes);
+        memmove(r->res, r->res + 2 * n, (size_t)(r->res_n - n) * 2 * sizeof(float));
+        r->res_n -= n;
+        additional -= bytes;
+    }
+}
+
+// Without a device stream (LARECOMP_NO_AUDIO, or SDL failed to open one) the mixer is still clock-paced, so the
+// guest's audio event keeps firing and the WAV dump still records what we would have played.
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
     float out[2 * 4096];
@@ -653,30 +706,12 @@ static void *renderer_tick(void *arg) {
     int frame_bytes = (int)(N * 2 * sizeof(float));
     uint64_t next = 0;
     struct timespec now;
-    int target = 4 * frame_bytes;  // queued audio to keep ahead of the device: >= 2 device periods
-    if (r->stream) {
-        SDL_AudioSpec dev;
-        int dev_frames = 0;
-        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(r->stream), &dev, &dev_frames) && dev_frames > 0) {
-            int t = (2 * dev_frames * (int)r->sample_rate / (dev.freq ? dev.freq : 48000) + (int)N) * 2 * (int)sizeof(float);
-            if (t > target) target = t;
-            LOG("[audren] device %d Hz, %d frames/period; queue target %d samples\n", dev.freq, dev_frames,
-                target / (2 * (int)sizeof(float)));
-        }
-    }
     while (!r->quit) {
-        if (r->stream) {
-            while (SDL_GetAudioStreamQueued(r->stream) >= target && !r->quit) {
-                struct timespec ts = {0, 1000000};
-                nanosleep(&ts, NULL);
-            }
-        } else {
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
-            if (!next) next = t;
-            if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
-            next += (uint64_t)N * 1000000000ull / r->sample_rate;
-        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
+        if (!next) next = t;
+        if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
+        next += (uint64_t)N * 1000000000ull / r->sample_rate;
         pthread_mutex_lock(&r->lock);
         if (r->state == 0) {
             render_frame(r, out);
@@ -685,7 +720,6 @@ static void *renderer_tick(void *arg) {
             memset(out, 0, frame_bytes);
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, out, frame_bytes); }
         if (r->wav && r->state == 0) {
             fwrite(out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
@@ -958,6 +992,12 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
             memcpy(&n, s + 0x20 + 0x100, 4);
             r->sink_inputs = n > 6 ? 6 : n;
             memcpy(r->sink_input, s + 0x124, 6);
+            if (getenv("LARECOMP_AUDIO_LOG") && !r->sink_logged) {
+                r->sink_logged = 1;
+                LOG("[audren] sink used %u, %u inputs:", r->sink_used, r->sink_inputs);
+                for (int c = 0; c < r->sink_inputs && c < 6; c++) LOG(" %u", r->sink_input[c]);
+                LOG("\n");
+            }
         }
     }
     uint64_t elapsed = r->elapsed_frames;
@@ -979,11 +1019,17 @@ static void renderer_open_output(Renderer *r) {
         if (r->wav) wav_header(r->wav, 0);
     }
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
+    // Test knob for device period size; must be set before the device opens (SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES).
+    const char *frames = getenv("LARECOMP_AUDIO_FRAMES");
+    if (frames) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames);
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
-    r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_feed, r);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
-    if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+    SDL_AudioSpec dev;
+    int dev_frames = 0;
+    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(r->stream), &dev, &dev_frames))
+        LOG("[audren] driver %s, device %d Hz, %d frames/period\n", SDL_GetCurrentAudioDriver(), dev.freq, dev_frames);
     SDL_ResumeAudioStreamDevice(r->stream);
 }
 
@@ -1058,7 +1104,7 @@ SERVICE("audren:u", audren_u) {
         r->nspl = r->splitters;
         renderer_open_output(r);
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
-        pthread_create(&r->thread, NULL, renderer_tick, r);
+        if (!r->stream) { r->threaded = true; pthread_create(&r->thread, NULL, renderer_tick, r); }
         audio_track(r, NULL);
         LOG("[audren] renderer %u Hz, %u samples/frame, %u voices, %u mixes, %u mix buffers, %u splitters, %u effects\n",
             r->sample_rate, r->sample_count, r->voices, r->nmix, r->mix_buffers, r->splitters, r->effects);
@@ -1133,7 +1179,7 @@ RT_ON_RESET(audio_reset) {
         Renderer *r = g_rens[i];
         if (r) {
             r->quit = true;
-            pthread_join(r->thread, NULL);
+            if (r->threaded) pthread_join(r->thread, NULL);
             if (r->stream) SDL_DestroyAudioStream(r->stream);
             if (r->wav) { wav_header(r->wav, r->wav_bytes); fclose(r->wav); }
             for (uint32_t m = 0; m < r->nmix; m++) free(r->mix[m].buf);
