@@ -1400,6 +1400,13 @@ extern "C" void mods_toast_draw(ImVec2 ds, ImFont *font, float sc) {
 
 // Browse + Installed, shared by the launcher's Mods page and the in-game menu's Mods tab. Tables keep rows compact;
 // Browse is paginated and filterable by category; installs run in the background so the player can keep playing.
+// The Mods page is drawn in two ImGui contexts with separate font atlases: a launcher font pointer is invalid in
+// the in-game menu (PushFont asserts on a font that was never loaded there). Use the window's own font instead.
+static ImFont *mods_small_font(void) {
+    ImFont *f = g_font_small;
+    return f && f->ContainerAtlas == ImGui::GetIO().Fonts ? f : ImGui::GetFont();
+}
+
 void mods_tab_draw(float sc) {
     enum { PER_PAGE = 7 };
     int thumb_budget = 3;  // (mod_thumb is #ifdef'd per backend below)
@@ -1434,7 +1441,7 @@ void mods_tab_draw(float sc) {
     for (int i = 0; i < snap.jobs_n; i++)
         if (!snap.jobs[i].finished) any_running = true;
     if (any_running) {
-        ImGui::PushFont(g_font_small);
+        ImGui::PushFont(mods_small_font());
         for (int i = 0; i < snap.jobs_n; i++) {
             const ModsJobUi &j = snap.jobs[i];
             if (j.finished) continue;
@@ -1542,11 +1549,11 @@ void mods_tab_draw(float sc) {
                 else ImGui::TextDisabled("—");
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s", m.title);
-                ImGui::PushFont(g_font_small);
+                ImGui::PushFont(mods_small_font());
                 if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
                 ImGui::PopFont();
                 ImGui::TableNextColumn();
-                ImGui::PushFont(g_font_small);
+                ImGui::PushFont(mods_small_font());
                 ImGui::TextDisabled("%s", m.category[0] ? m.category : "—");
                 ImGui::PopFont();
                 ImGui::TableNextColumn();
@@ -1588,7 +1595,7 @@ void mods_tab_draw(float sc) {
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s%s", m.title, m.enabled ? "" : "  (off)");
                 ImGui::TableNextColumn();
-                ImGui::PushFont(g_font_small);
+                ImGui::PushFont(mods_small_font());
                 ImGui::TextDisabled("%s", m.type == MODS_TYPE_TEXTURES ? "Texture pack" : "RomFS mod");
                 ImGui::PopFont();
                 ImGui::TableNextColumn();
