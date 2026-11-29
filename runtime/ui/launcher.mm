@@ -3593,6 +3593,8 @@ extern "C" void launcher_run(const char *root) {
                     g_files_req = false;
                 }
                 bool back = menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab, save_data_tab, setup_page_sc);
+                // (a setup in progress keeps its page: the old page hid its close button while busy)
+                if (back && launcher_busy_now() && !strcmp(shell_selected(SHELL_LAUNCHER), "files")) back = false;
                 int cap_dev;
                 bind_capture_active(&cap_dev, NULL, NULL);
                 bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
