@@ -295,5 +295,198 @@ int main(void) {
         ms_camera_floor(&x, &y, 0, 0);
         assert(x == 0 && y == 0);
     }
+
+    // Phase 2: Canonical 8-direction resolver + ms_dir_vec + ms_snap.
+    {
+        struct { float sx, sy; SwordDir dir; int32_t vx, vy; } cases[] = {
+            {  0.0f,   0.0f, SWORD_DIR_NONE,        0,  0 },
+            {  0.0f, -20.0f, SWORD_DIR_UP,          0,  1 },
+            { 20.0f, -20.0f, SWORD_DIR_UP_RIGHT,    1,  1 },
+            { 20.0f,   0.0f, SWORD_DIR_RIGHT,       1,  0 },
+            { 20.0f,  20.0f, SWORD_DIR_DOWN_RIGHT,  1, -1 },
+            {  0.0f,  20.0f, SWORD_DIR_DOWN,        0, -1 },
+            {-20.0f,  20.0f, SWORD_DIR_DOWN_LEFT,  -1, -1 },
+            {-20.0f,   0.0f, SWORD_DIR_LEFT,       -1,  0 },
+            {-20.0f, -20.0f, SWORD_DIR_UP_LEFT,    -1,  1 },
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            SwordDir d = ms_resolve_dir(cases[i].sx, cases[i].sy, MS_DEFAULT_DEADZONE, MS_DEFAULT_DIAG_SNAP);
+            assert(d == cases[i].dir);
+            int32_t vx = 99, vy = 99;
+            ms_dir_vec(d, &vx, &vy);
+            assert(vx == cases[i].vx && vy == cases[i].vy);
+            int32_t sx = 99, sy = 99;
+            ms_snap(cases[i].sx, cases[i].sy, &sx, &sy);
+            assert(sx == cases[i].vx && sy == cases[i].vy);
+        }
+    }
+
+    // Phase 2: Custom deadzone_px & diag_snap + sanitization of NaN/negative/huge values.
+    {
+        assert(ms_resolve_dir(8.0f, 0.0f, 12.0f, MS_DEFAULT_DIAG_SNAP) == SWORD_DIR_NONE);
+        assert(ms_resolve_dir(15.0f, 0.0f, 12.0f, MS_DEFAULT_DIAG_SNAP) == SWORD_DIR_RIGHT);
+        assert(ms_resolve_dir(100.0f, -50.0f, 0.0f, MS_DEFAULT_DIAG_SNAP) == SWORD_DIR_UP_RIGHT);
+        assert(ms_resolve_dir(100.0f, -50.0f, 0.0f, 0.65f) == SWORD_DIR_RIGHT);
+        assert(ms_resolve_dir(100.0f, -80.0f, 0.0f, 0.65f) == SWORD_DIR_UP_RIGHT);
+
+        // Sanitization inside ms_resolve_dir.
+        assert(ms_resolve_dir(1.0f, 0.0f, -5.0f, -1.0f) == SWORD_DIR_RIGHT);
+        assert(ms_resolve_dir(1.0f, 0.0f, NAN, NAN) == SWORD_DIR_RIGHT);
+        assert(ms_resolve_dir(NAN, 0.0f, 4.0f, 0.4142f) == SWORD_DIR_NONE);
+        assert(ms_resolve_dir(100.0f, -15.0f, 0.0f, 0.05f) == SWORD_DIR_RIGHT);    // clamped to 0.25f
+        assert(ms_resolve_dir(100.0f, -25.0f, 0.0f, 0.05f) == SWORD_DIR_RIGHT); // 25 <= 0.25*100
+        assert(ms_resolve_dir(100.0f, -80.0f, 0.0f, 5.0f) == SWORD_DIR_RIGHT);     // clamped to 0.80f
+        assert(ms_resolve_dir(100.0f, -90.0f, 0.0f, 5.0f) == SWORD_DIR_UP_RIGHT);  // 90 > 0.80*100
+
+        // End-to-end via mouse_sword_step: custom deadzone_px (12 px) and diag_snap (0.65).
+        MouseSword m = {0};
+        MouseCfg cfg = {true, true, 1.0f, 12.0f, 0.65f, false};
+        mouse_sword_motion(&m, 0.0f, -20.0f, 0);  // establish UP
+        o = mouse_sword_step(&m, lmb, cfg, 10);
+        assert(o.rx == 0 && o.ry == 0 && o.no_cam);
+        o = mouse_sword_step(&m, lmb, cfg, 10 + MS_NEUTRAL_MS);
+        assert(o.rx == 0 && o.ry == MS_STICK);
+        uint64_t after1 = 10 + MS_NEUTRAL_MS + MS_FLICK_MS + 10;
+        o = mouse_sword_step(&m, none, cfg, after1);
+
+        // 8 px right is below 12 px deadzone -> reuses UP.
+        mouse_sword_motion(&m, 8.0f, 0.0f, after1 + 5);
+        o = mouse_sword_step(&m, lmb, cfg, after1 + 10);
+        o = mouse_sword_step(&m, lmb, cfg, after1 + 10 + MS_NEUTRAL_MS);
+        assert(o.rx == 0 && o.ry == MS_STICK);
+        uint64_t after2 = after1 + 10 + MS_NEUTRAL_MS + MS_FLICK_MS + 10;
+        o = mouse_sword_step(&m, none, cfg, after2);
+
+        // (100, -50) with diag_snap 0.65 -> RIGHT (not UP_RIGHT).
+        mouse_sword_motion(&m, 100.0f, -50.0f, after2 + 5);
+        o = mouse_sword_step(&m, lmb, cfg, after2 + 10);
+        o = mouse_sword_step(&m, lmb, cfg, after2 + 10 + MS_NEUTRAL_MS);
+        assert(o.rx == MS_STICK && o.ry == 0);
+        uint64_t after3 = after2 + 10 + MS_NEUTRAL_MS + MS_FLICK_MS + 10;
+        o = mouse_sword_step(&m, none, cfg, after3);
+
+        // (100, -80) with diag_snap 0.65 -> UP_RIGHT.
+        mouse_sword_motion(&m, 100.0f, -80.0f, after3 + 5);
+        o = mouse_sword_step(&m, lmb, cfg, after3 + 10);
+        o = mouse_sword_step(&m, lmb, cfg, after3 + 10 + MS_NEUTRAL_MS);
+        assert(o.rx == MS_DIAG && o.ry == MS_DIAG);
+
+        // Sanitization inside mouse_sword_step: huge deadzone clamps to 32, NaN/neg falls back to 4/0.4142.
+        MouseSword n = {0};
+        MouseCfg huge_dz = {true, true, 1.0f, 200.0f, 5.0f, false};
+        mouse_sword_motion(&n, 20.0f, 0.0f, 0);  // < 32 px -> ignored, defaults to UP
+        o = mouse_sword_step(&n, lmb, huge_dz, 10);
+        o = mouse_sword_step(&n, lmb, huge_dz, 10 + MS_NEUTRAL_MS);
+        assert(o.rx == 0 && o.ry == MS_STICK);
+        uint64_t t_huge = 10 + MS_NEUTRAL_MS + MS_FLICK_MS + 10;
+        o = mouse_sword_step(&n, none, huge_dz, t_huge);
+        mouse_sword_motion(&n, 70.0f, 0.0f, t_huge + 5);  // >= 32 px -> RIGHT
+        o = mouse_sword_step(&n, lmb, huge_dz, t_huge + 10);
+        o = mouse_sword_step(&n, lmb, huge_dz, t_huge + 10 + MS_NEUTRAL_MS);
+        assert(o.rx == MS_STICK && o.ry == 0);
+
+        MouseSword p = {0};
+        MouseCfg bad_cfg = {true, true, 1.0f, NAN, -1.0f, false};
+        mouse_sword_motion(&p, 3.0f, 0.0f, 0);  // < 4 px default -> UP
+        o = mouse_sword_step(&p, lmb, bad_cfg, 10);
+        o = mouse_sword_step(&p, lmb, bad_cfg, 10 + MS_NEUTRAL_MS);
+        assert(o.rx == 0 && o.ry == MS_STICK);
+    }
+
+    // Phase 3: Mid-flick LMB buffering + expiry.
+    {
+        MouseSword m = {0};
+        mouse_sword_motion(&m, 80.0f, 0.0f, 0);
+        o = flick_at(&m, 60);  // flick 1 (RIGHT): rest [60..93), flick [93..163)
+        assert(o.rx == MS_STICK && o.ry == 0 && o.no_cam);
+        o = step(&m, none, 105);
+        assert(o.rx == MS_STICK && o.ry == 0 && o.no_cam);
+
+        // Press LMB mid-flick at t=110 (past 100 ms from t=0) with UP motion: flick 1 continues, UP is buffered.
+        mouse_sword_motion(&m, 0.0f, -80.0f, 109);
+        o = step(&m, lmb, 110);
+        assert(o.rx == MS_STICK && o.ry == 0 && o.no_cam);
+        const uint64_t f2_start = 60 + MS_NEUTRAL_MS + MS_FLICK_MS;  // 163
+        o = step(&m, none, f2_start - 1);  // t=162: still flick 1
+        assert(o.rx == MS_STICK && o.ry == 0 && o.no_cam);
+
+        // At t=163 flick 1 ends and buffered flick 2 starts with MS_NEUTRAL_MS rest.
+        o = step(&m, none, f2_start);
+        assert(o.rx == 0 && o.ry == 0 && o.no_cam);
+        o = step(&m, none, f2_start + MS_NEUTRAL_MS - 1);
+        assert(o.rx == 0 && o.ry == 0 && o.no_cam);
+        o = step(&m, none, f2_start + MS_NEUTRAL_MS);
+        assert(o.rx == 0 && o.ry == MS_STICK && o.no_cam);
+        o = step(&m, none, f2_start + MS_NEUTRAL_MS + MS_FLICK_MS);
+        assert(!o.no_cam && o.rx == 0 && o.ry == 0);
+
+        // Expired buffer is discarded.
+        MouseSword e = {0};
+        mouse_sword_motion(&e, 80.0f, 0.0f, 0);
+        o = step(&e, lmb, 0);  // flick 1 ends at 103
+        o = step(&e, none, 10);
+        mouse_sword_motion(&e, 0.0f, -80.0f, 14);
+        o = step(&e, lmb, 15);  // buffered until 15 + MS_BUFFER_WINDOW_MS = 195
+        o = step(&e, none, 15 + MS_BUFFER_WINDOW_MS + 1);
+        assert(!o.no_cam && o.rx == 0 && o.ry == 0);
+    }
+
+    // Phase 3: MMB thrust cancels resting flick and queued slash.
+    {
+        MouseSword m = {0};
+        mouse_sword_motion(&m, 80.0f, 0.0f, 0);
+        o = step(&m, lmb, 0);  // resting until MS_NEUTRAL_MS (33)
+        assert(o.rx == 0 && o.no_cam);
+        o = step(&m, mmb, 10);  // cancels resting flick
+        assert(o.rstick_click && !o.no_cam && o.rx == 0);
+        o = step(&m, none, MS_NEUTRAL_MS);
+        assert(!o.no_cam && o.rx == 0 && o.ry == 0);
+
+        MouseSword q = {0};
+        mouse_sword_motion(&q, 80.0f, 0.0f, 0);
+        o = flick_at(&q, 0);  // deflecting [33..103)
+        o = step(&q, none, 40);
+        mouse_sword_motion(&q, 0.0f, -80.0f, 45);
+        o = step(&q, lmb, 50);  // buffers flick 2
+        o = step(&q, mmb, 60);  // cancels queued flick 2
+        assert(o.rstick_click);
+        o = step(&q, none, MS_NEUTRAL_MS + MS_FLICK_MS);  // t=103: flick 1 done, flick 2 cancelled
+        assert(!o.no_cam && o.rx == 0 && o.ry == 0);
+    }
+
+    // Phase 4: RMB shield bash pulse (lstick_click), cooldown, rmb_bash=false, and aim suppression.
+    {
+        MouseSword m = {0};
+        MouseCfg bash_on = {true, true, 1.0f, 4.0f, 0.4142f, true};
+        o = mouse_sword_step(&m, rmb, bash_on, 100);
+        assert(o.zl && o.r && o.lstick_click);
+        o = mouse_sword_step(&m, rmb, bash_on, 100 + MS_BASH_MS - 1);
+        assert(o.zl && o.r && o.lstick_click);
+        o = mouse_sword_step(&m, rmb, bash_on, 100 + MS_BASH_MS);
+        assert(o.zl && o.r && !o.lstick_click);
+
+        // Cooldown blocks re-trigger before 100 + MS_BASH_COOLDOWN_MS.
+        o = mouse_sword_step(&m, none, bash_on, 170);
+        assert(!o.zl && !o.r && !o.lstick_click);
+        o = mouse_sword_step(&m, rmb, bash_on, 200);
+        assert(o.zl && o.r && !o.lstick_click);
+
+        // Cooldown elapsed: fresh RMB press triggers bash again.
+        o = mouse_sword_step(&m, none, bash_on, 250);
+        o = mouse_sword_step(&m, rmb, bash_on, 100 + MS_BASH_COOLDOWN_MS);
+        assert(o.zl && o.r && o.lstick_click);
+
+        // rmb_bash = false: never pulses lstick_click.
+        MouseSword off = {0};
+        MouseCfg bash_off = {true, true, 1.0f, 4.0f, 0.4142f, false};
+        o = mouse_sword_step(&off, rmb, bash_off, 100);
+        assert(o.zl && o.r && !o.lstick_click);
+
+        // Aiming suppresses bash pulse even with rmb_bash = true.
+        MouseSword aim_m = {0};
+        MouseBtns aim_rmb = {.aim = true, .rmb = true};
+        o = mouse_sword_step(&aim_m, aim_rmb, bash_on, 100);
+        assert(o.zl && o.r && !o.lstick_click && o.no_cam);
+    }
     return 0;
 }

@@ -89,6 +89,14 @@ int main(int argc, char **argv) {
         settings_save();  // rewrite for the test to check
         return 0;
     }
+    if (argc == 5 && !strcmp(argv[1], "mouse-combat")) {  // mouse combat deadzone, diagonal snap, and RMB shield bash
+        settings_load();
+        assert(fabsf(g_settings.mouse_deadzone - (float)atof(argv[2])) < 0.05f);
+        assert(fabsf(g_settings.mouse_diag_snap - (float)atof(argv[3])) < 0.005f);
+        assert(g_settings.mouse_rmb_bash == (atoi(argv[4]) != 0));
+        settings_save();  // rewrite for the test to check
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "rando-options")) {  // the New seed options (an opaque seed ID), kept as saved
         settings_load();
         assert(!strcmp(g_settings.rando_options, argv[2]));

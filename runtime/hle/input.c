@@ -835,22 +835,25 @@ static void fill_state(Cpu *c) {
         MouseBtns mb = mouse_btns;
         mb.lmb |= mouse_lmb_latch, mb.mmb |= mouse_mmb_latch;
         mouse_lmb_latch = mouse_mmb_latch = false;
-        MouseCfg mc = {g_settings.mouse_camera, g_settings.mouse_combat, g_settings.mouse_sens};
+        MouseCfg mc = {g_settings.mouse_camera, g_settings.mouse_combat, g_settings.mouse_sens,
+                       g_settings.mouse_deadzone, g_settings.mouse_diag_snap, g_settings.mouse_rmb_bash};
         uint64_t now = SDL_GetTicks();
         mo = mouse_sword_step(&mouse, mb, mc, now);
-        static bool thrust_was;
+        static bool thrust_was, bash_was;
         static uint64_t flick_seen;
         if (getenv("LARECOMP_INPUT")) {
             if (mo.rstick_click && !thrust_was) LOG("[mouse] thrust\n");
+            if (mo.lstick_click && !bash_was) LOG("[mouse] shield bash\n");
             if (mouse.flick_until != flick_seen && now < mouse.flick_until) LOG("[mouse] slash dir=(%d,%d)\n", (int)mouse.flick_x, (int)mouse.flick_y);
         }
-        thrust_was = mo.rstick_click, flick_seen = mouse.flick_until;
+        thrust_was = mo.rstick_click, bash_was = mo.lstick_click, flick_seen = mouse.flick_until;
         if (mc.combat && mb.aim) mo.zl = true;  // (aiming is assumed to need ZL: unverified, Task 7)
         pthread_mutex_unlock(&mouse_lock);
     }
     uint64_t b = menu ? script_buttons : held | tap | script_buttons;
     if (mo.zl) b |= 1ull << BTN_ZL;
     if (mo.r) b |= 1ull << BTN_R;
+    if (mo.lstick_click) b |= 1ull << BTN_LSTICK;
     if (mo.rstick_click) b |= 1ull << BTN_RSTICK;
     if (mo.use_item) b |= 1ull << BTN_Y;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
