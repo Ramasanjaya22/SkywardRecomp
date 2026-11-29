@@ -15,6 +15,7 @@
 #include "../nvn/renderer.h"
 #include "../settings.h"
 #include "../stick.h"
+#include "../motion.h"
 #include "../input_bind.h"
 #include "zr_tap.h"
 #include "mouse_sword.h"
@@ -31,6 +32,7 @@ _Static_assert(BTN_DOWN == BIND_DOWN && BTN_ZL == BIND_ZL, "bindings follow the 
 
 static _Atomic uint64_t key_buttons, pad_buttons;
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
+static void gyro_poll(void);  // (SKY-64, defined below recompute_pad)
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
@@ -249,6 +251,51 @@ static void recompute_pad(void) {
     stick_deadzone(&lx, &ly, g_settings.stick_center[0], g_settings.stick_center[1], g_settings.stick_deadzone);
     stick_deadzone(&rx, &ry, g_settings.stick_center[2], g_settings.stick_center[3], g_settings.stick_deadzone);
     pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
+    gyro_poll();  // (SKY-64) a swing becomes a right-stick flick, read in fill_state
+}
+
+// Motion controls (SKY-64, runtime/motion.h): the pad's gyro read in recompute_pad; a swing becomes a short right-stick
+// flick, the same output the mouse's flick gives the game. UI thread writes, game thread reads (fill_state).
+static struct { bool sensor; } gyro;
+static _Atomic uint64_t gyro_flick_until;
+static _Atomic int32_t gyro_fx, gyro_fy;
+static void gyro_poll(void) {
+    bool want = g_settings.motion_controls && pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
+    if (want != gyro.sensor) {
+        if (pad) SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, want);
+        gyro.sensor = want;
+        if (!want) atomic_store(&gyro_flick_until, 0);
+    }
+    if (!want) return;
+    float g[3];
+    if (!SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3)) return;
+    const double rad2deg = 57.29577951308232;
+    double pitch = (g[0] - g_settings.motion_bias[0]) * rad2deg;
+    double yaw = (g[1] - g_settings.motion_bias[1]) * rad2deg;
+    int dir = motion_swing_dir(pitch, yaw, 150.0 * g_settings.motion_sens / 100.0);
+    if (!dir) return;
+    int32_t fx, fy;
+    motion_dir_vec(dir, &fx, &fy);
+    atomic_store(&gyro_fx, fx);
+    atomic_store(&gyro_fy, fy);
+    atomic_store(&gyro_flick_until, SDL_GetTicks() + MS_FLICK_MS);
+}
+
+// "Calibrate motion": the gyro's resting values, averaged over ~0.25 s of samples (SDL's rad/s, the unit the bias is
+// stored in). False: no pad with a gyro, or it returned nothing.
+bool input_capture_motion_bias(float out[3]) {
+    if (!pad || !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)) return false;
+    SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+    enum { N = 32 };
+    float s[N * 3];
+    int n = 0;
+    for (int i = 0; i < N; i++) {
+        if (SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, s + n * 3, 3)) n++;
+        SDL_Delay(8);
+    }
+    if (!n) return false;
+    motion_bias(s, n, out);
+    return true;
 }
 
 // "Calibrate sticks": the pad's resting values as the game takes them (up = +y). False: no controller right now.
@@ -883,6 +930,10 @@ static void fill_state(Cpu *c) {
     const int32_t mcam_x = mo.no_cam ? 0 : mo.rx, mcam_y = mo.no_cam ? 0 : mo.ry;
     const int32_t msword_x = mo.no_cam ? mo.rx : 0, msword_y = mo.no_cam ? mo.ry : 0;
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx + msword_x), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry + msword_y);
+    if (!menu && g_settings.motion_controls && SDL_GetTicks() < atomic_load(&gyro_flick_until)) {
+        rx = clamp_axis(rx + atomic_load(&gyro_fx));
+        ry = clamp_axis(ry + atomic_load(&gyro_fy));
+    }
     extern bool mirror_input(void);  // mirror mode, the world on screen (runtime/hle/mirror.c): left and right swap
     bool mirrored = !menu && mirror_input();
     if (mirrored) {
