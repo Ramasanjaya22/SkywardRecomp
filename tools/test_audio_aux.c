@@ -71,6 +71,7 @@ int main(void) {
         uint32_t wo = send->dsp[1], ro = ret->dsp[0];
         uint32_t expect_wo = (frame * CH * N) % RING;
         if (!no_aux) assert(wo == expect_wo && ro == expect_wo);
+        if (!no_aux) ret->cpu[1] = (ro + CH * N) % RING;  // (the guest has returned this frame)
         apply_effects(&r, 1, &mix);
         if (no_aux) {  // switch on: nothing moved
             assert(send->dsp[1] == wo && ret->dsp[0] == ro);
@@ -105,6 +106,7 @@ int main(void) {
 
     // --- return ring offset past the end (corrupt/garbage): silence in the output, no offset update, send still works
     ret->dsp[0] = RING + 1;
+    ret->cpu[1] = 0;  // (enough returned samples for the availability check; the read itself is out of bounds)
     for (int i = 0; i < 3 * N; i++) buf[i] = 9.f;
     uint32_t wo = send->dsp[1];
     apply_effects(&r, 1, &mix);
@@ -135,6 +137,7 @@ int main(void) {
         memcpy(d + 0x48, &sstore, 8), memcpy(d + 0x58, &rstore, 8);
         e[1] = 1;
         send->dsp[1] = 0, ret->dsp[0] = 0;
+        ret->cpu[1] = CH * N;  // (the guest has a frame of return data ready)
         for (int i = 0; i < RING; i++) s2[i] = -7, r2[i] = 3000 + i;
         for (int i = 0; i < N; i++) buf[i] = 12.f, buf[N + i] = 13.f;
         effect_update(&fx, e);

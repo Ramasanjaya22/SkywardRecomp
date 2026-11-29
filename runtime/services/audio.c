@@ -581,6 +581,7 @@ static void aux_apply(Renderer *r, Effect *fx, Mix *m) {
     }
     uint32_t *sinfo = (uint32_t *)(uintptr_t)(a->send + AUX_DSP), *rinfo = (uint32_t *)(uintptr_t)(a->ret + AUX_DSP);
     int32_t *sring = (int32_t *)(uintptr_t)a->send_store, *rring = (int32_t *)(uintptr_t)a->ret_store;
+    const uint32_t *rcpu = (const uint32_t *)(uintptr_t)a->ret;  // the guest's copy: its write offset says what it returned
     if (!fx->enabled) {
         sinfo[0] = sinfo[1] = sinfo[2] = rinfo[0] = rinfo[1] = rinfo[2] = 0;
         for (uint32_t c = 0; c < a->ch; c++) if (in[c] != out[c]) memcpy(out[c], in[c], N * sizeof(float));
@@ -591,11 +592,17 @@ static void aux_apply(Renderer *r, Effect *fx, Mix *m) {
     static double es, er;
     static uint32_t frames;
     bool lg = ENV("LARECOMP_AUDIO_AUX_LOG") != NULL;
+    // Samples the guest has returned but the DSP has not read: the guest writes the CPU copy's write offset.
+    uint32_t avail = (uint32_t)(rcpu[1] - rinfo[0] + a->size) % a->size;
+    if (avail > a->size) avail = 0;
     for (uint32_t c = 0; c < a->ch; c++) {
         uint32_t off = c * N, upd = c == a->ch - 1 ? a->ch * N : 0;
         if (lg) for (uint32_t i = 0; i < N; i++) es += in[c][i] * in[c][i];
         aux_write(sinfo, sring, a->size, in[c], N, off, upd);
-        if (!aux_read(rinfo, rring, a->size, out[c], N, off, upd)) memset(out[c], 0, N * sizeof(float));
+        // Only take the return once the guest has produced a whole block: a lagging CPU effect must not replace the
+        // mix with stale ring data (or silence) - that was the "audio goes quiet for a moment" symptom.
+        if (avail >= a->ch * N) { if (!aux_read(rinfo, rring, a->size, out[c], N, off, upd)) memset(out[c], 0, N * sizeof(float)); }
+        // (the DSP read offset stays put while the guest is behind: the guest sees the ring as full and keeps its data)
         if (lg) for (uint32_t i = 0; i < N; i++) er += out[c][i] * out[c][i];
     }
     if (lg && ++frames == 400) {
@@ -1185,8 +1192,10 @@ static void renderer_open_output(Renderer *r) {
     }
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
     // Test knob for device period size; must be set before the device opens (SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES).
+    // Without it, ask for ~23 ms at 44.1 kHz instead of the driver's 10 ms: a game-side update can hold the renderer
+    // lock long enough to miss a 10 ms deadline, which is heard as a short silence.
     const char *frames = getenv("LARECOMP_AUDIO_FRAMES");
-    if (frames) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames);
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames ? frames : "1024");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_feed, r);
