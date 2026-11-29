@@ -46,7 +46,8 @@ void shell_note_back(void);  // a page used the back key itself (a confirm step)
 // ---- focus manager (option_rows.mm's public opt_* functions delegate to these)
 void sf_begin_frame(void);                      // the frame's row list starts empty
 void sf_begin_page(void);                       // a page starts: a pending "focus the first row" is taken
-void sf_add_row(const char *label, int pane, bool enabled, bool focused);  // draw order
+void sf_add_row(const char *label, int pane, bool enabled, bool focused, bool horizontal);  // draw order
+bool sf_row_horizontal(int i);                  // the row uses left / right for its value (it owns those keys)
 bool sf_take_first(bool row_enabled);           // this row takes a pending first-row focus
 bool sf_take_request(int index);                // this row is the explicitly requested one
 bool sf_pending(void);                          // a focus request is still waiting; clears it

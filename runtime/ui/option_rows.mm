@@ -103,13 +103,13 @@ static int row(const char *label, const std::string &value, bool changed, const 
     }
     bool focused_now = ImGui::IsItemFocused();
     sf_add_row(dup ? (std::string(label) + " #" + std::to_string(dup + 1)).c_str() : label, g_pane, !off,
-               focused_now);
+               focused_now, arrows || chevron);
     bool mark = g_next_mark, warn = g_next_warn;
     g_next_disabled = g_next_mark = g_next_warn = false;
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     int step = clicked && !off ? 2 : 0;
     g_held = false;
-    if (foc && !off) {
+    if (foc && !off && (arrows || chevron)) {  // (only a value row owns left / right; the rest leave them for the shell's back)
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
             ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
             step = -1;

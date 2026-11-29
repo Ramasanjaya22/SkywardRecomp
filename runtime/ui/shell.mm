@@ -59,26 +59,29 @@ bool shell_select_legacy(unsigned surface, int legacy_id) {
 // ------------------------------------------------------------------ focus manager
 static std::vector<std::string> s_rows;
 static std::vector<int> s_panes;
+static std::vector<char> s_horizontal;  // (the row's left / right change its value)
 static int s_first = -1, s_focused = -1;
 static bool s_req, s_take_first;
 static int s_req_row = -1;
 static bool s_rail_req, s_rail_focused, s_dbg_forget;
 static const char *s_shown_page[2];  // the page last drawn on each surface
 
-void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_first = s_focused = -1; }
+void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_horizontal.clear(), s_first = s_focused = -1; }
 void sf_begin_page(void) {  // (idempotent: called by the shell before the builder and by opt_begin)
     if (!s_req) return;
     s_take_first = true;
     s_req = false;
     ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
 }
-void sf_add_row(const char *label, int pane, bool enabled, bool focused) {
+void sf_add_row(const char *label, int pane, bool enabled, bool focused, bool horizontal) {
     int i = (int)s_rows.size();
     s_rows.push_back(label ? label : "");
     s_panes.push_back(pane);
+    s_horizontal.push_back(horizontal ? 1 : 0);
     if (enabled && s_first < 0) s_first = i;
     if (focused) s_focused = i;
 }
+bool sf_row_horizontal(int i) { return i >= 0 && i < (int)s_horizontal.size() && s_horizontal[i]; }
 bool sf_take_first(bool row_enabled) {
     if (s_take_first && row_enabled) {
         s_take_first = false;
@@ -316,20 +319,27 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
 
     bool down = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
                                       ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
-                                      ImGui::IsKeyPressed(ImGuiKey_DownArrow) ||
-                                      ImGui::IsKeyPressed(ImGuiKey_RightArrow) ||
-                                      ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight));
+                                      ImGui::IsKeyPressed(ImGuiKey_DownArrow));
+    bool right = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) ||
+                                       ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight) ||
+                                       ImGui::IsKeyPressed(ImGuiKey_RightArrow));
+    bool left = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) ||
+                                      ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
+                                      ImGui::IsKeyPressed(ImGuiKey_LeftArrow));
     bool up = !popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
                                     ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
                                     ImGui::IsKeyPressed(ImGuiKey_UpArrow));
-    // Down / Up are decided against the frame before's rows (the list is cleared below, just before the page draws).
-    // Down from the rail (or any non-row position) enters the page: its first enabled option row, or its first plain
-    // control when the page has none. Up from the top row goes back to the rail; a page without rows keeps ImGui's own
-    // Up (it has controls to move through).
+    // The navigation stack, decided against the frame before's rows (the list is cleared below, just before the page
+    // draws): rail = the outer column, the page = the inner one, rows are its items.
+    //   Right / Down from the rail      -> the page: its first option row, or its first plain control
+    //   Left from the page              -> the rail (unless the focused row uses left / right for its value)
+    //   Up / Down in a row page         -> the row before / after
+    //   Up from the top row             -> the rail
+    //   B / Esc                         -> the caller's context pop (menu closes, Settings returns Home)
     int prev_row = sf_focused();
     bool rows_page = sf_rows() > 0;
     bool first_control = false;
-    if (down && prev_row < 0) {
+    if ((down || right) && prev_row < 0) {
         if (rows_page) {
             sf_want_first(true);
             ImGui::NavMoveRequestCancel();
@@ -342,10 +352,19 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     } else if (up && rows_page) {
         if (prev_row >= 0 && sf_nav_step(-1)) ImGui::NavMoveRequestCancel();
         else sf_request_rail();
+    } else if (left) {
+        // A choice / slider row owns left (it steps its value), so the spatial move back exists wherever left is free.
+        if (prev_row < 0 || !sf_row_horizontal(prev_row)) {
+            ImGui::NavMoveRequestCancel();  // (never ImGui's spatial pick into the rail)
+            sf_request_rail();
+        }
     }
 
     ImGui::SameLine(0, 12 * scale);
-    ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+    // A row page scrolls in its own row list; scrolling this outer child would move whole sections under the cursor.
+    ImGuiWindowFlags page_flags = ImGuiWindowFlags_NavFlattened;
+    if (rows_page) page_flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, page_flags);
     sf_begin_frame();
     if (first_control) {  // (a page drawn with plain ImGui widgets)
         ImGui::SetKeyboardFocusHere();
