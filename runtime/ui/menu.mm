@@ -489,15 +489,24 @@ static void tab_display(void) {
                          "edge-aware upscaling and sharpening, sharper. AMD FSR 3.1 / 4: temporal, needs AMD's DLLs. "
                          "NVIDIA DLSS / DLAA: NVIDIA's network, needs an RTX GPU and the DLSS runtime. DLAA: no scaling, "
                          "just its anti-aliasing at full size. Bilinear: plain and soft.";
-        int nu = fsr_available() ? 3 : 2;  // (no DLL: the row is not offered and an old value falls back to FSR 1)
-        if (fsr_available() && dlss_available()) nu = 5;  // (the indexes below stay fixed: 3 DLSS, 4 DLAA)
+        // Every option stays listed, also on a machine where it can't run: the reason is in this pane and choosing it
+        // bounces back (a row that silently disappears reads as a missing feature).
+        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
+        static char udm2[1024];
+        int un = snprintf(udm2, sizeof udm2, "%s", ud);
+        if (!fsr_ok)
+            snprintf(udm2 + un, sizeof udm2 - un, "\n\nAMD FSR 3.1 / 4 is unavailable here: %s.", fsr_why_text(fsr_why()));
+        if (!dlss_ok)
+            snprintf(udm2 + un, sizeof udm2 - un, "\n\nNVIDIA DLSS / DLAA is unavailable here: %s.", dlss_why_text(dlss_why()));
+        ud = udm2;
+        const int nu = 5;  // (the indexes below stay fixed: 3 DLSS, 4 DLAA)
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
 #ifndef __APPLE__
         if (g_settings.upscaler == UPSCALE_FSR) ui = 2;
         if (g_settings.upscaler == UPSCALE_DLSS) ui = 3;
         if (g_settings.upscaler == UPSCALE_DLAA) ui = 4;
-        if (ui >= nu) ui = 1;
+        if ((ui == 2 && !fsr_ok) || (ui >= 3 && !dlss_ok)) ui = 1;  // (a value from another machine: shown as FSR 1)
 #endif
         char udm[512];
         if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
@@ -505,10 +514,19 @@ static void tab_display(void) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, nu, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : ui == 3 ? UPSCALE_DLSS
-                                 : ui == 4 ? UPSCALE_DLAA : UPSCALE_SHARP),
+        int ui_before = ui;
+        bool ui_changed = opt_choice("Upscaler", &ui, ups, nu, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud);
+        if (ui_changed) {
+#ifndef __APPLE__
+            if ((ui == 2 && !fsr_ok) || (ui >= 3 && !dlss_ok)) ui = ui_before;  // (unavailable: stays; the reason is above)
+            else
+#endif
+            {
+                g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : ui == 3 ? UPSCALE_DLSS
+                                     : ui == 4 ? UPSCALE_DLAA : UPSCALE_SHARP);
                 g_settings.upscaler_auto = false;
+            }
+        }
     }
     {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader
         static const char *sh[] = {"Off", "On"};
