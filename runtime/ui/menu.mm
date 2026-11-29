@@ -304,8 +304,8 @@ int g_tab_request_ext = -1;  // (test hook: LARECOMP_MENU_TAB / launcher setting
 // Focus requests from outside the shell (the menu opening, the start screen's Settings): applied on the next draw.
 static bool s_want_focus, s_want_first_page;
 static int s_want_tab = -1;
-void menu_tabs_focus(bool first_tab) { s_want_focus = true, s_want_first_page = first_tab; }
-void menu_tabs_focus_tab(int id) { s_want_tab = id, s_want_focus = true, s_want_first_page = false; }
+void menu_tabs_focus(bool first_tab) { s_want_focus = true, s_want_first_page = first_tab, sf_debug_forget(); }
+void menu_tabs_focus_tab(int id) { s_want_tab = id, s_want_focus = true, s_want_first_page = false, sf_debug_forget(); }
 
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();

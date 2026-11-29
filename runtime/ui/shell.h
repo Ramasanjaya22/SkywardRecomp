@@ -58,3 +58,4 @@ void sf_want_first(bool on);
 void sf_want_row(int i);
 void sf_request_rail(void);                     // Up from the page's top row goes back to the rail
 bool sf_rail_focused(void);
+void sf_debug_forget(void);                     // (test) the next Down is checked as the first one

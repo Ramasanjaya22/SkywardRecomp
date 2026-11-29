@@ -154,7 +154,6 @@ static bool companion_allowed(const char *lv, int c) {
 // old follower away and spawns the new one next to Link.
 void pets_game_tick(Cpu *c) {
     extern int game_in_play(void);
-    extern int inventory_items_cursor(void);
     {   // (test) LARECOMP_TEST_COMPANION=<1 BowWow, 2 Marin, 3 Ghost, 4 Rooster>: that companion, two seconds into play
         // in a level that allows one (set at the load it crashed: the player's actor wasn't up yet)
         static int want_test = -1, ticks;
@@ -167,7 +166,7 @@ void pets_game_tick(Cpu *c) {
             }
         }
     }
-    if (!g_swap || !game_in_play() || inventory_items_cursor() >= 0) return;
+    if (!g_swap || !game_in_play()) return;
     g_swap = 0;
     uint64_t scene = LD64(GA(GAME_MGR)), player = scene ? LD64(scene + 0x4b8) : 0, ps = LD64(GA(PLAYER_STATUS_PTR));
     if (!player || !ps) return;  // (the next level load spawns it)
@@ -236,7 +235,6 @@ int pets_menu_slot(void) { return g_slot; }
 bool pets_hide_item_cursor(void) { return g_slot >= 0; }  // (renderer: the game's grid brackets go while on the card)
 
 uint64_t pets_menu_input(uint64_t b, int32_t st[4]) {
-    extern int inventory_items_cursor(void);
     enum { A = 1, X = 4, Y = 8, LEFT = 1 << 12, UP = 1 << 13, RIGHT = 1 << 14, DOWN = 1 << 15 };
     const uint64_t dirs = 0xfull << 12 | 0xffull << 16;
     static uint64_t prev, hide;
@@ -247,7 +245,7 @@ uint64_t pets_menu_input(uint64_t b, int32_t st[4]) {
     static int ghost = -2;  // (log the Ghost's steps: found, laid to rest, Owl's check)
     int gs = ghost_item() ? flag_get(kComp[C_GHOST].found) + flag_get("Ghost4_Clear") + pets_ghost_state() : -2;
     if (gs != ghost) LOG("[pets] ghost item state %d -> %d\n", ghost, gs), ghost = gs;
-    int o[6], n = pets_menu_options(o), cur = inventory_items_cursor();
+    int o[6], n = pets_menu_options(o), cur = -1;  // (no inventory overlay: the slot takes input only on the card itself)
     if (hide) st[0] = st[1] = st[2] = st[3] = 0;  // (a direction may be a stick, or the d-pad walking setting's)
     if (cur < 0 || n < 2) return g_slot = -1, b & ~hide;
     bool left = press & (LEFT | 1 << 16), right = press & (RIGHT | 1 << 18);

@@ -1,5 +1,6 @@
 // The shared launcher / in-game shell: page registry, nav rail, and the focus manager the option rows report to.
 // See shell.h. Nothing here caches an ImFont* or an ImGuiID across frames: the two surfaces have separate contexts.
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +12,9 @@
 #include "shell.h"
 #include "palette.h"
 #include "osk.h"
+extern "C" {
+#include "../hle.h"  // LOG (the focus-check diagnostic)
+}
 
 static std::vector<ShellPage> g_pages[2];
 static char g_sel[2][32];
@@ -58,7 +62,7 @@ static std::vector<int> s_panes;
 static int s_first = -1, s_focused = -1;
 static bool s_req, s_take_first;
 static int s_req_row = -1;
-static bool s_rail_req, s_rail_focused;
+static bool s_rail_req, s_rail_focused, s_dbg_forget;
 
 void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_first = s_focused = -1; }
 void sf_begin_page(void) {
@@ -111,6 +115,7 @@ void sf_want_first(bool on) { s_req = on; }
 void sf_want_row(int i) { s_req_row = i; }
 void sf_request_rail(void) { s_rail_req = true; }
 bool sf_rail_focused(void) { return s_rail_focused; }
+void sf_debug_forget(void) { s_dbg_forget = true; }
 
 // ------------------------------------------------------------------ search
 static char s_search[128];
@@ -324,6 +329,35 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     cur->build(scale);
     if (s_search[0] && sf_rows() == 0) ImGui::TextColored(PAL_DIM_V4, "No matches for \"%s\".", s_search);
     ImGui::EndChild();
+
+    // LARECOMP_MENU_FOCUS_LOG=1 (test; tools/menu_focus_sweep.sh): every fresh Down / Up is checked against the rows
+    // in drawing order, as the old tab-bar diagnostic did: Down from the rail lands on the first enabled row, Down
+    // goes to the next row (the last stays), Up to the row before, Up from the top row back to the rail.
+    static int dbg_on = -1;
+    static const char *dbg_page;
+    static int dbg_focus = -1;
+    if (dbg_on < 0) dbg_on = getenv("LARECOMP_MENU_FOCUS_LOG") != NULL;
+    if (dbg_on) {
+        if (s_dbg_forget) s_dbg_forget = false, dbg_page = NULL;
+        if (dbg_page != cur->id) dbg_page = cur->id, dbg_focus = -1;  // (a page switch: Down goes to its first row)
+        bool fd = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false) || ImGui::IsKeyPressed(ImGuiKey_DownArrow, false);
+        bool fu = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, false) || ImGui::IsKeyPressed(ImGuiKey_UpArrow, false);
+        if ((fd || fu) && dbg_page == cur->id) {
+            int n = sf_rows(), got = sf_focused(), want;
+            const char *from = dbg_focus >= 0 ? sf_label(dbg_focus) : "the nav rail";
+            if (n == 0)
+                LOG("[menu] focus check: %s on %s SKIP (no option rows)\n", fd ? "first Down" : "Up", cur->label);
+            else {
+                if (fd) want = dbg_focus < 0 ? sf_first() : dbg_focus + 1 < n ? dbg_focus + 1 : dbg_focus;
+                else want = dbg_focus > 0 ? dbg_focus - 1 : -1;
+                bool ok = got == want;
+                LOG("[menu] focus check: %s on %s from %s -> %s (want %s) %s\n", fd ? "Down" : "Up", cur->label, from,
+                    got >= 0 ? sf_label(got) : "the nav rail", want >= 0 ? sf_label(want) : "the nav rail",
+                    ok ? "OK" : "FAIL");
+            }
+        }
+        dbg_page = cur->id, dbg_focus = sf_focused();
+    }
     ImGui::PopFont();
     return back;
 }
