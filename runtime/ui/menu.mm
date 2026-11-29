@@ -40,17 +40,12 @@ extern "C" {
 #endif
 #include "menu.h"
 void input_reset(void);
-void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
-void save_editor_on_open(void);
-void rando_tab_draw(float scale);
-bool warp_tab_draw(float scale);  // warp_tab.mm: true when a warp started
-extern "C" void cheats_draw(float scale);  // cheats.mm
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
+void build_page(float scale);  // build_page.mm (start screen only)
 bool input_free_cam_active(void);  // runtime/hle/input.c
 bool controls_ui_took_back(void);
-bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../input_bind.h"
 #include "../paths.h"
 #include "../save_backup.h"
@@ -96,9 +91,8 @@ static void set_open(bool open) {
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
     if (open) {
-        save_editor_on_open();
-        static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
-        menu_tabs_focus(!opened);  // selected one
+        static bool opened;  // the controller's cursor: the first page the first time this session, later the selected one
+        menu_tabs_focus(!opened);
         opened = true;
     }
     else { settings_save(); osk_cancel(); g_text_busy = false; }
@@ -529,8 +523,26 @@ static void tab_display(void) {
     opt_choice("Shadows", &g_settings.shadow_quality, shadows, 2, SHADOW_DEFAULT,
                "The shadows that objects and characters cast. High draws them at twice the Switch's resolution, so their "
                "edges are sharper.");
+    static const char *ao[] = {"Switch", "High", "Off"};  // (AO_SWITCH, AO_HIGH, AO_OFF)
+    opt_choice("Ambient occlusion", &g_settings.ao_quality, ao, 3, AO_SWITCH,
+               "The game's ambient occlusion at the Switch's resolution, at twice it, or off.");
+#ifndef __APPLE__  // (both settings reach the GPU only through the Vulkan texture path)
+    {
+        static const char *aniso[] = {"Game's own", "2x", "4x", "8x", "16x"};
+        static const int aniso_value[] = {0, 2, 4, 8, 16};
+        int ai = 4;  // (settings.c's default is 16x)
+        for (int i = 0; i < 5; i++) if (aniso_value[i] == g_settings.anisotropy) ai = i;
+        if (opt_choice("Anisotropic filtering", &ai, aniso, 5, 4,
+                       "Forced anisotropic filtering for mipmapped textures. Game's own: the value the game sets."))
+            g_settings.anisotropy = aniso_value[ai];
+    }
+    opt_slider("Texture LOD bias", &g_settings.lod_bias, -2.0f, 0.0f, 0.25f, 0.0f, "%.2f",
+               "Added to the game's mip level of detail. Negative is sharper, with more shimmer at a distance.");
+#endif
+    opt_toggle("Remove screen blur", &g_settings.blur_removal, false,
+               "No tilt-shift blur at the top and bottom of the screen.");
+    opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false, "No Hero Mode icon on the HUD.");
 
-    // (LA's "Remove blur" / "Hide Hero Mode icon" and the Cosmetics tab are gone: they patched LA's art)
     opt_choice("Screen filter", &g_settings.screen_filter, g_screen_filters, N_SCREEN_FILTERS, 0,
                "A filter over the whole picture, the HUD included.");
     opt_end();
@@ -623,20 +635,6 @@ static void tab_quit(float scale, bool in_game) {
     }
     opt_end();
 }
-
-extern "C" bool inventory_overlay_wanted(void);
-extern "C" bool tracker_overlay_wanted(void);
-extern "C" bool tracker_dungeon_wanted(void);
-extern "C" void tracker_dungeon_draw(ImVec2 display, ImFont *font);
-extern "C" void tracker_overlay_draw(ImVec2 display, ImFont *font);
-extern "C" bool chaos_overlay_wanted(void);
-extern "C" void chaos_overlay_draw(ImVec2 display, ImFont *font);
-extern "C" void inventory_overlay_draw(ImVec2 display, ImFont *font);
-extern "C" bool race_overlay_wanted(void);
-extern "C" void race_overlay_draw(ImVec2 display, ImFont *font, float scale);
-extern "C" bool pickup_flyin_wanted(void);  // (silent pickups: pickup_flyin.mm)
-extern "C" void pickup_flyin_draw(ImVec2 display, ImFont *font, float scale);
-extern "C" bool race_overlay_key(char *out, size_t cap);
 
 // ---- reusing the overlay's last drawing (LARECOMP_OVERLAY_CACHE=0: off, a new ImGui frame every present as before)
 // While only the FPS counter and / or the run timer are up (no menu, no input, nothing interactive or animated), the
@@ -756,6 +754,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
     add_page(surface, "mods", "Mods", SHELL_ICON_MOD, mods_tab_draw, 0, 11);
     if (in_game) add_page(surface, "quit", "Quit", SHELL_ICON_EXIT, page_quit, 0, 9);
+    else add_page(surface, "build", "Build", SHELL_ICON_WRENCH, build_page, 0, 12);
     int n = 0;
     const ShellPage *pages = shell_pages(surface, &n);
     if (s_want_first_page && n) shell_select(surface, pages[0].id);
@@ -782,11 +781,8 @@ bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, v
     return back;
 }
 
-// Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
-// pickup card). Free camera keeps this alive so its ON/OFF indicator is drawn even when no other overlay is active.
-static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bool chaos, bool race, bool flyin) {
-    return open || kbd || g_settings.show_fps || inv || trk || trkd || chaos || race || flyin || g_settings.free_cam;
-}
+// Whether menu_render draws anything: the menu, the name entry, the FPS counter, the free-camera indicator.
+static bool render_needed(bool open, bool kbd) { return open || kbd || g_settings.show_fps || g_settings.free_cam; }
 
 #ifdef __APPLE__
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
@@ -796,10 +792,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
 #endif
     bool open = g_open.load();
-    // LA overlays (inventory, tracker, chaos, race, pickup fly-in) read LA addresses: never drawn over SS
-    bool inv = false, trk = false, trkd = false, chaos = false, race = false, flyin = false;
     bool kbd = g_kbd.load() == 1;
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin)) {
+    if (!render_needed(open, kbd)) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -822,14 +816,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     key[0] = 0;
     if (g_ov_cache) {
         fps_note(now, io.DeltaTime);
-        char rk[64];
-        // (only the FPS counter and the run timer; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !inv && !trk && !trkd && !chaos && !flyin && race_overlay_key(rk, sizeof rk)) {
+        // (only the FPS counter / free-camera indicator; input only reaches ImGui while the menu or the name entry is up)
+        if (!open && !kbd) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f | %s%s", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rk,
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f%s", tw, th, (int)g_settings.show_fps,
+                                  g_settings.show_fps ? g_fps_shown : 0.0,
                                   g_settings.free_cam ? (input_free_cam_active() ? " | FREECAM ON" : " | FREECAM OFF") : "");
         }
         ImDrawData *dd = ImGui::GetDrawData();
@@ -902,15 +895,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::End();
     }
 
-    if (race) race_overlay_draw(io.DisplaySize, g_menu_font_big, scale);
-    if (flyin) pickup_flyin_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
-    if (trk) tracker_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    if (chaos) chaos_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    if (trkd) tracker_dungeon_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    if (inv) {
-        inventory_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    }
-
     if (open) {
         // dim the game behind the menu
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
@@ -927,7 +911,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         // B with nothing deeper open closes the menu (typing is from the frame before: still true the frame a field
         // lets go)
         bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
-        if (!any_popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
+        if (!any_popup && !typing && !shell_took_back() && !ui_text_busy() && !controls_ui_took_back() &&
             ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
             set_open(false);
