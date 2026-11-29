@@ -371,6 +371,19 @@ extern "C" void controls_tab_draw(float scale) {
     }
     opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
     {
+        // Analog sticks (#25): a radial deadzone and a calibrated resting centre, saved with the settings
+        extern bool input_capture_stick_center(int32_t out[4]);  // runtime/hle/input.c (false: no controller)
+        float dz = (float)g_settings.stick_deadzone;
+        if (opt_slider("Stick deadzone", &dz, 0.0f, 40.0f, 1.0f, 0.0f, "%.0f%%",
+                       "Ignores stick movement under this share of the range (drift). 0: as the controller reports it."))
+            g_settings.stick_deadzone = (int)(dz + 0.5f);
+        if (opt_action("Calibrate sticks", "", "Takes the controller's resting stick values as its centre. Let go of the sticks first.")) {
+            int32_t c[4];
+            if (input_capture_stick_center(c))
+                memcpy(g_settings.stick_center, c, sizeof c), settings_save();
+        }
+    }
+    {
         static const char *const fam[] = {"Nintendo", "Xbox", "PlayStation"};
         char autol[64];
         snprintf(autol, sizeof autol, "Auto (%s)", fam[input_pad_family() % 3]);

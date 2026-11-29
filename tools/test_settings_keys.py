@@ -29,6 +29,7 @@ FROZEN_KEYS = (
     "tunic", "hearts", "hair", "shield", "skin", "leaves", "grass", "sand",
     "enemy_colours", "screen_filter", "rando_seed", "rando_options",
     "vsync", "fullscreen_monitor", "anti_lag",
+    "stick_deadzone", "stick_center",
 )
 
 # Saved strings per key, in write order. Table names are C tables in

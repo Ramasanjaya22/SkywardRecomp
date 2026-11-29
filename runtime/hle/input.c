@@ -14,6 +14,7 @@
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
 #include "../settings.h"
+#include "../stick.h"
 #include "../input_bind.h"
 #include "zr_tap.h"
 #include "mouse_sword.h"
@@ -240,10 +241,24 @@ static void recompute_pad(void) {
         if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;
     pad_buttons = b;
     if (!pad || host_test) { pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0; return; }
-    pad_lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-    pad_ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-    pad_rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-    pad_ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    int32_t lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+    int32_t ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    int32_t rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+    int32_t ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    // "Stick deadzone" / "Calibrate sticks" (#25): the sticks' resting values first, then the radial deadzone
+    stick_deadzone(&lx, &ly, g_settings.stick_center[0], g_settings.stick_center[1], g_settings.stick_deadzone);
+    stick_deadzone(&rx, &ry, g_settings.stick_center[2], g_settings.stick_center[3], g_settings.stick_deadzone);
+    pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
+}
+
+// "Calibrate sticks": the pad's resting values as the game takes them (up = +y). False: no controller right now.
+bool input_capture_stick_center(int32_t out[4]) {
+    if (!pad) return false;
+    out[0] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+    out[1] = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    out[2] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+    out[3] = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    return true;
 }
 
 // Every press reaches the game, however short. recompute_pad reads the pad as it is now, so a quick tap whose press

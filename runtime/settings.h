@@ -64,6 +64,8 @@ typedef struct {
     float mouse_deadzone;  // slash direction deadzone in px (MS_DEFAULT_DEADZONE 4.0, MS_MIN..MAX 2..32)
     float mouse_diag_snap; // diagonal snap ratio (MS_DEFAULT_DIAG_SNAP 0.4142, 0.25..0.80; higher = stricter diagonals)
     bool mouse_rmb_bash;   // RMB press triggers timed shield bash / parry pulse (LS click)
+    int stick_deadzone;    // pad sticks: radial deadzone in percent of the axis range (0..40, 0 = as the pad reports)
+    int32_t stick_center[4];  // resting values of the sticks (lx, ly, rx, ry; game sign: up = +y), from "Calibrate sticks"
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
