@@ -30,8 +30,17 @@ static int rm_tree(const char *path) {
 bool plat_remove_tree(const char *dir) { return rm_tree(dir) == 0; }
 
 int main(int argc, char **argv) {
+    if (argc >= 4 && !strcmp(argv[1], "join")) {  // the manager's multi-part join: join <out> <part>...
+        char err[256] = {0};
+        if (arch_join_files(argv[2], (const char *const *)&argv[3], argc - 3, err, sizeof err)) {
+            printf("OK\n");
+            return 0;
+        }
+        printf("%s\n", err);
+        return 1;
+    }
     if (argc != 5) {
-        fprintf(stderr, "usage: test_arch_safe <archive> <staging> <max_bytes> <max_files>\n");
+        fprintf(stderr, "usage: test_arch_safe <archive> <staging> <max_bytes> <max_files> | join <out> <part>...\n");
         return 2;
     }
     ZipSafeLimits limits;

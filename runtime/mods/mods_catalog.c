@@ -57,22 +57,33 @@ static bool push(ModsCatalog *c, const ModsCatalogItem *it) {
     return true;
 }
 
-// Formats runtime/mods/arch_safe.c can unpack. Multi-part rar is not offered: one download would be only a piece.
+// Formats runtime/mods/arch_safe.c can unpack. A multi-part rar arrives as one file per part; the resolver below
+// groups them and the manager downloads all the parts.
 static bool ends_archive(const char *s) {
     size_t n = strlen(s);
     if (n >= 4 && !strcasecmp(s + n - 4, ".zip")) return true;
     if (n >= 3 && !strcasecmp(s + n - 3, ".7z")) return true;
-    if (n < 4 || strcasecmp(s + n - 4, ".rar")) return false;
-    for (const char *p = s; p[0] && p[1] && p[2] && p[3]; p++) {  // part1., part01., pack_11part2.: a split archive
+    return n >= 4 && !strcasecmp(s + n - 4, ".rar");
+}
+
+// "pack.part2.rar" -> 2 and the stem "pack" that every part of the set shares. 0 when the name is not a part.
+static int rar_part_number(const char *name, char *stem, size_t stem_n) {
+    for (const char *p = name; p[0] && p[1] && p[2] && p[3]; p++) {
         if (tolower((unsigned char)p[0]) != 'p' || tolower((unsigned char)p[1]) != 'a' ||
             tolower((unsigned char)p[2]) != 'r' || tolower((unsigned char)p[3]) != 't')
             continue;
         const char *d = p + 4;
         if (*d < '0' || *d > '9') continue;
-        while (*d >= '0' && *d <= '9') d++;
-        if (*d == '.') return false;
+        long v = 0;
+        while (*d >= '0' && *d <= '9') v = v * 10 + (*d++ - '0');
+        if (*d != '.' || v < 1 || v > MODS_MAX_PARTS) continue;
+        size_t head = (size_t)(p - name);
+        if (head >= stem_n) head = stem_n - 1;
+        memcpy(stem, name, head);
+        stem[head] = 0;
+        return (int)v;
     }
-    return true;
+    return 0;
 }
 
 // ---------------------------------------------------------------- list (one request)
@@ -171,9 +182,13 @@ bool mods_catalog_fetch(ModsCatalog *c, const char *root, char *err, size_t err_
 }
 
 // ---------------------------------------------------------------- one mod's file (install only)
-bool mods_catalog_resolve(int id, int *file_id, char *url, size_t url_size, uint64_t *size, char *err,
-                          size_t err_size) {
-    char link[512] = {0}, api[512];
+bool mods_catalog_resolve_parts(int id, ModsParts *out, char *first_name, size_t first_size, char *err,
+                                size_t err_size) {
+    if (err && err_size) err[0] = 0;
+    if (!out || !first_name || !first_size) return false;
+    out->n = 0, out->size = 0;
+    first_name[0] = 0;
+    char api[512];
     snprintf(api, sizeof api,
              "https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=%d"
              "&fields=Files().aFiles()&return_keys=1&format=json", id);
@@ -183,12 +198,19 @@ bool mods_catalog_resolve(int id, int *file_id, char *url, size_t url_size, uint
     bool ok = mods_json_parse(b.buf, b.len, &j, err, err_size);
     free(b.buf);
     if (!ok) return false;
-    int best = 0;
-    uint64_t best_time = 0, best_size = 0;
+
+    enum { MAX_CAND = 96 };
+    typedef struct {
+        int file_id, part;
+        char name[256], stem[256], url[512];
+        uint64_t size, ts;
+    } Cand;
+    Cand c[MAX_CAND];
+    int nc = 0;
     const char *prefix = "Files().aFiles()/";
     size_t plen = strlen(prefix);
     char path[MODS_JSON_PATH];
-    for (int k = 0; k < j.n; k++) {
+    for (int k = 0; k < j.n && nc < MAX_CAND; k++) {
         const char *p = j.items[k].path;
         if (strncmp(p, prefix, plen)) continue;
         const char *slash = strchr(p + plen, '/');
@@ -203,27 +225,65 @@ bool mods_catalog_resolve(int id, int *file_id, char *url, size_t url_size, uint
         snprintf(path, sizeof path, "Files().aFiles()/%s/_bIsArchived", row);
         const char *archived = mods_json_get(&j, path);
         if (archived && !strcmp(archived, "true")) continue;
+        snprintf(path, sizeof path, "Files().aFiles()/%s/_sDownloadUrl", row);
+        const char *dl = mods_json_get(&j, path);
+        if (!dl || strncmp(dl, "https://", 8)) continue;
+        Cand *x = &c[nc];
+        memset(x, 0, sizeof *x);
+        x->file_id = (int)strtol(row, NULL, 10);
+        snprintf(x->name, sizeof x->name, "%s", file);
+        snprintf(x->url, sizeof x->url, "%s", dl);
+        x->part = rar_part_number(file, x->stem, sizeof x->stem);
+        if (!x->part) snprintf(x->stem, sizeof x->stem, "%s", x->name), x->part = 1;  // a single file is its own set
         snprintf(path, sizeof path, "Files().aFiles()/%s/_tsDateAdded", row);
         const char *ts = mods_json_get(&j, path);
-        uint64_t when = ts ? strtoull(ts, NULL, 10) : 0;
-        if (!best || when >= best_time) {
-            snprintf(path, sizeof path, "Files().aFiles()/%s/_sDownloadUrl", row);
-            const char *dl = mods_json_get(&j, path);
-            if (!dl || strncmp(dl, "https://", 8)) continue;
-            best = (int)strtol(row, NULL, 10), best_time = when;
-            snprintf(link, sizeof link, "%s", dl);
-            snprintf(path, sizeof path, "Files().aFiles()/%s/_nFilesize", row);
-            const char *sz = mods_json_get(&j, path);
-            best_size = sz ? strtoull(sz, NULL, 10) : 0;
-        }
+        x->ts = ts ? strtoull(ts, NULL, 10) : 0;
+        snprintf(path, sizeof path, "Files().aFiles()/%s/_nFilesize", row);
+        const char *sz = mods_json_get(&j, path);
+        x->size = sz ? strtoull(sz, NULL, 10) : 0;
+        nc++;
     }
     mods_json_free(&j);
-    if (!best) {
-        if (err && err_size) snprintf(err, err_size, "this mod has no downloadable zip, 7z or rar");
+
+    // The newest set wins. A set is usable only from part 1 and with every part present (count == highest part).
+    int best_head = -1;
+    uint64_t best_ts = 0;
+    for (int i = 0; i < nc; i++) {
+        if (c[i].part != 1) continue;
+        uint64_t ts = 0;
+        int maxp = 0, count = 0;
+        for (int k = 0; k < nc; k++)
+            if (!strcmp(c[k].stem, c[i].stem)) {
+                count++;
+                if (c[k].part > maxp) maxp = c[k].part;
+                if (c[k].ts > ts) ts = c[k].ts;
+            }
+        if (count != maxp) continue;  // a part is missing or duplicated: not installable
+        if (best_head < 0 || ts >= best_ts) best_head = i, best_ts = ts;
+    }
+    if (best_head < 0) {
+        if (err && err_size) snprintf(err, err_size, "this mod has no complete downloadable zip, 7z or rar");
         return false;
     }
-    *file_id = best;
-    if (size) *size = best_size;
-    snprintf(url, url_size, "%s", link);
+    int maxp = 0;
+    for (int k = 0; k < nc; k++)
+        if (!strcmp(c[k].stem, c[best_head].stem) && c[k].part > maxp) maxp = c[k].part;
+    for (int part = 1; part <= maxp && out->n < MODS_MAX_PARTS; part++)
+        for (int k = 0; k < nc; k++)
+            if (!strcmp(c[k].stem, c[best_head].stem) && c[k].part == part) {
+                ModsPart *m = &out->parts[out->n++];
+                m->file_id = c[k].file_id;
+                snprintf(m->name, sizeof m->name, "%s", c[k].name);
+                snprintf(m->url, sizeof m->url, "%s", c[k].url);
+                m->size = c[k].size;
+                out->size += c[k].size;
+                break;
+            }
+    if (out->n != maxp) {
+        if (err && err_size) snprintf(err, err_size, "this mod's files are split into too many parts");
+        out->n = 0;
+        return false;
+    }
+    snprintf(first_name, first_size, "%s", out->parts[0].name);
     return true;
 }

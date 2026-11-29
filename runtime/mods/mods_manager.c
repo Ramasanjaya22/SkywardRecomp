@@ -10,6 +10,7 @@
 
 #include <pthread.h>
 #include <stdarg.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,13 +99,6 @@ static void job_status(Job *j, const char *s) {
     pthread_mutex_unlock(&g.lock);
 }
 
-static bool job_cancelled(Job *j) {
-    pthread_mutex_lock(&g.lock);
-    bool c = j->cancel;
-    pthread_mutex_unlock(&g.lock);
-    return c;
-}
-
 static bool job_progress(uint64_t done, uint64_t total, void *user) {
     Job *j = (Job *)user;
     pthread_mutex_lock(&g.lock);
@@ -112,6 +106,17 @@ static bool job_progress(uint64_t done, uint64_t total, void *user) {
     bool keep = !j->cancel;
     pthread_mutex_unlock(&g.lock);
     return keep;
+}
+
+typedef struct {
+    Job *j;
+    uint64_t base, total;  // this part's bytes already counted + the whole set's size
+} PartProg;
+
+static bool part_progress(uint64_t done, uint64_t total, void *user) {
+    (void)total;
+    PartProg *p = (PartProg *)user;
+    return job_progress(p->base + done, p->total, p->j);
 }
 
 static void *install_worker(void *arg) {
@@ -125,7 +130,7 @@ static void *install_worker(void *arg) {
     id = j->id, file_id = j->file_id;
     pthread_mutex_unlock(&g.lock);
 
-    char cache[P], dir[P], zip[P], staging[P];
+    char cache[P], dir[P], zip[P] = {0}, staging[P];
     snprintf(cache, sizeof cache, "%s/cache", g.root);
     snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
     mkdir(cache, 0755);
@@ -141,36 +146,78 @@ static void *install_worker(void *arg) {
             ok = false;
         plat_remove_tree(staging);
     } else {
-        if (!url[0]) {  // the list carries no file: look it up once, now
+        ModsParts parts = {0};
+        char first[256] = {0};
+        if (url[0]) {  // a direct download: a set of one under a generated name
+            parts.n = 1;
+            parts.parts[0].file_id = file_id;
+            snprintf(parts.parts[0].name, sizeof parts.parts[0].name, "%d-%d.arc", id, file_id);
+            snprintf(parts.parts[0].url, sizeof parts.parts[0].url, "%s", url);
+        } else {  // the list carries no file: look up the set once, now
             job_status(j, "Looking up…");
-            if (!mods_catalog_resolve(id, &file_id, url, sizeof url, NULL, err, sizeof err)) ok = false;
+            if (!mods_catalog_resolve_parts(id, &parts, first, sizeof first, err, sizeof err)) ok = false;
         }
-        if (ok && job_cancelled(j)) { snprintf(err, sizeof err, "download was cancelled"); ok = false; }
-        if (ok) {
-            snprintf(zip, sizeof zip, "%s/%d-%d.arc", dir, id, file_id);  // format is sniffed, not named
-            snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, id, file_id);
-            job_status(j, "Downloading…");
-            ModsHttpOpts o;
-            mods_http_defaults(&o);
-            o.progress = job_progress, o.user = j;
-            o.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
-            if (!mods_http_download(url, zip, &o, err, sizeof err)) {
+        char mdir[P] = {0};
+        if (ok && parts.n > 1) {  // the parts must sit beside each other under their server names
+            snprintf(mdir, sizeof mdir, "%s/multi-%d-%d", dir, id, parts.parts[0].file_id);
+            plat_remove_tree(mdir);
+            if (mkdir(mdir, 0755) && errno != EEXIST) {
+                snprintf(err, sizeof err, "the mod files couldn't be written");
                 ok = false;
-                remove(zip);
-            } else {
-                job_status(j, "Unpacking…");
-                plat_remove_tree(staging);
-                if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
-                    ok = false;
-                    remove(zip);
-                } else {
-                    job_status(j, "Installing…");
-                    if (!mods_install_from_staging(g.root, staging, title, id, file_id, err, sizeof err)) ok = false;
-                    remove(zip);
-                    plat_remove_tree(staging);
-                }
             }
         }
+        uint64_t base = 0;
+        const char *part_paths[MODS_MAX_PARTS] = {0};
+        char parts_buf[MODS_MAX_PARTS][P];
+        for (int i = 0; ok && i < parts.n; i++) {
+            const char *bs = parts.parts[i].name;
+            for (const char *c = bs; *c; c++)
+                if (*c == '/' || *c == '\\') bs = c + 1;  // the server's name, folder-free
+            char *dst = parts_buf[i];
+            if (parts.n == 1)  // format is sniffed, not named
+                snprintf(dst, P, "%s/%d-%d.arc", dir, id, parts.parts[0].file_id);
+            else
+                snprintf(dst, P, "%s/%s", mdir, bs);
+            part_paths[i] = dst;
+            char st[96];
+            if (parts.n > 1) snprintf(st, sizeof st, "Downloading part %d of %d…", i + 1, parts.n);
+            else snprintf(st, sizeof st, "Downloading…");
+            job_status(j, st);
+            PartProg pg = {j, base, parts.size};
+            ModsHttpOpts o;
+            mods_http_defaults(&o);
+            o.progress = part_progress, o.user = &pg;
+            o.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
+            if (!mods_http_download(parts.parts[i].url, dst, &o, err, sizeof err)) {
+                ok = false;
+                remove(dst);
+            }
+            base += parts.parts[i].size;
+        }
+        if (ok && parts.n > 1) {
+            // A multi-part rar is one archive split across files; libarchive does not follow the volumes, so join
+            // them in part order and unpack the result (SKY-62).
+            job_status(j, "Joining parts…");
+            snprintf(zip, sizeof zip, "%s/%d-%d.rar", dir, id, parts.parts[0].file_id);
+            if (!arch_join_files(zip, part_paths, parts.n, err, sizeof err)) ok = false;
+        } else if (ok) {
+            snprintf(zip, sizeof zip, "%s", part_paths[0]);
+        }
+        if (ok) {
+            job_status(j, "Unpacking…");
+            snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, id, parts.parts[0].file_id);
+            plat_remove_tree(staging);
+            if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
+                ok = false;
+            } else {
+                job_status(j, "Installing…");
+                if (!mods_install_from_staging(g.root, staging, title, id, parts.parts[0].file_id, err, sizeof err))
+                    ok = false;
+            }
+            plat_remove_tree(staging);
+        }
+        if (zip[0]) remove(zip);
+        if (mdir[0]) plat_remove_tree(mdir);  // a refused set leaves nothing behind
     }
 
     pthread_mutex_lock(&g.lock);

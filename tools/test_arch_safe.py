@@ -64,7 +64,32 @@ def main():
         code, out = run(exe, junk, staging, 1 << 20, 100)
         assert code == 1 and out, out
         assert not staging.exists(), 'a refusal must remove the staging folder'
-    print('7z/rar unpacker: sniffing, extraction, caps and cleanup all work')
+
+        # Multi-part rar (SKY-62): libarchive does not follow the volumes, so the manager joins them in part order
+        # and unpacks the joined file.
+        content = b'skywardrecomp multi-part fixture\n' * 1200
+        parts = [fixtures / f'multi.{p}.rar' for p in ('part1', 'part2', 'part3')]
+        joined = work / 'joined.rar'
+        code, out = run(exe, 'join', joined, *parts)
+        assert code == 0, out
+        assert joined.read_bytes() == b''.join(p.read_bytes() for p in parts)
+        staging = work / 'set-out'
+        code, out = run(exe, joined, staging, 1 << 20, 100)
+        assert code == 0, out
+        assert (staging / 'romfs' / 'test.txt').read_bytes() == content
+
+        # One volume on its own, or a set with a part missing, is refused whole and leaves nothing behind.
+        staging = work / 'one-out'
+        code, out = run(exe, parts[0], staging, 1 << 20, 100)
+        assert code == 1 and out, out
+        assert not staging.exists(), 'a refusal must remove the staging folder'
+        broken = work / 'broken.rar'
+        assert run(exe, 'join', broken, parts[0], parts[2])[0] == 0
+        staging = work / 'broken-out'
+        code, out = run(exe, broken, staging, 1 << 20, 100)
+        assert code == 1 and out, out
+        assert not staging.exists(), 'a refusal must remove the staging folder'
+    print('7z/rar unpacker: sniffing, extraction, caps, multi-part join and cleanup all work')
 
 
 if __name__ == '__main__':

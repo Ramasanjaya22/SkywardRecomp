@@ -19,6 +19,10 @@ bool mods_unpack(const char *path, const char *staging_dir, const ZipSafeLimits 
 bool arch_safe_extract(const char *path, const char *staging_dir, const ZipSafeLimits *limits, char *err,
                        size_t err_size);
 
+// Concatenate files in order into dst. A multi-part rar is one archive split across files, and libarchive does not
+// follow the volumes itself: joined into one file, the rar reader reads the whole set.
+bool arch_join_files(const char *dst, const char *const *srcs, int n, char *err, size_t err_size);
+
 #ifdef __cplusplus
 }
 #endif

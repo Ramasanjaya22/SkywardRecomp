@@ -217,6 +217,38 @@ fail:
     return false;
 }
 
+bool arch_join_files(const char *dst, const char *const *srcs, int n, char *err, size_t err_size) {
+    if (err && err_size) err[0] = 0;
+    FILE *out = fopen(dst, "wb");
+    if (!out) {
+        seterr(err, err_size, "the mod files couldn't be written");
+        return false;
+    }
+    bool ok = true;
+    char buf[IO_CHUNK];
+    for (int i = 0; ok && i < n; i++) {
+        FILE *in = fopen(srcs[i], "rb");
+        if (!in) {
+            seterr(err, err_size, "the mod files couldn't be read");
+            ok = false;
+            break;
+        }
+        size_t got;
+        while (ok && (got = fread(buf, 1, sizeof buf, in)) > 0)
+            if (fwrite(buf, 1, got, out) != got) {
+                seterr(err, err_size, "the mod files couldn't be written");
+                ok = false;
+            }
+        fclose(in);
+    }
+    if (fclose(out) && ok) {
+        seterr(err, err_size, "the mod files couldn't be written");
+        ok = false;
+    }
+    if (!ok) remove(dst);
+    return ok;
+}
+
 // Sniff the archive's first bytes and send it down the matching extractor.
 bool mods_unpack(const char *path, const char *staging_dir, const ZipSafeLimits *limits, char *err, size_t err_size) {
     unsigned char m[8] = {0};
