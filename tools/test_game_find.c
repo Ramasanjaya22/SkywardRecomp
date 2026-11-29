@@ -1,4 +1,4 @@
-// Game-file detection (runtime/game_find.c): which folder/.nsp the start screen picks, and what it tells the user.
+// Game-file detection (runtime/game_find.c): which folder/.nsp/.xci the start screen picks, and what it tells the user.
 // Fixtures are built in the scratch folder given as argv[1]. GAME_FIND_LEGACY=1 runs the same checks against the first
 // version's logic (the first .nsp in directory order, unchecked) to show the regression tests fail on it.
 #include "game_find.h"
@@ -68,6 +68,13 @@ static void pfs0(const char *path, const char *const *names, int n, long cut) {
     for (int i = 0; i < 8 * n; i++) buf[head + i] = (unsigned char)(0xA0 + i);
     size_t total = head + 8 * (size_t)n;
     write_file(path, buf, cut > 0 && (size_t)cut < total ? (size_t)cut : total);
+}
+
+// A cartridge image (.xci): all the check can read is the gamecard header's magic at 0x1100
+static void xci(const char *path) {
+    unsigned char buf[0x1104] = {0};
+    memcpy(buf + 0x1100, "HEAD", 4);
+    write_file(path, buf, sizeof buf);
 }
 
 static const char *const BASE[] = {"01002da013484000000000000000000a.tik", "aaaa.nca", "bbbb.cnmt.nca", "01002da013484000000000000000000a.cert"};
@@ -262,13 +269,20 @@ int main(int argc, char **argv) {
     path_of(p, sizeof p, "J", ""); find(p, &g);
     CHECK(g.exefs[0] && g.romfs[0], "J: the extracted files are found");
 
-    // K: unsupported formats only: flagged, nothing picked
-    path_of(p, sizeof p, "K", "game.xci"); write_file(p, "xci", 3);
+    // K: unsupported formats are flagged; a cartridge image (.xci) is a package like a .nsp (its game is only told when
+    // it is opened), a damaged one is explained, and .nca/.nsz stay unusable
+    path_of(p, sizeof p, "K", "game.nca"); write_file(p, "nca", 3);
+    path_of(p, sizeof p, "K", "game.nsz"); write_file(p, "nsz", 3);
+    path_of(p, sizeof p, "K", "bad.xci"); write_file(p, "xci", 3);
+    path_of(p, sizeof p, "K", "cartridge.xci"); xci(p);
     path_of(p, sizeof p, "K", ""); find(p, &g);
-    CHECK(g.unusable && !g.nsp[0], "K: .xci is unusable");
-    if (!g_legacy) {  // (given directly: --prepare --game=<file>, as the .nsp in I)
-        path_of(p, sizeof p, "K", "game.xci"); game_find(p, NULL, &g);
-        CHECK(g.unusable && !g.nsp[0], "K: .xci given directly is unusable");
+    if (g_legacy) CHECK(g.unusable && !g.nsp[0], "K (legacy): everything is flagged, nothing picked");
+    else {
+        CHECK(g.unusable && ends_with(g.nsp, "/K/cartridge.xci"), "K: .nca/.nsz flagged, the .xci picked: '%s'", g.nsp);
+        game_find_describe(&g, text, sizeof text);
+        CHECK(strstr(text, "bad.xci") && strstr(text, "not a cartridge image"), "K: a damaged .xci is explained:\n%s", text);
+        path_of(p, sizeof p, "K", "cartridge.xci"); game_find(p, NULL, &g);  // (given directly, as the .nsp in I)
+        CHECK(ends_with(g.nsp, "/K/cartridge.xci"), "K: the .xci given directly: '%s'", g.nsp);
     }
 
     // L: a package in a folder deeper than the search goes (5 levels) is not found, and a huge tree stops (no crash)

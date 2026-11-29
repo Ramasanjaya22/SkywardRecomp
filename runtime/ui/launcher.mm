@@ -417,7 +417,7 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 // (the not-found failure's hint, and the caption over the game files page's example folder)
 static const char *const PICK_FOLDER_HINT =
     "Choose the folder with exefs and romfs, then press Set up game files.\n"
-    "A .nsp also needs prod.keys; the 1.0.1 update is optional.";
+    "A .nsp or .xci also needs prod.keys; the 1.0.1 update is optional.";
 
 // Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-6>, screenshots)
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD };
@@ -428,8 +428,8 @@ static void set_failure(int k, int have = -1, const char *reason = NULL, int wan
     // Each: why, then the next action. The raw reason goes to g_job_tech (the "Technical details" section), not in here.
     static const std::string hint[] = {
         "",
-        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp also needs prod.keys).",
-        "Why: .xci, .nsp and .nca packages can't be read directly.\nNext: extract them into a folder and choose that folder.",
+        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp or .xci also needs prod.keys).",
+        "Why: .nca, .nsz and .xcz packages can't be read directly.\nNext: use the base game's .nsp or .xci (or its extracted folders).",
         "Why: the files couldn't be written to the data folder.\nNext: check its free space and permissions, then try again.",
         "Why: version 1.0.0 or 1.0.1 is required.\nNext: choose the base game together with its 1.0.1 update.",
         "Why: some required files are missing.\nNext: choose the whole extracted game folder.",
@@ -444,10 +444,11 @@ static void set_failure(int k, int have = -1, const char *reason = NULL, int wan
     pthread_mutex_unlock(&g_lock);
 }
 
-// What the picked folder holds (runtime/game_find.c): the extracted game files (exefs + romfs folders) or a base-game .nsp, found
-// in the folder or a few levels below it. An exefs folder of another game or version is skipped, not picked, and every .nsp that
-// isn't the base game (an update, DLC, another game, a damaged copy) is skipped with its reason; .xci / .nca / .nsz / .xcz are
-// unusable. A base .nsp is extracted in place (extract_nsp below).
+// What the picked folder holds (runtime/game_find.c): the extracted game files (exefs + romfs folders) or a base-game .nsp / .xci,
+// found in the folder or a few levels below it. An exefs folder of another game or version is skipped, not picked, and every .nsp
+// that isn't the base game (an update, DLC, another game, a damaged copy) is skipped with its reason; .nca / .nsz / .xcz are
+// unusable. A base package (.nsp, or a .xci: a cartridge image whose secure partition holds the same files) is extracted in place
+// (extract_nsp below).
 static int exefs_supported(const char *exefs, char *why, size_t n) {
     char label[32];
     if (game_release_label(exefs, label, sizeof label)) return 1;
@@ -703,9 +704,10 @@ static std::string detected_game_version() {
     return "";
 }
 
-// A picked .nsp (the game package): extracted in place by the extractor (tools/extract.py, shipped as the
+// A picked .nsp or .xci (the game package: a cartridge image's secure partition holds the same NCAs a .nsp does):
+// extracted in place by the extractor (tools/extract.py, shipped as the
 // skywardextract helper, or the source checkout's python) straight into extracted/ -- exefs/ + romfs.bin, the
-// layout runtime/services/fs.c serves. The 1.0.1 update package, if there, is applied over the base (extract.py merges
+// layout runtime/services/fs.c serves. The 1.0.1 update package (a .nsp), if there, is applied over the base (extract.py merges
 // its BKTR patch with the base's RomFS, no external tool). Needs
 // the console's prod.keys: next to the package, in its parent folder, or already in the data root.
 static bool extract_nsp(const std::string &nsp, const std::string &update) {
@@ -722,10 +724,10 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
     if (keys.empty()) keys = find_prod_keys(dir);
     if (keys.empty()) {
         fprintf(stderr, "[launcher] no prod.keys found (looked next to %s, in the data folder, in yuzu/Eden/Ryujinx/Lockpick folders and under the home folder)\n", nsp.c_str());
-        set_job("The .nsp can't be opened without prod.keys", true,
-                "A .nsp is encrypted with your Switch's own keys, kept in a file named prod.keys, and SkywardRecomp found none "
-                "on this PC. Dump it from your own console with Lockpick_RCM, then choose it in the \"prod.keys (for a .nsp)\" row of this window, "
-                "or put it in the same folder as the .nsp. Not needed if you have the extracted exefs and romfs folders.");
+        set_job("The game package can't be opened without prod.keys", true,
+                "A .nsp or .xci is encrypted with your Switch's own keys, kept in a file named prod.keys, and SkywardRecomp found none "
+                "on this PC. Dump it from your own console with Lockpick_RCM, then choose it in the \"prod.keys\" row of this window, "
+                "or put it in the same folder as the package. Not needed if you have the extracted exefs and romfs folders.");
         return false;
     }
     char helper[1100], py[1100], script[1100];
@@ -776,8 +778,8 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
         }
         set_job("The game package didn't extract", true,
                 std::string(why[0] ? why : "The extractor stopped without saying why.") +
-                " The .nsp was " + nsp + (update.empty() ? "" : ", with the update " + update) + ", opened with " + keys +
-                ". Is the .nsp the base game 1.0.0 (not DLC), and the update, if any, the 1.0.1 one for it? "
+                " The package was " + nsp + (update.empty() ? "" : ", with the update " + update) + ", opened with " + keys +
+                ". Is it the base game 1.0.0 (not DLC), and the update, if any, the 1.0.1 one for it? "
                 "Also, is prod.keys from a console whose firmware is as new as the game's? The full log is extract.log in the "
                 "data folder; if it keeps happening, report it on GitHub with that file.");
         return false;
@@ -920,7 +922,7 @@ static void start_game_code_update(void) {
 }
 
 // RecompLauncher's setup step (main.c --prepare): the start screen's setup without a window. game: the player's copy
-// (a folder with the game files, or a base .nsp; NULL: the game files already set up, only the game code built again,
+// (a folder with the game files, or a base .nsp/.xci; NULL: the game files already set up, only the game code built again,
 // e.g. after an update); keys: their prod.keys (NULL: next to the package, as on the start screen). Progress as
 // "progress <0..1> <step>" lines on out. 0: ready to play; 1: it failed (why on out, details in the log); 2: no copy
 // given and none set up.
@@ -930,7 +932,7 @@ extern "C" int launcher_prepare(const char *root, const char *game, const char *
     g_keys_pick = keys ? keys : "";
     g_headless = true;
     if (g_src.empty() && !check_copied_files(g_root).empty()) {
-        fprintf(out, "No game files set up yet: pass your copy with --game <folder or .nsp>\n");
+        fprintf(out, "No game files set up yet: pass your copy with --game <folder or .nsp/.xci>\n");
         fflush(out);
         return 2;
     }
@@ -2802,7 +2804,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
         dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
     };
     // two sentences at most; the version is under Advanced details, the folder picture under "Show example"
-    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp package. "
+    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp/.xci package. "
                               "Then set it up once: it copies and compiles what SkywardRecomp needs.";
     const std::string &job_line = job;
 
@@ -2822,7 +2824,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
             size_t i = path.find_last_of("/\\");
             return i == std::string::npos ? path : path.substr(i + 1);
         };
-        const bool is_nsp = picked_nsp_package();  // (SKY-34's rule: only a .nsp needs prod.keys, its update is optional)
+        const bool is_nsp = picked_nsp_package();  // (SKY-34's rule: only a package (.nsp/.xci) needs prod.keys, its update is optional)
         const std::string key_file = detected_key_file();
         const bool have_files = scan_base || copied_ok;
         const bool have_update = scan_update || !upick.empty();
@@ -2836,7 +2838,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
             check("Update 1.0.1", have_update ? "Found" : "Not chosen (optional)", have_update, false);
             if (is_nsp) check("prod.keys", key_file.empty() ? "Missing" : "Found", !key_file.empty(), key_file.empty());
             if (!have_files)
-                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp.");
+                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp/.xci.");
         }
         if (!src.empty() && have_files && update_field_applies()) {  // optional: never blocks Set up
             std::string upd_v = upick.empty() ? "Choose..." : base_name(upick);
@@ -2848,7 +2850,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
         if (!src.empty() && is_nsp) {  // (stays visible once found, to show and change it)
             std::string keys_v = key_file.empty() ? "Choose..." : "Key file detected";
             if (busy) opt_disable_next();
-            if (opt_action("Choose prod.keys", keys_v.c_str(), "Only needed for a .nsp package: your prod.keys, if it is not next to the .nsp.", true))
+            if (opt_action("Choose prod.keys", keys_v.c_str(), "Only needed for a .nsp/.xci package: your prod.keys, if it is not next to the package.", true))
                 SDL_ShowOpenFileDialog(picked_keys, NULL, g_launcher_win, keys_f, 2, NULL, false);
             check_left_of_value(!key_file.empty(), keys_v);
         }
