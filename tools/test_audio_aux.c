@@ -126,6 +126,24 @@ int main(void) {
     assert(send->ring[RING - 2] == 7 && send->ring[RING - 1] == 7 && send->ring[0] == 7 && send->ring[1] == 7);
     assert(send->ring[2] == -1 && send->ring[RING - 3] == -1 && send->dsp[1] == RING - 2);
 
+    // --- the sample rings are at the storage addresses the game passes, not necessarily info + 0x80
+    {
+        int32_t *s2 = (int32_t *)((char *)send + 0x8000), *r2 = (int32_t *)((char *)ret + 0x8000);
+        make_effect(e, 1, 1, in, out, CH, RING, (uintptr_t)send, (uintptr_t)ret);
+        uint8_t *d = e + 0x20;
+        uint64_t sstore = (uintptr_t)s2, rstore = (uintptr_t)r2;
+        memcpy(d + 0x48, &sstore, 8), memcpy(d + 0x58, &rstore, 8);
+        e[1] = 1;
+        send->dsp[1] = 0, ret->dsp[0] = 0;
+        for (int i = 0; i < RING; i++) s2[i] = -7, r2[i] = 3000 + i;
+        for (int i = 0; i < N; i++) buf[i] = 12.f, buf[N + i] = 13.f;
+        effect_update(&fx, e);
+        assert(fx.ax.send_store == (uintptr_t)s2 && fx.ax.ret_store == (uintptr_t)r2);
+        apply_effects(&r, 1, &mix);
+        for (int i = 0; i < N; i++) assert(s2[i] == 12 && s2[N + i] == 13);
+        for (int i = 0; i < N; i++) assert(buf[i] == (float)(3000 + i) && buf[2 * N + i] == (float)(3000 + N + i));
+    }
+
     // --- disabled: DSP infos reset (CPU copies untouched), input passes through; in == out stays as it is
     send->dsp[0] = 5, send->dsp[1] = 7, send->dsp[2] = 9, ret->dsp[0] = 11, ret->dsp[1] = 13, ret->dsp[2] = 17;
     send->cpu[1] = ret->cpu[1] = 21;

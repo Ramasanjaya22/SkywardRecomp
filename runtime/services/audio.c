@@ -452,7 +452,8 @@ static void reverb_process(Reverb *rv, float *const *in, float *const *out, uint
 typedef struct {
     int8_t in[24], out[24];  // mix buffer index per channel (signed in the SDK; negative = invalid)
     uint32_t ch, size;       // channels, ring capacity in int32 samples (all channels)
-    uint64_t send, ret;      // guest addresses of the send / return ring buffers (header first)
+    uint64_t send, ret;      // guest addresses of the send / return info headers
+    uint64_t send_store, ret_store;  // guest addresses of the sample rings (the storage addresses; often info + 0x80)
     uint8_t ok;
 } AuxParam;
 
@@ -472,9 +473,16 @@ static void aux_update(AuxParam *a, const uint8_t *d) {
     memcpy(&a->ch, d + 0x30, 4);
     memcpy(&a->size, d + 0x38, 4);
     memcpy(&a->send, d + 0x40, 8);
+    memcpy(&a->send_store, d + 0x48, 8);
     memcpy(&a->ret, d + 0x50, 8);
-    uint64_t bytes = AUX_HDR + (uint64_t)a->size * 4;
-    a->ok = a->ch >= 1 && a->ch <= MIXBUF_MAX && a->size && aux_range_ok(a->send, bytes) && aux_range_ok(a->ret, bytes);
+    memcpy(&a->ret_store, d + 0x58, 8);
+    // The samples live at the storage address the game passes; info + 0x80 only when it passes none (the SDK's
+    // usual layout). Assuming info + 0x80 unconditionally wrote into memory the game never reads.
+    if (!a->send_store) a->send_store = a->send + AUX_HDR;
+    if (!a->ret_store) a->ret_store = a->ret + AUX_HDR;
+    uint64_t samples = (uint64_t)a->size * 4;
+    a->ok = a->ch >= 1 && a->ch <= MIXBUF_MAX && a->size && aux_range_ok(a->send, AUX_HDR) &&
+            aux_range_ok(a->ret, AUX_HDR) && aux_range_ok(a->send_store, samples) && aux_range_ok(a->ret_store, samples);
 }
 
 // WriteAuxBufferDsp: n samples of one channel into the send ring, `off` samples (this channel's block) past the DSP write
@@ -572,7 +580,7 @@ static void aux_apply(Renderer *r, Effect *fx, Mix *m) {
         out[c] = m->buf + a->out[c] * N;
     }
     uint32_t *sinfo = (uint32_t *)(uintptr_t)(a->send + AUX_DSP), *rinfo = (uint32_t *)(uintptr_t)(a->ret + AUX_DSP);
-    int32_t *sring = (int32_t *)(uintptr_t)(a->send + AUX_HDR), *rring = (int32_t *)(uintptr_t)(a->ret + AUX_HDR);
+    int32_t *sring = (int32_t *)(uintptr_t)a->send_store, *rring = (int32_t *)(uintptr_t)a->ret_store;
     if (!fx->enabled) {
         sinfo[0] = sinfo[1] = sinfo[2] = rinfo[0] = rinfo[1] = rinfo[2] = 0;
         for (uint32_t c = 0; c < a->ch; c++) if (in[c] != out[c]) memcpy(out[c], in[c], N * sizeof(float));
