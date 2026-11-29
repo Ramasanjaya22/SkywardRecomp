@@ -382,6 +382,24 @@ extern "C" void controls_tab_draw(float scale) {
             if (input_capture_stick_center(c))
                 memcpy(g_settings.stick_center, c, sizeof c), settings_save();
         }
+        // Motion controls (SKY-64): a gyro pad's swings become sword swings
+        extern bool input_capture_motion_bias(float out[3]);
+        if (opt_toggle("Motion controls", &g_settings.motion_controls, false,
+                       "A controller with a gyro swings the sword: turn or tilt it. Needs a sensor (Joy-Con, DualSense, "
+                       "Switch Pro). The sticks still work."))
+            settings_save();
+        if (g_settings.motion_controls) {
+            float ms_ = (float)g_settings.motion_sens;
+            if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
+                           "How big a swing starts it. Lower is more sensitive."))
+                g_settings.motion_sens = (int)(ms_ + 0.5f);
+            if (opt_action("Calibrate motion", "", "Hold the controller still: takes the gyro's resting values so a "
+                                                   "still controller doesn't swing on its own.")) {
+                float b[3];
+                if (input_capture_motion_bias(b))
+                    memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
+            }
+        }
     }
     {
         static const char *const fam[] = {"Nintendo", "Xbox", "PlayStation"};

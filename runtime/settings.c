@@ -35,6 +35,9 @@ Settings g_settings = {
     .mouse_diag_snap = MS_DEFAULT_DIAG_SNAP,
     .stick_deadzone = 0,                      // (as the pad reports it; "Stick deadzone" in the menu)
     .stick_center = {0, 0, 0, 0},
+    .motion_controls = false,
+    .motion_sens = 100,
+    .motion_bias = {0, 0, 0},
     .reverb = true,
     .movie_audio = true,
     .rumble = true,
@@ -228,6 +231,10 @@ void settings_load(void) {
                 g_settings.stick_center[0] = lx, g_settings.stick_center[1] = ly,
                 g_settings.stick_center[2] = rx, g_settings.stick_center[3] = ry;
         }
+        else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
+        else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
+        else if (!strcmp(key, "motion_bias"))
+            sscanf(val, "%f,%f,%f", &g_settings.motion_bias[0], &g_settings.motion_bias[1], &g_settings.motion_bias[2]);
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
     else if (!strcmp(key, "skip_launcher")) g_settings.skip_launcher = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
@@ -309,6 +316,10 @@ void settings_load(void) {
         if (g_settings.stick_center[i] < -32767) g_settings.stick_center[i] = -32767;
         if (g_settings.stick_center[i] > 32767) g_settings.stick_center[i] = 32767;
     }
+    if (g_settings.motion_sens < 50) g_settings.motion_sens = 50;
+    if (g_settings.motion_sens > 300) g_settings.motion_sens = 300;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
@@ -347,6 +358,8 @@ void settings_save(void) {
     fprintf(f, "stick_deadzone = %d\n", g_settings.stick_deadzone);
     fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
             g_settings.stick_center[2], g_settings.stick_center[3]);
+    fprintf(f, "motion_controls = %d\nmotion_sens = %d\n", g_settings.motion_controls, g_settings.motion_sens);
+    fprintf(f, "motion_bias = %.4f,%.4f,%.4f\n", g_settings.motion_bias[0], g_settings.motion_bias[1], g_settings.motion_bias[2]);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
