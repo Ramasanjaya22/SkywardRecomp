@@ -330,9 +330,13 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     bool rows_page = sf_rows() > 0;
     bool first_control = false;
     if (down && prev_row < 0) {
-        if (rows_page) sf_want_first(true);
-        else first_control = true;
-        ImGui::NavMoveRequestCancel();  // (Down on the rail must not step to the next rail entry)
+        if (rows_page) {
+            sf_want_first(true);
+            ImGui::NavMoveRequestCancel();
+        } else if (rail_focused) {  // (entering the page; once inside, Down is ImGui's move between its controls)
+            first_control = true;
+            ImGui::NavMoveRequestCancel();
+        }
     } else if (down) {
         if (sf_nav_step(1)) ImGui::NavMoveRequestCancel();
     } else if (up && rows_page) {
