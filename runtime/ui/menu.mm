@@ -478,56 +478,76 @@ static void tab_display(void) {
         if (opt_choice("Internal resolution", &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
-    {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 on Windows)
+    {   // The base upscaler (bilinear, or the OS's own: MetalFX on macOS, AMD FSR 1 on Windows). The optional temporal
+        // engines are separate switches below; one stored value, so only one of them is ever on.
 #ifdef __APPLE__
         static const char *ups[] = {"Bilinear", "MetalFX"};
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
-        static const char *ups[] = {"Bilinear", "AMD FSR 1", "AMD FSR 3.1 / 4", "NVIDIA DLSS", "NVIDIA DLAA"};
-        const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                         "edge-aware upscaling and sharpening, sharper. AMD FSR 3.1 / 4: temporal, needs AMD's DLLs. "
-                         "NVIDIA DLSS / DLAA: NVIDIA's network, needs an RTX GPU and the DLSS runtime. DLAA: no scaling, "
-                         "just its anti-aliasing at full size. Bilinear: plain and soft.";
-        // Every option stays listed, also on a machine where it can't run: the reason is in this pane and choosing it
-        // bounces back (a row that silently disappears reads as a missing feature).
-        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
-        static char udm2[1024];
-        int un = snprintf(udm2, sizeof udm2, "%s", ud);
-        if (!fsr_ok)
-            snprintf(udm2 + un, sizeof udm2 - un, "\n\nAMD FSR 3.1 / 4 is unavailable here: %s.", fsr_why_text(fsr_why()));
-        if (!dlss_ok)
-            snprintf(udm2 + un, sizeof udm2 - un, "\n\nNVIDIA DLSS / DLAA is unavailable here: %s.", dlss_why_text(dlss_why()));
-        ud = udm2;
-        const int nu = 5;  // (the indexes below stay fixed: 3 DLSS, 4 DLAA)
+        static const char *ups[] = {"Bilinear", "AMD FSR 1"};
+        bool temporal = g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_DLSS ||
+                        g_settings.upscaler == UPSCALE_DLAA;
+        const char *ud = temporal
+            ? "How the image is scaled up to the window when it renders at a lower resolution. A temporal upscaler is on "
+              "below; turn it off to choose this one."
+            : "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: edge-aware "
+              "upscaling and sharpening, sharper. Bilinear: plain and soft.";
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
 #ifndef __APPLE__
-        if (g_settings.upscaler == UPSCALE_FSR) ui = 2;
-        if (g_settings.upscaler == UPSCALE_DLSS) ui = 3;
-        if (g_settings.upscaler == UPSCALE_DLAA) ui = 4;
-        if ((ui == 2 && !fsr_ok) || (ui >= 3 && !dlss_ok)) ui = 1;  // (a value from another machine: shown as FSR 1)
+        if (temporal) opt_disable_next();
 #endif
-        char udm[512];
         if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
+            static char udm[512];
             snprintf(udm, sizeof udm, "%s\n\nNot used at Match display: the game already renders at your display's resolution.", ud);
             ud = udm;
             opt_disable_next();
         }
-        int ui_before = ui;
-        bool ui_changed = opt_choice("Upscaler", &ui, ups, nu, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud);
-        if (ui_changed) {
+        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : UPSCALE_SHARP, g_settings.upscaler_auto = false;
+    }
 #ifndef __APPLE__
-            if ((ui == 2 && !fsr_ok) || (ui >= 3 && !dlss_ok)) ui = ui_before;  // (unavailable: stays; the reason is above)
-            else
-#endif
-            {
-                g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : ui == 3 ? UPSCALE_DLSS
-                                     : ui == 4 ? UPSCALE_DLAA : UPSCALE_SHARP);
-                g_settings.upscaler_auto = false;
-            }
+    {   // the temporal engines: one switch each (the stored value is one enum, so turning one on turns the others off)
+        int up = g_settings.upscaler;
+        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
+        char d[512];
+        bool on = up == UPSCALE_FSR;
+        snprintf(d, sizeof d, "Temporal upscaling with AMD's FSR 3.1 / 4 engine, on top of the game's own image.");
+        if (!fsr_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", fsr_why_text(fsr_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("AMD FSR 3.1 / 4", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_FSR : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+        on = up == UPSCALE_DLSS;
+        snprintf(d, sizeof d, "NVIDIA's temporal upscaler (needs an RTX GPU). Reconstructs the image from the game's own "
+                 "lower resolution.");
+        if (!dlss_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("NVIDIA DLSS", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_DLSS : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+        on = up == UPSCALE_DLAA;
+        snprintf(d, sizeof d, "DLSS's anti-aliasing at full size, without scaling the image.");
+        if (!dlss_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("NVIDIA DLAA", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_DLAA : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
         }
     }
+#endif
     {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader
         static const char *sh[] = {"Off", "On"};
         int v = g_settings.sharpen ? 1 : 0;
