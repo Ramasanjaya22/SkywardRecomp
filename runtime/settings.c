@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "hle.h"
+#include "hle/mouse_sword.h"  // MS_*: one range and one default for the mouse combat settings (settings, menu, step)
 #include "input_bind.h"
 
 #define SETTINGS_FILE settings_file()
@@ -30,6 +31,13 @@ Settings g_settings = {
     .volume = 1.0f,
     .free_cam_sens = 1.0f,
     .mouse_sens = 1.0f,
+    .mouse_deadzone = MS_DEFAULT_DEADZONE,   // (vanilla: the slice's old fixed thresholds)
+    .mouse_diag_snap = MS_DEFAULT_DIAG_SNAP,
+    .stick_deadzone = 0,                      // (as the pad reports it; "Stick deadzone" in the menu)
+    .stick_center = {0, 0, 0, 0},
+    .motion_controls = false,
+    .motion_sens = 100,
+    .motion_bias = {0, 0, 0},
     .reverb = true,
     .movie_audio = true,
     .rumble = true,
@@ -213,6 +221,20 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
         else if (!strcmp(key, "mouse_combat")) g_settings.mouse_combat = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
+        else if (!strcmp(key, "mouse_deadzone")) g_settings.mouse_deadzone = (float)atof(val);
+        else if (!strcmp(key, "mouse_diag_snap")) g_settings.mouse_diag_snap = (float)atof(val);
+        else if (!strcmp(key, "mouse_rmb_bash")) g_settings.mouse_rmb_bash = atoi(val) != 0;
+        else if (!strcmp(key, "stick_deadzone")) g_settings.stick_deadzone = atoi(val);
+        else if (!strcmp(key, "stick_center")) {
+            int lx = 0, ly = 0, rx = 0, ry = 0;
+            if (sscanf(val, "%d,%d,%d,%d", &lx, &ly, &rx, &ry) == 4)
+                g_settings.stick_center[0] = lx, g_settings.stick_center[1] = ly,
+                g_settings.stick_center[2] = rx, g_settings.stick_center[3] = ry;
+        }
+        else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
+        else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
+        else if (!strcmp(key, "motion_bias"))
+            sscanf(val, "%f,%f,%f", &g_settings.motion_bias[0], &g_settings.motion_bias[1], &g_settings.motion_bias[2]);
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
     else if (!strcmp(key, "skip_launcher")) g_settings.skip_launcher = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
@@ -282,6 +304,22 @@ void settings_load(void) {
     if (!isfinite(g_settings.mouse_sens)) g_settings.mouse_sens = 1.0f;
     if (g_settings.mouse_sens < 0.25f) g_settings.mouse_sens = 0.25f;
     if (g_settings.mouse_sens > 4.0f) g_settings.mouse_sens = 4.0f;
+    if (!isfinite(g_settings.mouse_deadzone) || g_settings.mouse_deadzone <= 0) g_settings.mouse_deadzone = MS_DEFAULT_DEADZONE;
+    if (g_settings.mouse_deadzone < MS_MIN_DEADZONE) g_settings.mouse_deadzone = MS_MIN_DEADZONE;
+    if (g_settings.mouse_deadzone > MS_MAX_DEADZONE) g_settings.mouse_deadzone = MS_MAX_DEADZONE;
+    if (!isfinite(g_settings.mouse_diag_snap) || g_settings.mouse_diag_snap <= 0) g_settings.mouse_diag_snap = MS_DEFAULT_DIAG_SNAP;
+    if (g_settings.mouse_diag_snap < MS_MIN_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MIN_DIAG_SNAP;
+    if (g_settings.mouse_diag_snap > MS_MAX_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MAX_DIAG_SNAP;
+    if (g_settings.stick_deadzone < 0) g_settings.stick_deadzone = 0;
+    if (g_settings.stick_deadzone > 40) g_settings.stick_deadzone = 40;
+    for (int i = 0; i < 4; i++) {
+        if (g_settings.stick_center[i] < -32767) g_settings.stick_center[i] = -32767;
+        if (g_settings.stick_center[i] > 32767) g_settings.stick_center[i] = 32767;
+    }
+    if (g_settings.motion_sens < 50) g_settings.motion_sens = 50;
+    if (g_settings.motion_sens > 300) g_settings.motion_sens = 300;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
@@ -315,6 +353,13 @@ void settings_save(void) {
     fprintf(f, "free_cam_sens = %.2f\n", g_settings.free_cam_sens);
     fprintf(f, "mouse_camera = %d\nmouse_combat = %d\nmouse_sens = %.2f\n", g_settings.mouse_camera, g_settings.mouse_combat,
             g_settings.mouse_sens);
+    fprintf(f, "mouse_deadzone = %.1f\nmouse_diag_snap = %.2f\nmouse_rmb_bash = %d\n", g_settings.mouse_deadzone,
+            g_settings.mouse_diag_snap, g_settings.mouse_rmb_bash);
+    fprintf(f, "stick_deadzone = %d\n", g_settings.stick_deadzone);
+    fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
+            g_settings.stick_center[2], g_settings.stick_center[3]);
+    fprintf(f, "motion_controls = %d\nmotion_sens = %d\n", g_settings.motion_controls, g_settings.motion_sens);
+    fprintf(f, "motion_bias = %.4f,%.4f,%.4f\n", g_settings.motion_bias[0], g_settings.motion_bias[1], g_settings.motion_bias[2]);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);

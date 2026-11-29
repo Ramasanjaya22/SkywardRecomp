@@ -61,6 +61,14 @@ typedef struct {
     bool mouse_camera;   // the mouse turns the camera (runtime/hle/mouse_sword.h)
     bool mouse_combat;   // the mouse swings / aims the sword
     float mouse_sens;    // mouse sensitivity, 0.25..4.0
+    float mouse_deadzone;  // slash direction deadzone in px (MS_DEFAULT_DEADZONE 4.0, MS_MIN..MAX 2..32)
+    float mouse_diag_snap; // diagonal snap ratio (MS_DEFAULT_DIAG_SNAP 0.4142, 0.25..0.80; higher = stricter diagonals)
+    bool mouse_rmb_bash;   // RMB press triggers timed shield bash / parry pulse (LS click)
+    int stick_deadzone;    // pad sticks: radial deadzone in percent of the axis range (0..40, 0 = as the pad reports)
+    int32_t stick_center[4];  // resting values of the sticks (lx, ly, rx, ry; game sign: up = +y), from "Calibrate sticks"
+    bool motion_controls;  // gyro swings the sword (runtime/motion.h; a controller with sensors)
+    int motion_sens;       // swing threshold: percent of 150 deg/s (50..300)
+    float motion_bias[3];  // the gyro's resting values (gravity-free rotation bias), from "Calibrate motion"
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)

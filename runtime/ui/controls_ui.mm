@@ -37,11 +37,11 @@ static int cat_rows(int cat, bool pad, Bind *out) {
     case CAT_TRIGGERS: add(BIND_L, "L"), add(BIND_R, "R"), add(BIND_ZL, "ZL"), add(BIND_ZR, "ZR"); break;
     case CAT_STICKS:  // (a controller's sticks stay its sticks: only their presses are buttons)
         add(BIND_LSTICK, "Press", "Left stick");
-        if (!pad) add(BIND_LS_UP, "Up"), add(BIND_LS_DOWN, "Down"), add(BIND_LS_LEFT, "Left"), add(BIND_LS_RIGHT, "Right");
+        if (!pad) add(BIND_LS_UP, "Up"), add(BIND_LS_DOWN, "Dn"), add(BIND_LS_LEFT, "Lft"), add(BIND_LS_RIGHT, "Rgt");
         add(BIND_RSTICK, "Press", "Right stick");
-        if (!pad) add(BIND_RS_UP, "Up"), add(BIND_RS_DOWN, "Down"), add(BIND_RS_LEFT, "Left"), add(BIND_RS_RIGHT, "Right");
+        if (!pad) add(BIND_RS_UP, "Up"), add(BIND_RS_DOWN, "Dn"), add(BIND_RS_LEFT, "Lft"), add(BIND_RS_RIGHT, "Rgt");
         break;
-    case CAT_DPAD: add(BIND_UP, "Up"), add(BIND_DOWN, "Down"), add(BIND_LEFT, "Left"), add(BIND_RIGHT, "Right"); break;
+    case CAT_DPAD: add(BIND_UP, "Up"), add(BIND_DOWN, "Dn"), add(BIND_LEFT, "Lft"), add(BIND_RIGHT, "Rgt"); break;
     }
     return n;
 }
@@ -129,6 +129,66 @@ static void watch_results(int fam, char *msg, size_t cap) {
 
 static bool nav_on_item(void) { return ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible; }
 
+// The keyboard's whole layout at a glance (Controls tab, keyboard device): each key shows the Switch input bound to
+// it; clicking a bound key starts a rebind for it. The category list below stays the keyboard-navigable way (this map
+// is mouse/touch).
+static int key_slot_for(SDL_Scancode sc) {
+    if (!sc) return -1;
+    for (int s = 0; s < BIND_KEY_COUNT; s++)
+        if (g_bind_key[s] == (int16_t)sc) return s;
+    return -1;
+}
+static void keyboard_map(float scale) {
+    // {scancode, the key's short label}: the key names stay legible at the menu's cell size; what a bound key does is
+    // the tooltip (and the click rebinds it).
+    static const struct { SDL_Scancode sc; const char *lab; } rows[5][15] = {
+        {{SDL_SCANCODE_ESCAPE, "Esc"}, {SDL_SCANCODE_1, "1"}, {SDL_SCANCODE_2, "2"}, {SDL_SCANCODE_3, "3"},
+         {SDL_SCANCODE_4, "4"}, {SDL_SCANCODE_5, "5"}, {SDL_SCANCODE_6, "6"}, {SDL_SCANCODE_7, "7"},
+         {SDL_SCANCODE_8, "8"}, {SDL_SCANCODE_9, "9"}, {SDL_SCANCODE_0, "0"}, {SDL_SCANCODE_BACKSPACE, "Bk"},
+         {SDL_SCANCODE_UNKNOWN, nullptr}},
+        {{SDL_SCANCODE_TAB, "Tab"}, {SDL_SCANCODE_Q, "Q"}, {SDL_SCANCODE_W, "W"}, {SDL_SCANCODE_E, "E"},
+         {SDL_SCANCODE_R, "R"}, {SDL_SCANCODE_T, "T"}, {SDL_SCANCODE_Y, "Y"}, {SDL_SCANCODE_U, "U"},
+         {SDL_SCANCODE_I, "I"}, {SDL_SCANCODE_O, "O"}, {SDL_SCANCODE_P, "P"}, {SDL_SCANCODE_RETURN, "Ent"},
+         {SDL_SCANCODE_UNKNOWN, nullptr}},
+        {{SDL_SCANCODE_CAPSLOCK, "Cap"}, {SDL_SCANCODE_A, "A"}, {SDL_SCANCODE_S, "S"}, {SDL_SCANCODE_D, "D"},
+         {SDL_SCANCODE_F, "F"}, {SDL_SCANCODE_G, "G"}, {SDL_SCANCODE_H, "H"}, {SDL_SCANCODE_J, "J"},
+         {SDL_SCANCODE_K, "K"}, {SDL_SCANCODE_L, "L"}, {SDL_SCANCODE_SEMICOLON, ";"},
+         {SDL_SCANCODE_UNKNOWN, nullptr}},
+        {{SDL_SCANCODE_LSHIFT, "Sft"}, {SDL_SCANCODE_Z, "Z"}, {SDL_SCANCODE_X, "X"}, {SDL_SCANCODE_C, "C"},
+         {SDL_SCANCODE_V, "V"}, {SDL_SCANCODE_B, "B"}, {SDL_SCANCODE_N, "N"}, {SDL_SCANCODE_M, "M"},
+         {SDL_SCANCODE_COMMA, ","}, {SDL_SCANCODE_PERIOD, "."}, {SDL_SCANCODE_SLASH, "/"},
+         {SDL_SCANCODE_UNKNOWN, nullptr}},
+        {{SDL_SCANCODE_LCTRL, "Ctl"}, {SDL_SCANCODE_LALT, "Alt"}, {SDL_SCANCODE_SPACE, "Spc"},
+         {SDL_SCANCODE_UP, "Up"}, {SDL_SCANCODE_DOWN, "Dn"}, {SDL_SCANCODE_LEFT, "Lft"},
+         {SDL_SCANCODE_RIGHT, "Rgt"}, {SDL_SCANCODE_UNKNOWN, nullptr}},
+    };
+    ImGui::Spacing();
+    ImGui::TextDisabled("Keyboard layout - bound keys are lit; click one to rebind it");
+    const float h = ImGui::GetTextLineHeight() + 8 * scale;
+    float w = ImGui::CalcTextSize("Cap").x + 10 * scale;  // (the longest key label above, plus padding)
+    for (int r = 0; r < 5; r++) {
+        for (int c = 0; rows[r][c].lab; c++) {
+            SDL_Scancode sc = rows[r][c].sc;
+            int slot = key_slot_for(sc);
+            ImGui::PushID((int)sc);
+            if (slot >= 0) {
+                if (ImGui::Button(rows[r][c].lab, ImVec2(w, h))) {
+                    bind_capture_cancel();
+                    bind_capture_begin(BIND_DEV_KEY, slot);
+                }
+            } else {
+                ImGui::BeginDisabled();
+                ImGui::Button(rows[r][c].lab, ImVec2(w, h));
+                ImGui::EndDisabled();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s: %s", SDL_GetScancodeName(sc), slot >= 0 ? bind_input_name(slot) : "not bound");
+            ImGui::PopID();
+            if (rows[r][c + 1].lab) ImGui::SameLine(0, 1 * scale);
+        }
+    }
+}
+
 static void configure_inputs(float scale) {
     Device devs[9];
     int nd = list_devices(devs, 9), di = -1;
@@ -195,6 +255,15 @@ static void configure_inputs(float scale) {
         desc_right |= ImGui::IsItemHovered() || nav_on_item();
         opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
                    "How fast the mouse turns the camera and aims. The camera needs Free camera look on.");
+        desc_right |= ImGui::IsItemHovered() || nav_on_item();
+        opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
+                   "Minimum mouse motion before LMB changes slash direction. Higher values ignore small hand jitter.");
+        desc_right |= ImGui::IsItemHovered() || nav_on_item();
+        opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
+                   "Higher values widen cardinal (up/down/left/right) sectors to prevent accidental diagonals.");
+        desc_right |= ImGui::IsItemHovered() || nav_on_item();
+        opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
+                   "A fresh RMB press pulses shield bash (LS click) while raising your shield. Turn off for plain shield + target.");
         desc_right |= ImGui::IsItemHovered() || nav_on_item();
     }
     desc_right = desc_right && g_focus != FOCUS_RIGHT;
@@ -281,6 +350,9 @@ extern "C" void controls_tab_draw(float scale) {
                    "permission."))
         input_apply_background();
 
+    opt_section("Keyboard");
+    keyboard_map(scale);
+
     opt_section("Movement");
     opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
     opt_toggle("360-degree movement", &g_settings.move_360, false,
@@ -298,6 +370,37 @@ extern "C" void controls_tab_draw(float scale) {
         opt_indent(-1);
     }
     opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
+    {
+        // Analog sticks (#25): a radial deadzone and a calibrated resting centre, saved with the settings
+        extern bool input_capture_stick_center(int32_t out[4]);  // runtime/hle/input.c (false: no controller)
+        float dz = (float)g_settings.stick_deadzone;
+        if (opt_slider("Stick deadzone", &dz, 0.0f, 40.0f, 1.0f, 0.0f, "%.0f%%",
+                       "Ignores stick movement under this share of the range (drift). 0: as the controller reports it."))
+            g_settings.stick_deadzone = (int)(dz + 0.5f);
+        if (opt_action("Calibrate sticks", "", "Takes the controller's resting stick values as its centre. Let go of the sticks first.")) {
+            int32_t c[4];
+            if (input_capture_stick_center(c))
+                memcpy(g_settings.stick_center, c, sizeof c), settings_save();
+        }
+        // Motion controls (SKY-64): a gyro pad's swings become sword swings
+        extern bool input_capture_motion_bias(float out[3]);
+        if (opt_toggle("Motion controls", &g_settings.motion_controls, false,
+                       "A controller with a gyro swings the sword: turn or tilt it. Needs a sensor (Joy-Con, DualSense, "
+                       "Switch Pro). The sticks still work."))
+            settings_save();
+        if (g_settings.motion_controls) {
+            float ms_ = (float)g_settings.motion_sens;
+            if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
+                           "How big a swing starts it. Lower is more sensitive."))
+                g_settings.motion_sens = (int)(ms_ + 0.5f);
+            if (opt_action("Calibrate motion", "", "Hold the controller still: takes the gyro's resting values so a "
+                                                   "still controller doesn't swing on its own.")) {
+                float b[3];
+                if (input_capture_motion_bias(b))
+                    memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
+            }
+        }
+    }
     {
         static const char *const fam[] = {"Nintendo", "Xbox", "PlayStation"};
         char autol[64];
