@@ -11,6 +11,7 @@ Each component below keeps its own license file inside the repository.
 | Dear ImGui | `third_party/imgui/` | MIT |
 | SMAA | `third_party/smaa/` | MIT-style, see `third_party/smaa/LICENSE.txt` |
 | RenderDoc in-application API header | `third_party/renderdoc/` | MIT |
+| libarchive (7z/rar mod unpacking, linked) | `-larchive` | BSD-2-Clause |
 | AMD FidelityFX SDK FSR API headers (v2.4.0) | `third_party/fidelityfx/` | MIT, see `third_party/fidelityfx/LICENSE.md` |
 | Fonts (BIZ UDPGothic, Baloo 2, DejaVu) | `third_party/fonts/` | SIL OFL / Bitstream Vera, see the font folders |
 

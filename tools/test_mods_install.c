@@ -49,6 +49,10 @@ int main(int argc, char **argv) {
         printf("%s", ok ? "OK" : err);
         return ok ? 0 : 1;
     }
+    if (!strcmp(argv[1], "skip") && argc == 3) {
+        printf("%s", mods_name_disabled(argv[2]) ? "skip" : "load");
+        return 0;
+    }
     if (!strcmp(argv[1], "remove") && argc == 4) {
         bool ok = mods_install_remove(argv[2], argv[3], err, sizeof err);
         printf("%s", ok ? "OK" : err);

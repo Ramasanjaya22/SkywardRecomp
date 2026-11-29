@@ -133,12 +133,13 @@ jobs:
           python3 tools/test_zr_tap.py
           python3 tools/test_mouse_sword.py
           make test_texpack
-      - name: Mod browser (JSON, install mapper, HTTPS transport, safe zip)
+      - name: Mod browser (JSON, install mapper, HTTPS transport, safe zip/7z/rar)
         run: |
           python3 tools/test_mods_json.py
           python3 tools/test_mods_install.py
           python3 tools/test_mods_http.py
           python3 tools/test_zip_safe.py
+          python3 tools/test_arch_safe.py
       # (the same programs as vertex / fragment / compute GLSL -> glslc -> spirv-val, Vulkan 1.3; the shipped shader
       # list is only hashes of the game's shaders, so these synthetic programs stand in for it)
       - name: Shader translator SPIR-V validation (Vulkan 1.3)
@@ -155,7 +156,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Packages
-        run: brew install sdl3 ffmpeg
+        run: brew install sdl3 ffmpeg libarchive
       - name: App builds
         run: make -j"$(sysctl -n hw.ncpu)" build/skywardrecomp
       - name: SIMD rounding and host-state regression
@@ -262,7 +263,7 @@ jobs:
           update: true
           install: make git python
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
-            vulkan-memory-allocator:p
+            vulkan-memory-allocator:p libarchive:p
       - name: App builds
         run: make -j"$(nproc)" build/skywardrecomp.exe
       - name: Build cache and resume tests

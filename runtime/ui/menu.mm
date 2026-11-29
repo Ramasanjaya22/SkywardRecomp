@@ -636,6 +636,7 @@ static void tab_quit(float scale, bool in_game) {
     opt_end();
 }
 
+extern "C" void mods_toast_draw(ImVec2 display, ImFont *font, float scale);  // (launcher.mm: install finished)
 // ---- reusing the overlay's last drawing (LARECOMP_OVERLAY_CACHE=0: off, a new ImGui frame every present as before)
 // While only the FPS counter and / or the run timer are up (no menu, no input, nothing interactive or animated), the
 // overlay draws the same thing frame after frame: ImGui's NewFrame + layout + Render then run for nothing on the
@@ -781,8 +782,11 @@ bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, v
     return back;
 }
 
-// Whether menu_render draws anything: the menu, the name entry, the FPS counter, the free-camera indicator.
-static bool render_needed(bool open, bool kbd) { return open || kbd || g_settings.show_fps || g_settings.free_cam; }
+// Whether menu_render draws anything: the menu, the name entry, the FPS counter, the free-camera indicator, or a mod
+// install toast.
+static bool render_needed(bool open, bool kbd, bool note) {
+    return open || kbd || note || g_settings.show_fps || g_settings.free_cam;
+}
 
 #ifdef __APPLE__
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
@@ -792,8 +796,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
 #endif
     bool open = g_open.load();
+    bool note = mods_note_pending();  // an install finished: the toast needs a frame even with nothing else open
     bool kbd = g_kbd.load() == 1;
-    if (!render_needed(open, kbd)) {
+    if (!render_needed(open, kbd, note)) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -895,6 +900,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::End();
     }
 
+    if (note) mods_toast_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
     if (open) {
         // dim the game behind the menu
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));

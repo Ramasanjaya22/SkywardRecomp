@@ -3,6 +3,7 @@
 // small, maintained option named in SKY-45. Everything else in the mod browser is plain C.
 #include "mods_http.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,14 @@
 #include <curl/curl.h>
 #endif
 
-enum { CHUNK = 16384, MAX_REDIRECTS = 5 };
+enum { CHUNK = 65536, MAX_REDIRECTS = 5 };
+
+// What the server answered about a range request (the platform GETs fill it in): `total` is the whole file's size
+// from Content-Range, `ranged` says the request was honoured (206). NULL when the caller doesn't care.
+typedef struct {
+    uint64_t total;
+    bool ranged;
+} HttpInfo;
 
 void mods_http_defaults(ModsHttpOpts *opts) {
     if (!opts) return;
@@ -48,8 +56,9 @@ static wchar_t *to_wide(const char *s) {
 }
 
 // WinHTTP's synchronous API: one session per call, no global state, safe from the browser's worker thread.
+// `range` ("bytes=a-b") is sent when not NULL; the caller then requires 206 and reads the sizes from HttpInfo.
 static bool winhttp_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err,
-                        size_t err_size, int redirects) {
+                        size_t err_size, int redirects, const char *range, HttpInfo *info) {
     if (redirects > MAX_REDIRECTS) { snprintf(err, err_size, "too many redirects"); return false; }
     wchar_t *wurl = to_wide(url);
     if (!wurl) { snprintf(err, err_size, "the download couldn't start"); return false; }
@@ -87,6 +96,15 @@ static bool winhttp_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink 
         WinHttpCloseHandle(session);
         return false;
     }
+    if (range) {
+        char h[96];
+        snprintf(h, sizeof h, "Range: %s", range);
+        wchar_t *wh = to_wide(h);
+        if (wh) {
+            WinHttpAddRequestHeaders(req, wh, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
+            free(wh);
+        }
+    }
     if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, NULL)) {
         snprintf(err, err_size, "the download couldn't connect");
@@ -107,20 +125,33 @@ static bool winhttp_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink 
             snprintf(err, err_size, "the download redirected somewhere unsafe");
             return false;
         }
-        bool again = winhttp_get(loc, opts, sink, user, err, err_size, redirects + 1);
+        bool again = winhttp_get(loc, opts, sink, user, err, err_size, redirects + 1, range, info);
         free(loc);
         return again;
     }
-    if (status != 200) {
+    if ((range && status != 206) || (!range && status != 200)) {  // a refused range must not stream the whole file
         snprintf(err, err_size, "the download wasn't available");
         WinHttpCloseHandle(req), WinHttpCloseHandle(conn), WinHttpCloseHandle(session);
         return false;
     }
     uint64_t total = 0;
-    DWORD v = 0, vn = sizeof v;
-    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, NULL, &v, &vn,
-                            WINHTTP_NO_HEADER_INDEX) && v)
-        total = v;
+    if (range) {  // Content-Range: "bytes 0-0/<size of the whole file>"
+        wchar_t wcr[128] = {0};
+        DWORD n = sizeof wcr;
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CUSTOM, L"Content-Range", wcr, &n, WINHTTP_NO_HEADER_INDEX)) {
+            char cr[128] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, wcr, -1, cr, sizeof cr, NULL, NULL);
+            const char *slash = strrchr(cr, '/');
+            if (slash) total = strtoull(slash + 1, NULL, 10);
+        }
+        if (info) info->ranged = true, info->total = total;
+    } else {
+        DWORD v = 0, vn = sizeof v;
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, NULL, &v, &vn,
+                                WINHTTP_NO_HEADER_INDEX) && v)
+            total = v;
+        if (info) info->ranged = false, info->total = total;
+    }
     if (total > opts->max_bytes) {
         snprintf(err, err_size, "the download is too large");
         WinHttpCloseHandle(req), WinHttpCloseHandle(conn), WinHttpCloseHandle(session);
@@ -146,8 +177,9 @@ static bool winhttp_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink 
 #elif defined(__APPLE__)
 
 // CFNetwork's C API needs no Objective-C and no new framework: CoreFoundation is already linked for the app.
+// `range` ("bytes=a-b") is sent when not NULL; the caller then requires 206 and reads the sizes from HttpInfo.
 static bool apple_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err,
-                      size_t err_size, int redirects) {
+                      size_t err_size, int redirects, const char *range, HttpInfo *info) {
     if (redirects > MAX_REDIRECTS) { snprintf(err, err_size, "too many redirects"); return false; }
     CFStringRef s = CFStringCreateWithCString(NULL, url, kCFStringEncodingUTF8);
     CFURLRef u = CFURLCreateWithString(NULL, s, NULL);
@@ -157,6 +189,11 @@ static bool apple_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink si
     CFStringRef agent = CFStringCreateWithCString(NULL, "SkywardRecomp/1 (mod browser)", kCFStringEncodingUTF8);
     CFHTTPMessageSetHeaderFieldValue(msg, CFSTR("User-Agent"), agent);
     CFRelease(agent);
+    if (range) {
+        CFStringRef r = CFStringCreateWithCString(NULL, range, kCFStringEncodingUTF8);
+        CFHTTPMessageSetHeaderFieldValue(msg, CFSTR("Range"), r);
+        CFRelease(r);
+    }
     CFReadStreamRef stream = CFReadStreamCreateForHTTPRequest(NULL, msg);
     CFRelease(msg), CFRelease(u);
     if (!stream) { snprintf(err, err_size, "the download couldn't start"); return false; }
@@ -179,12 +216,27 @@ static bool apple_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink si
         return false;
     }
     if (response) CFRelease(response);
-    if (status != 200) {
+    if ((range && status != 206) || (!range && status != 200)) {  // a refused range must not stream the whole file
         snprintf(err, err_size, "the download wasn't available");
         CFRelease(stream);
         return false;
     }
     uint64_t total = 0, done = 0;
+    if (range && info) {
+        CFHTTPMessageRef again = (CFHTTPMessageRef)CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader);
+        CFStringRef cr = again ? CFHTTPMessageCopyHeaderFieldValue(again, CFSTR("Content-Range")) : NULL;
+        if (cr) {
+            char buf[128] = {0};
+            CFStringGetCString(cr, buf, sizeof buf, kCFStringEncodingUTF8);
+            const char *slash = strrchr(buf, '/');
+            if (slash) total = strtoull(slash + 1, NULL, 10);
+            CFRelease(cr);
+        }
+        if (again) CFRelease(again);
+        info->ranged = true, info->total = total;
+    } else if (info) {
+        info->ranged = false, info->total = 0;
+    }
     bool ok = true, cancelled = false;
     UInt8 buf[CHUNK];
     while (ok) {
@@ -207,8 +259,11 @@ typedef struct {
     ModsHttpSink sink;
     void *user;
     const ModsHttpOpts *opts;
+    const char *range;
+    HttpInfo *info;
     bool ok;
     char err[160];
+    char content_range[128];
 } CurlCtx;
 
 static size_t curl_write(char *p, size_t n, size_t m, void *ud) {
@@ -225,11 +280,23 @@ static size_t curl_write(char *p, size_t n, size_t m, void *ud) {
     return len;
 }
 
+static size_t curl_header(char *p, size_t n, size_t m, void *ud) {
+    CurlCtx *x = (CurlCtx *)ud;
+    size_t len = n * m;
+    if (!strncasecmp(p, "Content-Range:", 14)) {
+        size_t k = len;
+        while (k && (p[k - 1] == '\r' || p[k - 1] == '\n')) k--;
+        if (k > sizeof x->content_range - 1) k = sizeof x->content_range - 1;
+        memcpy(x->content_range, p, k), x->content_range[k] = 0;
+    }
+    return len;
+}
+
 static bool linux_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err,
-                      size_t err_size) {
+                      size_t err_size, const char *range, HttpInfo *info) {
     CURL *c = curl_easy_init();
     if (!c) { snprintf(err, err_size, "the download couldn't start"); return false; }
-    CurlCtx ctx = {sink, user, opts, true, {0}};
+    CurlCtx ctx = {sink, user, opts, range, info, true, {0}, {0}};
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_MAXREDIRS, (long)MAX_REDIRECTS);
@@ -241,12 +308,25 @@ static bool linux_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink si
     curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)opts->timeout_ms);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
+    if (range) curl_easy_setopt(c, CURLOPT_RANGE, range);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, curl_write);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, curl_header);
+    curl_easy_setopt(c, CURLOPT_HEADERDATA, &ctx);
     CURLcode rc = curl_easy_perform(c);
     long status = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(c);
+    if (range && status != 206) {  // a refused range must not stream the whole file
+        snprintf(err, err_size, "the download wasn't available");
+        return false;
+    }
+    if (info) {
+        info->ranged = status == 206;
+        info->total = 0;
+        const char *slash = strrchr(ctx.content_range, '/');
+        if (slash) info->total = strtoull(slash + 1, NULL, 10);
+    }
     if (!ctx.ok) { snprintf(err, err_size, "%s", ctx.err); return false; }
     if (rc == CURLE_ABORTED_BY_CALLBACK) { snprintf(err, err_size, "download was cancelled"); return false; }
     if (rc != CURLE_OK) { snprintf(err, err_size, status == 403 ? "the download wasn't available" : "the download couldn't connect"); return false; }
@@ -254,6 +334,18 @@ static bool linux_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink si
 }
 
 #endif
+
+// One GET through the platform stack, with an optional Range header.
+static bool platform_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err,
+                         size_t err_size, const char *range, HttpInfo *info) {
+#ifdef _WIN32
+    return winhttp_get(url, opts, sink, user, err, err_size, 0, range, info);
+#elif defined(__APPLE__)
+    return apple_get(url, opts, sink, user, err, err_size, 0, range, info);
+#else
+    return linux_get(url, opts, sink, user, err, err_size, range, info);
+#endif
+}
 
 bool mods_http_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err,
                    size_t err_size) {
@@ -270,29 +362,84 @@ bool mods_http_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink,
     }
     char fallback[160];
     if (!err || !err_size) { err = fallback; err_size = sizeof fallback; }
-#ifdef _WIN32
-    return winhttp_get(url, opts, sink, user, err, err_size, 0);
-#elif defined(__APPLE__)
-    return apple_get(url, opts, sink, user, err, err_size, 0);
-#else
-    return linux_get(url, opts, sink, user, err, err_size);
-#endif
+    return platform_get(url, opts, sink, user, err, err_size, NULL, NULL);
 }
 
-struct FileCtx { FILE *f; const char *path; };
+struct FileCtx { FILE *f; };
 static bool file_sink(const void *bytes, size_t len, uint64_t total, void *user) {
     (void)total;
     struct FileCtx *ctx = (struct FileCtx *)user;
     return fwrite(bytes, 1, len, ctx->f) == len;
 }
 
-bool mods_http_download(const char *url, const char *path, const ModsHttpOpts *opts, char *err, size_t err_size) {
-    if (!path || !*path) {
-        if (err && err_size) snprintf(err, err_size, "the download couldn't be saved");
-        return false;
+// ------------------------------------------------------------------ segmented downloads
+// The Free Download Manager trick: a CDN throttles each connection, not the address, so a big file split over
+// several connections at once runs at the line's real speed. Only used when the server honours ranges (probed
+// with a one-byte request) and the file is big enough to be worth it; everything else takes the single stream.
+
+enum { SEG_THREADS = 6, SEG_MIN_BYTES = 8ull << 20 };
+
+typedef struct {
+    pthread_mutex_t lock;
+    uint64_t done, total;
+    const ModsHttpOpts *opts;
+    bool cancel;
+} SegShared;
+
+typedef struct {
+    char url[512], part[1100], range[64], err[160];
+    uint64_t start, len, last;
+    const ModsHttpOpts *opts;
+    SegShared *sh;
+    bool ok;
+} Seg;
+
+static bool seg_progress(uint64_t done, uint64_t total, void *user) {
+    (void)total;
+    Seg *s = (Seg *)user;
+    SegShared *sh = s->sh;
+    pthread_mutex_lock(&sh->lock);
+    sh->done += done - s->last;  // the platform reports this thread's bytes cumulatively
+    s->last = done;
+    uint64_t all = sh->done;
+    bool keep = !sh->cancel;
+    pthread_mutex_unlock(&sh->lock);
+    if (keep && sh->opts->progress) keep = sh->opts->progress(all, sh->total, sh->opts->user);
+    return keep;
+}
+
+static bool discard_sink(const void *bytes, size_t len, uint64_t total, void *user) {
+    (void)bytes; (void)len; (void)total; (void)user;
+    return true;
+}
+
+static void *seg_thread(void *arg) {
+    Seg *s = (Seg *)arg;
+    FILE *f = fopen(s->part, "wb");
+    if (!f) {
+        snprintf(s->err, sizeof s->err, "the download couldn't be saved");
+        s->ok = false;
+    } else {
+        struct FileCtx fc = {f};
+        ModsHttpOpts o = *s->opts;
+        o.progress = seg_progress, o.user = s;
+        s->ok = platform_get(s->url, &o, file_sink, &fc, s->err, sizeof s->err, s->range, NULL);
+        if (fclose(f) && s->ok) {
+            snprintf(s->err, sizeof s->err, "the download couldn't be saved");
+            s->ok = false;
+        }
+        if (!s->ok) remove(s->part);
     }
+    if (!s->ok) {  // stop the sibling threads' work too: their slices belong to the same file
+        pthread_mutex_lock(&s->sh->lock);
+        s->sh->cancel = true;
+        pthread_mutex_unlock(&s->sh->lock);
+    }
+    return NULL;
+}
+
+static bool single_stream(const char *url, const char *path, const ModsHttpOpts *opts, char *err, size_t err_size) {
     struct FileCtx ctx;
-    ctx.path = path;
     ctx.f = fopen(path, "wb");
     if (!ctx.f) {
         if (err && err_size) snprintf(err, err_size, "the download couldn't be saved");
@@ -305,4 +452,89 @@ bool mods_http_download(const char *url, const char *path, const ModsHttpOpts *o
     }
     if (!ok) remove(path);
     return ok;
+}
+
+bool mods_http_download(const char *url, const char *path, const ModsHttpOpts *opts, char *err, size_t err_size) {
+    if (err && err_size) err[0] = 0;
+    if (!path || !*path) {
+        if (err && err_size) snprintf(err, err_size, "the download couldn't be saved");
+        return false;
+    }
+    ModsHttpOpts defaults;
+    if (!opts) { mods_http_defaults(&defaults); opts = &defaults; }
+
+    // Ask for one byte: a 206 answer means slices are supported and carries the whole file's size. Only probe when
+    // the caller allows a file big enough to split (thumbnails and other small downloads skip this extra request).
+    HttpInfo info = {0, false};
+    bool split = false;
+    if (opts->max_bytes >= SEG_MIN_BYTES) {
+        ModsHttpOpts probe = *opts;
+        probe.progress = NULL;
+        char perr[160] = {0};
+        split = platform_get(url, &probe, discard_sink, NULL, perr, sizeof perr, "bytes=0-0", &info) && info.ranged &&
+                info.total >= SEG_MIN_BYTES && info.total <= opts->max_bytes;
+    }
+    if (!split) return single_stream(url, path, opts, err, err_size);
+
+    int n = info.total >= (32ull << 20) ? 6 : 4;  // the CDN throttles each connection: more slices, more speed
+    SegShared sh = {PTHREAD_MUTEX_INITIALIZER, 0, info.total, opts, false};
+    Seg segs[SEG_THREADS];
+    pthread_t th[SEG_THREADS];
+    uint64_t at = 0;
+    for (int i = 0; i < n; i++) {
+        Seg *s = &segs[i];
+        memset(s, 0, sizeof *s);
+        s->start = at;
+        s->len = info.total / (uint64_t)n + (uint64_t)(i < (int)(info.total % (uint64_t)n) ? 1 : 0);
+        at += s->len;
+        snprintf(s->range, sizeof s->range, "bytes=%llu-%llu", (unsigned long long)s->start,
+                 (unsigned long long)(s->start + s->len - 1));
+        snprintf(s->part, sizeof s->part, "%s.part%d", path, i);
+        snprintf(s->url, sizeof s->url, "%s", url);
+        s->opts = opts, s->sh = &sh, s->ok = true;
+        if (pthread_create(&th[i], NULL, seg_thread, s)) {
+            s->ok = false;
+            snprintf(s->err, sizeof s->err, "the download couldn't start");
+            n = i + 1;  // join what did start, then fail below
+            break;
+        }
+    }
+    for (int i = 0; i < n; i++) pthread_join(th[i], NULL);
+
+    bool ok = true;
+    for (int i = 0; i < n && ok; i++)
+        if (!segs[i].ok) {
+            if (err && err_size) snprintf(err, err_size, "%s", segs[i].err[0] ? segs[i].err : "the download was interrupted");
+            ok = false;
+        }
+    if (ok) {  // the slices, in order, are the file
+        FILE *out = fopen(path, "wb");
+        ok = out != NULL;
+        uint64_t wrote = 0;
+        for (int i = 0; ok && i < n; i++) {
+            FILE *in = fopen(segs[i].part, "rb");
+            ok = in != NULL;
+            if (ok) {
+                char buf[CHUNK];
+                size_t got;
+                while (ok && (got = fread(buf, 1, sizeof buf, in)) > 0) {
+                    ok = fwrite(buf, 1, got, out) == got;
+                    wrote += got;
+                }
+                fclose(in);
+            }
+            remove(segs[i].part);
+        }
+        if (out) fclose(out);
+        if (!ok || wrote != info.total) {
+            if (err && err_size) snprintf(err, err_size, "the download was interrupted");
+            ok = false;
+        }
+    }
+    if (!ok) {
+        for (int i = 0; i < n; i++) remove(segs[i].part);
+        remove(path);
+        return false;
+    }
+    return true;
 }
