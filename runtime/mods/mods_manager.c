@@ -161,12 +161,18 @@ static void *install_worker(void *arg) {
                 job_status(j, "Unpacking…");
                 plat_remove_tree(staging);
                 if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
-                    ok = false;
-                    remove(zip);
+                    ok = false;  // (the complete download is kept: it can be installed from file, or retried)
+                    size_t l = strlen(err);
+                    snprintf(err + l, sizeof err - l, " (the download was kept in cache/mods)");
                 } else {
                     job_status(j, "Installing…");
-                    if (!mods_install_from_staging(g.root, staging, title, id, file_id, err, sizeof err)) ok = false;
-                    remove(zip);
+                    if (!mods_install_from_staging(g.root, staging, title, id, file_id, err, sizeof err)) {
+                        ok = false;  // (kept as above)
+                        size_t l = strlen(err);
+                        snprintf(err + l, sizeof err - l, " (the download was kept in cache/mods)");
+                    } else {
+                        remove(zip);  // (installed: the archive is no longer needed)
+                    }
                     plat_remove_tree(staging);
                 }
             }
