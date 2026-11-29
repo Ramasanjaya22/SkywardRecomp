@@ -63,6 +63,24 @@ with tempfile.TemporaryDirectory() as directory:
         for line in ('mouse_camera = ' + camera, 'mouse_combat = ' + combat, 'mouse_sens = ' + sens):
             assert line + '\n' in saved, (lines, saved)
         count += 1
+    # mouse combat settings: deadzone (2..32, vanilla default 4.0), diag snap (0.25..0.80, vanilla default 0.4142), rmb bash (default 0)
+    for lines, dz, snap, bash in [
+        ([], '4.0', '0.41', '0'),
+        (['mouse_deadzone = 12.0', 'mouse_diag_snap = 0.65', 'mouse_rmb_bash = 1'], '12.0', '0.65', '1'),
+        (['mouse_deadzone = 0.5', 'mouse_diag_snap = 0.10', 'mouse_rmb_bash = 2'], '2.0', '0.25', '1'),
+        (['mouse_deadzone = 99.0', 'mouse_diag_snap = 1.50', 'mouse_rmb_bash = 0'], '32.0', '0.80', '0'),
+        (['mouse_deadzone = 0', 'mouse_diag_snap = 0'], '4.0', '0.41', '0'),
+        (['mouse_deadzone = -5', 'mouse_diag_snap = -0.2'], '4.0', '0.41', '0'),
+        (['mouse_deadzone = nan', 'mouse_diag_snap = inf'], '4.0', '0.41', '0'),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'mouse-combat', dz, snap, bash], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        for line in ('mouse_deadzone = ' + dz, 'mouse_diag_snap = ' + snap, 'mouse_rmb_bash = ' + bash):
+            assert line + '\n' in saved, (lines, saved)
+        count += 1
     # ZR sword jab: the toggle round-trips and stays off unless the file asks for it
     for lines, enabled in [(['zr_attack = 1'], '1'), (['zr_attack = 0'], '0'), ([], '0'), (['zr_attack = 2'], '1')]:
         ini = directory / 'test.ini'

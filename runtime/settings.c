@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "hle.h"
+#include "hle/mouse_sword.h"  // MS_*: one range and one default for the mouse combat settings (settings, menu, step)
 #include "input_bind.h"
 
 #define SETTINGS_FILE settings_file()
@@ -30,6 +31,8 @@ Settings g_settings = {
     .volume = 1.0f,
     .free_cam_sens = 1.0f,
     .mouse_sens = 1.0f,
+    .mouse_deadzone = MS_DEFAULT_DEADZONE,   // (vanilla: the slice's old fixed thresholds)
+    .mouse_diag_snap = MS_DEFAULT_DIAG_SNAP,
     .reverb = true,
     .movie_audio = true,
     .rumble = true,
@@ -213,6 +216,9 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
         else if (!strcmp(key, "mouse_combat")) g_settings.mouse_combat = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
+        else if (!strcmp(key, "mouse_deadzone")) g_settings.mouse_deadzone = (float)atof(val);
+        else if (!strcmp(key, "mouse_diag_snap")) g_settings.mouse_diag_snap = (float)atof(val);
+        else if (!strcmp(key, "mouse_rmb_bash")) g_settings.mouse_rmb_bash = atoi(val) != 0;
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
     else if (!strcmp(key, "skip_launcher")) g_settings.skip_launcher = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
@@ -282,6 +288,12 @@ void settings_load(void) {
     if (!isfinite(g_settings.mouse_sens)) g_settings.mouse_sens = 1.0f;
     if (g_settings.mouse_sens < 0.25f) g_settings.mouse_sens = 0.25f;
     if (g_settings.mouse_sens > 4.0f) g_settings.mouse_sens = 4.0f;
+    if (!isfinite(g_settings.mouse_deadzone) || g_settings.mouse_deadzone <= 0) g_settings.mouse_deadzone = MS_DEFAULT_DEADZONE;
+    if (g_settings.mouse_deadzone < MS_MIN_DEADZONE) g_settings.mouse_deadzone = MS_MIN_DEADZONE;
+    if (g_settings.mouse_deadzone > MS_MAX_DEADZONE) g_settings.mouse_deadzone = MS_MAX_DEADZONE;
+    if (!isfinite(g_settings.mouse_diag_snap) || g_settings.mouse_diag_snap <= 0) g_settings.mouse_diag_snap = MS_DEFAULT_DIAG_SNAP;
+    if (g_settings.mouse_diag_snap < MS_MIN_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MIN_DIAG_SNAP;
+    if (g_settings.mouse_diag_snap > MS_MAX_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MAX_DIAG_SNAP;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
@@ -315,6 +327,8 @@ void settings_save(void) {
     fprintf(f, "free_cam_sens = %.2f\n", g_settings.free_cam_sens);
     fprintf(f, "mouse_camera = %d\nmouse_combat = %d\nmouse_sens = %.2f\n", g_settings.mouse_camera, g_settings.mouse_combat,
             g_settings.mouse_sens);
+    fprintf(f, "mouse_deadzone = %.1f\nmouse_diag_snap = %.2f\nmouse_rmb_bash = %d\n", g_settings.mouse_deadzone,
+            g_settings.mouse_diag_snap, g_settings.mouse_rmb_bash);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);

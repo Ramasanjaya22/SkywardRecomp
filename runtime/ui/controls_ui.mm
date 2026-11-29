@@ -196,6 +196,15 @@ static void configure_inputs(float scale) {
         opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
                    "How fast the mouse turns the camera and aims. The camera needs Free camera look on.");
         desc_right |= ImGui::IsItemHovered() || nav_on_item();
+        opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
+                   "Minimum mouse motion before LMB changes slash direction. Higher values ignore small hand jitter.");
+        desc_right |= ImGui::IsItemHovered() || nav_on_item();
+        opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
+                   "Higher values widen cardinal (up/down/left/right) sectors to prevent accidental diagonals.");
+        desc_right |= ImGui::IsItemHovered() || nav_on_item();
+        opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
+                   "A fresh RMB press pulses shield bash (LS click) while raising your shield. Turn off for plain shield + target.");
+        desc_right |= ImGui::IsItemHovered() || nav_on_item();
     }
     desc_right = desc_right && g_focus != FOCUS_RIGHT;
     opt_split();

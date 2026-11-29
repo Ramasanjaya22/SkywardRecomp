@@ -61,6 +61,9 @@ typedef struct {
     bool mouse_camera;   // the mouse turns the camera (runtime/hle/mouse_sword.h)
     bool mouse_combat;   // the mouse swings / aims the sword
     float mouse_sens;    // mouse sensitivity, 0.25..4.0
+    float mouse_deadzone;  // slash direction deadzone in px (MS_DEFAULT_DEADZONE 4.0, MS_MIN..MAX 2..32)
+    float mouse_diag_snap; // diagonal snap ratio (MS_DEFAULT_DIAG_SNAP 0.4142, 0.25..0.80; higher = stricter diagonals)
+    bool mouse_rmb_bash;   // RMB press triggers timed shield bash / parry pulse (LS click)
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
