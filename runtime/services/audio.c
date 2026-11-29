@@ -760,6 +760,23 @@ static void render_frame(Renderer *r, float *stereo) {
     // final mix -> device sink (FL FR FC LFE BL BR) -> stereo
     Mix *f = find_mix(r, 0);
     if (f) apply_effects(r, 0, f);
+    // LARECOMP_AUDIO_MIX_LOG=1: every 2 s, each used mix's RMS and volume (which mix carries music vs effects)
+    static int mix_log = -1;
+    static uint32_t mix_frames;
+    if (mix_log < 0) mix_log = getenv("LARECOMP_AUDIO_MIX_LOG") ? 1 : 0;
+    if (mix_log && ++mix_frames == 200) {
+        mix_frames = 0;
+        LOG("[audren] mix levels:");
+        for (uint32_t m = 0; m < r->nmix && m < MIXBUF_MAX; m++) {
+            Mix *x = &r->mix[m];
+            if (!x->used || !x->buf) continue;
+            double e = 0;
+            for (uint32_t b = 0; b < x->bufs && b < MIXBUF_MAX; b++)
+                for (uint32_t i = 0; i < N; i++) e += (double)x->buf[b * N + i] * x->buf[b * N + i];
+            LOG(" m%u rms %.0f vol %.3f bufs %u", m, sqrt(e / (double)(N * (x->bufs ? x->bufs : 1))), x->volume, x->bufs);
+        }
+        LOG("\n");
+    }
     for (uint32_t i = 0; i < N; i++) {
         float ch[6] = {0};
         if (f && r->sink_used)
