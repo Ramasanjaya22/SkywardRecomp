@@ -41,6 +41,7 @@ const char *shell_search_text(void);
 bool shell_search_match(const char *label, const char *desc);
 void shell_search_clear(void);
 bool shell_took_back(void);  // Esc went to the search box this frame: the caller must not close the window too
+void shell_note_back(void);  // a page used the back key itself (a confirm step): don't close the window too
 
 // ---- focus manager (option_rows.mm's public opt_* functions delegate to these)
 void sf_begin_frame(void);                      // the frame's row list starts empty

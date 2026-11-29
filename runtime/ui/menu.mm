@@ -743,10 +743,11 @@ static void page_saves(float) { tab_saves(); }
 static void page_quit(float scale) { tab_quit(scale, true); }
 
 static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
-                      void (*save_data)(float)) {
+                      void (*save_data)(float), void (*files)(float)) {
     unsigned surface = in_game ? SHELL_IN_GAME : SHELL_LAUNCHER;
     shell_pages_reset(surface);
     if (!in_game && prelaunch) add_page(surface, "prelaunch", "Prelaunch", SHELL_ICON_FOLDER, prelaunch, 0, -1);
+    if (!in_game && files) add_page(surface, "files", "Game Files", SHELL_ICON_FOLDER, files, 0, -2);
     add_page(surface, "video", "Video", SHELL_ICON_VIDEO, page_video, 0, 0);
     add_page(surface, "audio", "Audio", SHELL_ICON_AUDIO, page_audio, 0, 1);
     add_page(surface, "gameplay", "Gameplay", SHELL_ICON_SLIDER, difficulty_draw, 0, 6);
@@ -770,13 +771,13 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
 }
 
 bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
-                    void (*save_data)(float)) {
+                    void (*save_data)(float), void (*files)(float)) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)
     style_init();
     ImGui::GetStyle().ScaleAllSizes(scale);
-    bool back = tabs_body(scale, font, font_big, in_game, prelaunch, save_data);
+    bool back = tabs_body(scale, font, font_big, in_game, prelaunch, save_data, files);
     ImGui::GetStyle() = saved;
     g_font = f0, g_font_big = f1;
     return back;
@@ -912,7 +913,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         g_font_big = g_menu_font_big;
         ImGui::PushFont(g_menu_font);
         // the shell's header (title + close X) and rail, then the page
-        bool back = tabs_body(scale, g_menu_font, g_menu_font_big, true, NULL, NULL);
+        bool back = tabs_body(scale, g_menu_font, g_menu_font_big, true, NULL, NULL, NULL);
         if (back) set_open(false);
         // B with nothing deeper open closes the menu (typing is from the frame before: still true the frame a field
         // lets go)

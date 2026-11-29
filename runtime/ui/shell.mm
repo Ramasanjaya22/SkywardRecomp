@@ -124,6 +124,7 @@ static bool s_search_active, s_took_back;
 const char *shell_search_text(void) { return s_search; }
 void shell_search_clear(void) { s_search[0] = 0; }
 bool shell_took_back(void) { return s_took_back; }
+void shell_note_back(void) { s_took_back = true; }
 bool shell_search_match(const char *label, const char *desc) {
     if (!s_search[0]) return true;
     auto has = [](const char *hay, const char *needle) {

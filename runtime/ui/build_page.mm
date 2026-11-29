@@ -17,6 +17,10 @@ extern "C" {
 }
 
 const char *launcher_game_root(void);  // launcher.mm
+int launcher_busy(void);
+float launcher_build_fraction(void);
+int launcher_build_failed(void);
+void launcher_job_text(char *out, size_t cap);
 
 static int g_jobs;  // 0: not loaded yet
 static bool g_loaded;
@@ -75,6 +79,13 @@ extern "C" void build_page(float scale) {
     opt_disable_next();
     opt_action("Library flags", "-O2 (fixed)", "The flags the generated code is compiled with; changing them would "
                "change the library id and force a full rebuild.");
+    opt_section("Parameters file");
+    if (opt_action("Save parameters", "build-params.txt", "Writes the values above next to the game data.", true))
+        params_save();
+    if (opt_action("Reset compiler jobs", "", "Back to one compiler per hardware thread.", true)) {
+        g_jobs = maxt;
+        params_save();
+    }
     if (gamebuild_available()) {
         ImGui::Dummy(ImVec2(0, 6 * scale));
         ImGui::PushTextWrapPos(0);
@@ -87,5 +98,13 @@ extern "C" void build_page(float scale) {
                            "This copy has no build tools (generator and compiler), so game code can't be built here.");
         ImGui::PopTextWrapPos();
     }
+    char job[256] = "";
+    launcher_job_text(job, sizeof job);
+    char state[32];
+    if (launcher_busy()) snprintf(state, sizeof state, "%.0f%%", launcher_build_fraction() * 100);
+    else snprintf(state, sizeof state, "%s", launcher_build_failed() ? "Failed" : "Idle");
+    opt_section("Run");
+    opt_disable_next();
+    opt_action("Current build", state, job[0] ? job : "No build running right now.");
     opt_end();
 }
