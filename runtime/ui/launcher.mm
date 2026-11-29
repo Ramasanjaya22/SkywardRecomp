@@ -1404,7 +1404,11 @@ void mods_tab_draw(float sc) {
     enum { PER_PAGE = 7 };
     int thumb_budget = 3;  // (mod_thumb is #ifdef'd per backend below)
     static bool inited = false;
-    if (!inited && rt_data_root()) { mods_manager_init(rt_data_root()); inited = true; }
+    if (!inited && rt_data_root()) {
+        mods_manager_init(rt_data_root());
+        mods_manager_refresh();  // first open: fetch the catalog, so Browse has a list without pressing Refresh
+        inited = true;
+    }
     static int page = 0;  // 0 Browse, 1 Installed
     static int browse_page = 0;
     static char mods_search[128] = "";
