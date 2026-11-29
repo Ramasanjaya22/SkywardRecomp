@@ -90,6 +90,7 @@ static void set_open(bool open) {
     g_open.store(open);
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
+    shell_search_clear();  // (a filter doesn't survive the menu closing)
     if (open) {
         static bool opened;  // the controller's cursor: the first page the first time this session, later the selected one
         menu_tabs_focus(!opened);

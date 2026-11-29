@@ -66,10 +66,11 @@ static bool s_rail_req, s_rail_focused, s_dbg_forget;
 static const char *s_shown_page[2];  // the page last drawn on each surface
 
 void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_first = s_focused = -1; }
-void sf_begin_page(void) {
-    s_take_first = s_req;
+void sf_begin_page(void) {  // (idempotent: called by the shell before the builder and by opt_begin)
+    if (!s_req) return;
+    s_take_first = true;
     s_req = false;
-    if (s_take_first) ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
+    ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
 }
 void sf_add_row(const char *label, int pane, bool enabled, bool focused) {
     int i = (int)s_rows.size();
@@ -294,6 +295,7 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     // itself, from which Down would go nowhere.
     bool page_changed = s_shown_page[surface_index(surface)] != cur->id;
     s_shown_page[surface_index(surface)] = cur->id;
+    if (page_changed) s_search[0] = 0;  // (a filter belongs to the page it was typed on)
     bool rail_take = s_rail_req || page_changed, rail_focused = false;
     s_rail_req = false;
     for (size_t i = 0; i < pages.size(); i++) {
@@ -321,23 +323,31 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
                                     ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
                                     ImGui::IsKeyPressed(ImGuiKey_UpArrow));
     // Down / Up are decided against the frame before's rows (the list is cleared below, just before the page draws).
-    // Down from the rail (or any non-row position) enters the page at its first enabled row; Down / Up in a page step
-    // between the rows of the current pane; Up from the top row goes back to the rail.
+    // Down from the rail (or any non-row position) enters the page: its first enabled option row, or its first plain
+    // control when the page has none. Up from the top row goes back to the rail; a page without rows keeps ImGui's own
+    // Up (it has controls to move through).
     int prev_row = sf_focused();
+    bool rows_page = sf_rows() > 0;
+    bool first_control = false;
     if (down && prev_row < 0) {
-        ImGui::NavMoveRequestCancel();
-        sf_want_first(true);
+        if (rows_page) sf_want_first(true);
+        else first_control = true;
+        ImGui::NavMoveRequestCancel();  // (Down on the rail must not step to the next rail entry)
     } else if (down) {
         if (sf_nav_step(1)) ImGui::NavMoveRequestCancel();
-    } else if (up) {
+    } else if (up && rows_page) {
         if (prev_row >= 0 && sf_nav_step(-1)) ImGui::NavMoveRequestCancel();
         else sf_request_rail();
     }
-    if (down) ImGui::NavMoveRequestCancel();  // (never ImGui's pick across the two panes)
 
     ImGui::SameLine(0, 12 * scale);
     ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     sf_begin_frame();
+    if (first_control) {  // (a page drawn with plain ImGui widgets)
+        ImGui::SetKeyboardFocusHere();
+        ImGui::SetNavCursorVisible(true);
+    }
+    sf_begin_page();  // (also for builders without opt_begin, e.g. the launcher's Saves page)
     cur->build(scale);
     if (s_search[0] && sf_rows() == 0) ImGui::TextColored(PAL_DIM_V4, "No matches for \"%s\".", s_search);
     ImGui::EndChild();

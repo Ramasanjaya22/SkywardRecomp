@@ -3606,6 +3606,7 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::EndChild();
                 if (back) {
                     bind_capture_cancel();
+                    shell_search_clear();
                     settings_save();
                     page = MAIN, g_refocus = !strcmp(shell_selected(SHELL_LAUNCHER), "files") ? SETUP : SETTINGS;
                     std::string cur = choices[choice];  // seeds made / renamed / deleted in the Randomizer tab
