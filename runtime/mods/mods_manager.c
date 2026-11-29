@@ -163,13 +163,13 @@ static void *install_worker(void *arg) {
                 if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
                     ok = false;  // (the complete download is kept: it can be installed from file, or retried)
                     size_t l = strlen(err);
-                    snprintf(err + l, sizeof err - l, " (the download was kept in cache/mods)");
+                    snprintf(err + l, sizeof err - l, " (the download was kept: cache/mods/%d-%d.arc)", id, file_id);
                 } else {
                     job_status(j, "Installing…");
                     if (!mods_install_from_staging(g.root, staging, title, id, file_id, err, sizeof err)) {
                         ok = false;  // (kept as above)
                         size_t l = strlen(err);
-                        snprintf(err + l, sizeof err - l, " (the download was kept in cache/mods)");
+                        snprintf(err + l, sizeof err - l, " (the download was kept: cache/mods/%d-%d.arc)", id, file_id);
                     } else {
                         remove(zip);  // (installed: the archive is no longer needed)
                     }
