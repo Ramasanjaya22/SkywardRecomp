@@ -859,6 +859,17 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (g_ov_cache < 0) g_ov_cache = !getenv("LARECOMP_OVERLAY_CACHE") || atoi(getenv("LARECOMP_OVERLAY_CACHE")) != 0;
     char key[sizeof g_ov_key];
     key[0] = 0;
+    // Free camera's badge: two seconds after each toggle (the L tap that switches it), then it fades out so it
+    // doesn't sit over the picture for the whole session.
+    bool fc_act = input_free_cam_active();
+    static bool fc_was;
+    static double fc_at = -1e9;
+    if (fc_act != fc_was) fc_was = fc_act, fc_at = now;
+    float fc_a = 0;
+    if (g_settings.free_cam) {
+        double left = 2.0 - (now - fc_at);
+        if (left > 0) fc_a = left < 0.5 ? (float)(left / 0.5) : 1.0f;
+    }
     if (g_ov_cache) {
         fps_note(now, io.DeltaTime);
         // (only the FPS counter / free-camera indicator; input only reaches ImGui while the menu or the name entry is up)
@@ -866,9 +877,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f%s", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0,
-                                  g_settings.free_cam ? (input_free_cam_active() ? " | FREECAM ON" : " | FREECAM OFF") : "");
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f | fc %d", tw, th, (int)g_settings.show_fps,
+                                  g_settings.show_fps ? g_fps_shown : 0.0, (int)(fc_a * 8));
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -928,15 +938,17 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::Text("%.0f fps", g_ov_cache ? g_fps_shown : io.Framerate);
         ImGui::End();
     }
-    if (g_settings.free_cam) {
+    if (fc_a > 0) {
         // (below the FPS counter when shown; same top-right corner otherwise)
         float y = 16 * scale;
         if (g_settings.show_fps) y += ImGui::GetFontSize() + 2 * ImGui::GetStyle().WindowPadding.y + 8 * scale;
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale, y), 0, ImVec2(1, 0));
-        ImGui::SetNextWindowBgAlpha(0.5f);
+        ImGui::SetNextWindowBgAlpha(0.5f * fc_a);
         ImGui::Begin("##freecam", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::Text("FREECAM %s", input_free_cam_active() ? "ON" : "OFF");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, fc_a));
+        ImGui::Text("FREECAM %s", fc_act ? "ON" : "OFF");
+        ImGui::PopStyleColor();
         ImGui::End();
     }
 
