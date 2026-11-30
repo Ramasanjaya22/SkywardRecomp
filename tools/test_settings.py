@@ -81,6 +81,29 @@ with tempfile.TemporaryDirectory() as directory:
         for line in ('mouse_deadzone = ' + dz, 'mouse_diag_snap = ' + snap, 'mouse_rmb_bash = ' + bash):
             assert line + '\n' in saved, (lines, saved)
         count += 1
+    # stick deadzones (0..0.5, default 0.15), outer range (0.7..1.0, default 1.0) and the calibrated centre; the old
+    # single stick_deadzone (percent) carries into both sticks when the new keys are absent
+    for lines, ldz, rdz, outer, centre in [
+        ([], '0.15', '0.15', '1.00', '0,0,0,0'),
+        (['lstick_deadzone = 0.30', 'rstick_deadzone = 0.20', 'stick_outer_range = 0.80',
+          'stick_center = 100,-200,300,-400'], '0.30', '0.20', '0.80', '100,-200,300,-400'),
+        (['stick_deadzone = 25'], '0.25', '0.25', '1.00', '0,0,0,0'),
+        (['lstick_deadzone = 0.40', 'stick_deadzone = 25'], '0.40', '0.15', '1.00', '0,0,0,0'),
+        (['lstick_deadzone = -1', 'rstick_deadzone = 0.9', 'stick_outer_range = 0.1'],
+         '0.00', '0.50', '0.70', '0,0,0,0'),
+        (['lstick_deadzone = nan', 'rstick_deadzone = inf', 'stick_outer_range = nan'],
+         '0.15', '0.15', '1.00', '0,0,0,0'),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'stick', ldz, rdz, outer, centre], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)),
+                       check=True, capture_output=True)
+        saved = ini.read_text()
+        for line in ('lstick_deadzone = ' + ldz, 'rstick_deadzone = ' + rdz, 'stick_outer_range = ' + outer,
+                     'stick_center = ' + centre):
+            assert line + '\n' in saved, (lines, saved)
+        assert '\nstick_deadzone = ' not in '\n' + saved, (lines, saved)  # (the old key is not written back)
+        count += 1
     # ZR sword jab: the toggle round-trips and stays off unless the file asks for it
     for lines, enabled in [(['zr_attack = 1'], '1'), (['zr_attack = 0'], '0'), ([], '0'), (['zr_attack = 2'], '1')]:
         ini = directory / 'test.ini'

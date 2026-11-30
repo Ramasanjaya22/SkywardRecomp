@@ -62,6 +62,18 @@ int main(int argc, char **argv) {
         settings_save();  // rewrite for the test to check
         return 0;
     }
+    if (argc == 6 && !strcmp(argv[1], "stick")) {  // stick deadzones, outer range and calibrated centre
+        settings_load();
+        assert(fabsf(g_settings.lstick_deadzone - (float)atof(argv[2])) < 0.005f);
+        assert(fabsf(g_settings.rstick_deadzone - (float)atof(argv[3])) < 0.005f);
+        assert(fabsf(g_settings.stick_outer_range - (float)atof(argv[4])) < 0.005f);
+        char b[64];
+        snprintf(b, sizeof b, "%d,%d,%d,%d", g_settings.stick_center[0], g_settings.stick_center[1],
+                 g_settings.stick_center[2], g_settings.stick_center[3]);
+        assert(!strcmp(b, argv[5]));
+        settings_save();  // rewrite for the test to check
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "fps")) {  // the frame rate setting (FPS_*)
         settings_load();
         assert(g_settings.fps_target == atoi(argv[2]));

@@ -38,6 +38,7 @@ extern "C" {
 #include "nvn/vulkan/dlss.h"  // dlss_available(): likewise for NVIDIA's runtime on an RTX GPU
 #endif
 #include "menu.h"
+extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: this is the event loop's)
 void input_reset(void);
 void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
@@ -95,6 +96,7 @@ static void set_open(bool open) {
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
     if (open) {
+        input_cursor_show();  // the menu is clickable at once, not only after the mouse moves
         save_editor_on_open();
         static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
         menu_tabs_focus(!opened);  // selected one
@@ -638,7 +640,6 @@ extern "C" bool race_overlay_wanted(void);
 extern "C" void race_overlay_draw(ImVec2 display, ImFont *font, float scale);
 extern "C" bool pickup_flyin_wanted(void);  // (silent pickups: pickup_flyin.mm)
 extern "C" void pickup_flyin_draw(ImVec2 display, ImFont *font, float scale);
-extern "C" void mods_toast_draw(ImVec2 display, ImFont *font, float scale);  // (launcher.mm: install finished)
 extern "C" bool race_overlay_key(char *out, size_t cap);
 
 // ---- reusing the overlay's last drawing (LARECOMP_OVERLAY_CACHE=0: off, a new ImGui frame every present as before)
@@ -946,9 +947,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool open = g_open.load();
     // LA overlays (inventory, tracker, chaos, race, pickup fly-in) read LA addresses: never drawn over SS
     bool inv = false, trk = false, trkd = false, chaos = false, race = false, flyin = false;
-    bool note = mods_note_pending();  // an install finished: the toast needs a frame even with nothing else open
     bool kbd = g_kbd.load() == 1;
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin || note)) {
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin)) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -1053,7 +1053,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     if (race) race_overlay_draw(io.DisplaySize, g_menu_font_big, scale);
     if (flyin) pickup_flyin_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
-    if (note) mods_toast_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
     if (trk) tracker_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
     if (chaos) chaos_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
     if (trkd) tracker_dungeon_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());

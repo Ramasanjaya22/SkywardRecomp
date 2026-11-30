@@ -1,5 +1,5 @@
-/* Game-free check of the stick deadzone (runtime/stick.h, issue #25): calibrated centre, radial deadzone, rescale past
- * it and the axis range cap. No game files, no SDL. */
+/* Game-free check of the stick deadzone (runtime/stick.h, issue #25): calibrated centre, radial deadzone, the rescale
+ * to the outer range and the axis range cap. No game files, no SDL. */
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -10,43 +10,72 @@
 
 int main(void) {
     int32_t x, y;
-    // No deadzone: the centre is subtracted and the raw value passes through.
-    x = 100, y = 50;
-    stick_deadzone(&x, &y, 100, 50, 0);
-    assert(x == 0 && y == 0);
+    StickCfg plain = {0, STICK_OUTER_DEFAULT, 0, 0};
+    StickCfg dz10 = {0.10f, STICK_OUTER_DEFAULT, 0, 0};
+
+    // No deadzone: the raw value passes through.
     x = 1234, y = -567;
-    stick_deadzone(&x, &y, 0, 0, 0);
+    stick_apply(&x, &y, plain);
     assert(x == 1234 && y == -567);
 
-    // Inside the radial deadzone (10% = 3276.7): nothing.
+    // Inside the radial deadzone (both axes count): nothing.
     x = 1000, y = 0;
-    stick_deadzone(&x, &y, 0, 0, 10);
+    stick_apply(&x, &y, dz10);
     assert(x == 0 && y == 0);
     x = 0, y = -3000;
-    stick_deadzone(&x, &y, 0, 0, 10);  // radial: both axes count
+    stick_apply(&x, &y, dz10);
     assert(x == 0 && y == 0);
 
-    // Past it: rescaled linearly, direction kept, full range reached at the edge.
-    x = 10000, y = 0;
-    stick_deadzone(&x, &y, 0, 0, 10);
-    assert(llabs((long long)x - 6723) <= 1 && y == 0);  // (10000 - 3276.7) / 32767 * 32767
-    x = 5000, y = 5000;
-    stick_deadzone(&x, &y, 0, 0, 10);
-    {
-        double m = sqrt((double)x * x + (double)y * y);
-        assert(fabs(m - (7071.07 - 3276.7)) < 2.0);
-        assert(x == y);  // 45 degrees stays 45 degrees
-    }
+    // Just past it: a small output, not a jump to the raw value.
+    x = 5000, y = 0;  // 0.1526 > 0.10: about 5.8% of the range, not 15%
+    stick_apply(&x, &y, dz10);
+    assert(x > 0 && x < 2500 && y == 0);
+
+    // Direction kept, and the edge reaches the full range.
+    x = 32767, y = 0;
+    stick_apply(&x, &y, dz10);
+    assert(x == 32767 && y == 0);
+    x = 20000, y = 20000;
+    stick_apply(&x, &y, dz10);
+    assert(x == y && x > 0);
+
+    // The outer range: a stick that only reaches 80% still gets the full output at 80%.
+    StickCfg outer80 = {0.10f, 0.80f, 0, 0};
+    x = (int32_t)(0.80 * 32767), y = 0;
+    stick_apply(&x, &y, outer80);
+    assert(x >= 32766 && y == 0);
+    x = (int32_t)(0.50 * 32767), y = 0;  // between the deadzone and it: (0.5 - 0.1) / 0.7 of the range
+    stick_apply(&x, &y, outer80);
+    assert(x > 18000 && x < 19500);
+
+    // Extreme raw values clamp cleanly (SDL can report -32768).
+    x = -32768, y = 0;
+    stick_apply(&x, &y, plain);
+    assert(x == -32767 && y == 0);
+    x = 32767, y = -32768;
+    stick_apply(&x, &y, plain);
+    assert(x > 0 && y < 0 && abs((int)x) <= 32767 && abs((int)y) <= 32767);
 
     // The calibrated centre is subtracted before the deadzone.
-    x = 18000, y = 2000;
-    stick_deadzone(&x, &y, 12000, 2000, 10);  // (6000 after the centre: past the 3276.7 deadzone)
+    StickCfg off = {0.10f, STICK_OUTER_DEFAULT, 12000, 2000};
+    x = 18000, y = 2000;  // 6000 after the centre: past the 3276.7 deadzone
+    stick_apply(&x, &y, off);
     assert(x > 0 && y == 0);
 
-    // Nothing leaves the axis range, even with a centre at the opposite edge (the rescale to 32767 is the range's edge).
-    x = 32767, y = 32767;
-    stick_deadzone(&x, &y, -32767, -32767, 40);
-    assert(x > 0 && x == y && x <= 32767);
+    // Degenerate settings stay finite and bounded (a full diagonal still gives a full-length vector).
+    StickCfg degenerate = {0.50f, 0.70f, 0, 0};  // outer is pulled up to inner + 0.05
+    x = 32767, y = -32767;
+    stick_apply(&x, &y, degenerate);
+    assert(x > 0 && y < 0 && x + y == 0 && sqrt((double)x * x + (double)y * y) <= 32767.5);
+    StickCfg nan = {NAN, NAN, 0, 0};
+    x = 32767, y = 0;
+    stick_apply(&x, &y, nan);
+    assert(x == 32767 && y == 0);
+
+    // Capture is refused when either stick is held away from rest (0.25 of the range).
+    assert(stick_can_capture(8000, 0));
+    assert(!stick_can_capture(9000, 0));
+    assert(!stick_can_capture(0, -9000));
 
     puts("stick deadzone: ok");
     return 0;

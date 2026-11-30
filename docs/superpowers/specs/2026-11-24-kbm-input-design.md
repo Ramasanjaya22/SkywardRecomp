@@ -90,7 +90,18 @@ No game files here, so this is a best guess; Task 7 (human in game) must confirm
 | Enter | pause (BIND_PLUS) — Esc is consumed by the overlay menu (menu.mm:176), which opens it instead | BIND_PLUS |
 | M | map | BIND_MINUS |
 | Tab | inventory | BIND_DOWN |
-| RMB | target + shield | ZL + R (not rebindable) |
+| RMB | target + shield; with **RMB shield bash** on, a fresh press also bashes | ZL + R (+ LSTICK pulse) |
+| C | shield bash / parry | BIND_LSTICK |
 | LMB while aiming (M4) | use / fire item | BIND_Y (same as F) |
 | MMB | thrust | BIND_RSTICK pulse |
 All other keyboard slots are unbound (0) in the preset. Aiming (M4) is analog on the virtual right stick; whether ZL must also be held is verified in Task 7.
+
+### Tuning (Task 7)
+- Slash direction uses a deadzone (default 4 px, 2–32) and a diagonal snap ratio (default tan 22.5° = 0.4142,
+  0.25–0.80). Both are settings (`mouse_deadzone`, `mouse_diag_snap`) with Controls rows, so hand jitter and
+  accidental diagonals are tunable without a rebuild.
+- An LMB press during an active flick is buffered for 180 ms and starts when the current flick ends, so fast
+  follow-up slashes are not dropped.
+- RMB shield bash is opt-in (`mouse_rmb_bash`, default off): bashing on every target press would change existing
+  behaviour. C always bashes through the preset.
+- Still to confirm by hand: the C binding, the default deadzone, and the bash pulse/cooldown (60 / 220 ms).

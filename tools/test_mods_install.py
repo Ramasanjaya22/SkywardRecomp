@@ -67,6 +67,12 @@ def main():
         assert run(exe, 'install', data, stage, 'Wrapped Mod', 300, 400)[0] == 0
         assert (data / 'mods' / '300-wrapped-mod' / 'romfs' / 'Actor' / 'Link.bfres').read_bytes() == b'wrapped'
 
+        # A zip that wraps the mod twice (<Mod>/<Sub>/romfs, GameBanana "Linkle - HW") still installs.
+        stage = work / 'stage-nested'
+        write(stage / 'Linkle - HW' / 'Linkle' / 'romfs' / 'Layout' / 'Map2D.arc', b'nested')
+        assert run(exe, 'install', data, stage, 'Nested Pack', 646616, 1729175)[0] == 0
+        assert (data / 'mods' / '646616-nested-pack' / 'romfs' / 'Layout' / 'Map2D.arc').read_bytes() == b'nested'
+
         # A texture pack lands in textures/; disabling moves its files aside, removing deletes them and the manifest.
         hashed = 'tex2d_' + 'a' * 32 + '_1024x1024x1.dds'
         stage = work / 'stage-tex'

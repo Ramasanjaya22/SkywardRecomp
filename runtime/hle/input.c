@@ -244,12 +244,17 @@ static void recompute_pad(void) {
     pad_buttons = b;
     if (!pad || host_test) { pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0; return; }
     int32_t lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-    int32_t ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    int32_t ly = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
     int32_t rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-    int32_t ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
-    // "Stick deadzone" / "Calibrate sticks" (#25): the sticks' resting values first, then the radial deadzone
-    stick_deadzone(&lx, &ly, g_settings.stick_center[0], g_settings.stick_center[1], g_settings.stick_deadzone);
-    stick_deadzone(&rx, &ry, g_settings.stick_center[2], g_settings.stick_center[3], g_settings.stick_deadzone);
+    int32_t ry = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    // "Stick deadzone" / "Calibrate sticks" (#25, runtime/stick.h): the resting centre first, then each stick's radial
+    // deadzone and its own outer range
+    StickCfg lc = {g_settings.lstick_deadzone, g_settings.stick_outer_range, g_settings.stick_center[0],
+                   g_settings.stick_center[1]};
+    StickCfg rc = {g_settings.rstick_deadzone, g_settings.stick_outer_range, g_settings.stick_center[2],
+                   g_settings.stick_center[3]};
+    stick_apply(&lx, &ly, lc);
+    stick_apply(&rx, &ry, rc);
     pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
     gyro_poll();  // (SKY-64) a swing becomes a right-stick flick, read in fill_state
 }
@@ -298,14 +303,32 @@ bool input_capture_motion_bias(float out[3]) {
     return true;
 }
 
-// "Calibrate sticks": the pad's resting values as the game takes them (up = +y). False: no controller right now.
-bool input_capture_stick_center(int32_t out[4]) {
-    if (!pad) return false;
-    out[0] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-    out[1] = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-    out[2] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-    out[3] = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+// Live stick positions for the calibration preview: the raw axes and what the deadzone makes of them, read now (the
+// menu can hold the game's own poll). False: no controller connected.
+bool input_raw_sticks(int32_t raw[4], int32_t out[4]) {
+    if (!pad) {
+        for (int i = 0; i < 4; i++) raw[i] = out[i] = 0;
+        return false;
+    }
+    raw[0] = out[0] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+    raw[1] = out[1] = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    raw[2] = out[2] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+    raw[3] = out[3] = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    stick_apply(&out[0], &out[1], (StickCfg){g_settings.lstick_deadzone, g_settings.stick_outer_range,
+                                             g_settings.stick_center[0], g_settings.stick_center[1]});
+    stick_apply(&out[2], &out[3], (StickCfg){g_settings.rstick_deadzone, g_settings.stick_outer_range,
+                                             g_settings.stick_center[2], g_settings.stick_center[3]});
     return true;
+}
+
+// "Calibrate sticks": the pad's resting values as the game takes them (up = +y). 0: no controller; 2: a stick is held
+// too far from rest to call it a centre (the menu asks for it to be released).
+int input_capture_stick_center(int32_t out[4]) {
+    int32_t raw[4], filtered[4];
+    if (!input_raw_sticks(raw, filtered)) return 0;
+    if (!stick_can_capture(raw[0], raw[1]) || !stick_can_capture(raw[2], raw[3])) return 2;
+    memcpy(out, raw, sizeof raw);
+    return 1;
 }
 
 // Every press reaches the game, however short. recompute_pad reads the pad as it is now, so a quick tap whose press
@@ -424,6 +447,16 @@ void input_cursor_event(const SDL_Event *e) {
             e->type == SDL_EVENT_MOUSE_MOTION ? "moved" : e->type == SDL_EVENT_MOUSE_WHEEL ? "wheel" : "button",
             SDL_CursorVisible());
     }
+}
+
+// The overlay menu / name entry just opened: show the cursor at once. During play it is hidden (the mouse is the
+// sword), and input_cursor_event only brings it back on the next mouse motion, so the first click in the menu had
+// nothing on screen to aim by. Main thread, like input_cursor_event.
+void input_cursor_show(void) {
+    if (!cursor_hidden) return;
+    SDL_ShowCursor();
+    cursor_hidden = false;
+    LOG("[cursor] shown (menu)\n");
 }
 
 // "Allow background inputs" (Controls tab, off by default): controllers keep working while the window isn't in front.
@@ -1016,18 +1049,12 @@ static void fill_state(Cpu *c) {
         const bool synth_off = !free_cam_on || hold_off || r_held || zl_held || zr_held || mo.no_cam;
         const bool mouse_cam = !synth_off && (mcam_x || mcam_y);  // the mouse turns the camera at any speed (no 8000 gate)
         if (mouse_cam) rx = clamp_axis(rx + mcam_x), ry = clamp_axis(ry + mcam_y);
-        // Synthesise L for all stick magnitudes (not just > 8000): sub-threshold drift would otherwise reach
-        // the game without L and be treated as a sword-swing intent, resetting the auto-sheathe timer
-        // indefinitely.  With L always present while free_cam is active the game sees those small deflections
-        // as camera input, not sword activity, and the sheathe timer can run normally.
-        if (!synth_off) {
+        if (!synth_off && (mouse_cam || abs(rx) > 8000 || abs(ry) > 8000)) {
             b |= 1ull << BTN_L;
-            if (mouse_cam || abs(rx) > 8000 || abs(ry) > 8000) {
-                const float sens = g_settings.free_cam_sens;
-                rx = clamp_axis((int32_t)(rx * sens));
-                ry = clamp_axis((int32_t)(ry * sens));
-                if (mouse_cam) ms_camera_floor(&rx, &ry, mcam_x, mcam_y);  // a slow mouse still reads as a real deflection
-            }
+            const float sens = g_settings.free_cam_sens;
+            rx = clamp_axis((int32_t)(rx * sens));
+            ry = clamp_axis((int32_t)(ry * sens));
+            if (mouse_cam) ms_camera_floor(&rx, &ry, mcam_x, mcam_y);  // a slow mouse still reads as a real deflection
         }
     } else {
         free_cam_on = true;  // re-enabling the setting starts with the camera active

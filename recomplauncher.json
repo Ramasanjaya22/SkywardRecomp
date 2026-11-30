@@ -143,6 +143,18 @@
         { "label": "PlayStation", "set": { "prompts": "playstation" } }
       ],
       "defaults": { "prompts": "auto" }
+    },
+    {
+      "id": "lstick_deadzone", "label": "Left Stick Deadzone", "group": "Controls",
+      "help": "Ignores small movement near the centre of the left stick (drift).",
+      "slider": { "key": "lstick_deadzone", "min": 0, "max": 0.5, "step": 0.01, "format": "%.2f" },
+      "defaults": { "lstick_deadzone": "0.15" }
+    },
+    {
+      "id": "rstick_deadzone", "label": "Right Stick Deadzone", "group": "Controls",
+      "help": "Ignores small movement near the centre of the right stick (sword and camera drift).",
+      "slider": { "key": "rstick_deadzone", "min": 0, "max": 0.5, "step": 0.01, "format": "%.2f" },
+      "defaults": { "rstick_deadzone": "0.15" }
     }
   ],
   "folders": {

@@ -15,9 +15,12 @@
 extern "C" {
 #include "../input_bind.h"
 #include "../settings.h"
+#include "../stick.h"
 int input_pad_family(void);              // runtime/hle/input.c
 SDL_JoystickID input_active_pad(void);   // runtime/hle/input.c: the controller the game reads (0: none yet)
 void input_apply_background(void);
+bool input_raw_sticks(int32_t raw[4], int32_t out[4]);  // live axes and their filtered output (false: no controller)
+int input_capture_stick_center(int32_t out[4]);         // 1 taken, 2 a stick is off-centre, 0 no controller
 }
 
 // ------------------------------------------------------------------ Configure inputs: what's on it
@@ -77,7 +80,9 @@ static int list_devices(Device *d, int cap) {
 }
 
 // ------------------------------------------------------------------ state
-static bool g_sub;                 // on the Configure inputs page
+enum { SUB_NONE, SUB_CONFIGURE, SUB_CALIBRATE };
+static int g_sub;                  // SUB_*: the page on top of the tab (Configure inputs, Calibrate sticks)
+static void calibrate_sticks(float scale);
 static int g_cat = CAT_BUTTONS;    // the category shown on the right
 static bool g_dev_pad = true;      // the device chosen: a controller (g_dev_id) or the keyboard
 static SDL_JoystickID g_dev_id;
@@ -208,7 +213,7 @@ static void configure_inputs(float scale) {
     if (cd < 0 && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
         g_back_frame = ImGui::GetFrameCount();
         if (g_in_right) g_focus = FOCUS_CAT;
-        else { g_sub = false, g_focus = FOCUS_CONFIGURE, msg[0] = 0; return; }  // (the tab is drawn instead)
+        else { g_sub = SUB_NONE, g_focus = FOCUS_CONFIGURE, msg[0] = 0; return; }  // (the tab is drawn instead)
     }
     // Left on a binding: back to its category too
     if (g_in_right && cd < 0 && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
@@ -307,10 +312,85 @@ static void configure_inputs(float scale) {
     opt_split_end();
 }
 
+// Calibrate sticks (#25): the same deadzone and outer-range rows as the tab, "Set neutral center" / "Reset stick
+// calibration", and a live 2D preview of both sticks (raw position, filtered position, deadzone and outer rings).
+static void calibrate_sticks(float scale) {
+    static char msg[64];
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        g_back_frame = ImGui::GetFrameCount();
+        g_sub = SUB_NONE;
+        return;
+    }
+    opt_begin("##calibrate", scale);
+    opt_section("Calibrate sticks");
+    const float dzmax = STICK_DZ_MAX * 100.0f, dzdef = STICK_DZ_DEFAULT * 100.0f;
+    float ldz = g_settings.lstick_deadzone * 100.0f, rdz = g_settings.rstick_deadzone * 100.0f;
+    float orr = g_settings.stick_outer_range * 100.0f;
+    if (opt_slider("Left stick deadzone", &ldz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
+                   "Ignores left stick movement under this share of its range, so a drifting stick rests."))
+        g_settings.lstick_deadzone = ldz / 100.0f, settings_save();
+    if (opt_slider("Right stick deadzone", &rdz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
+                   "Ignores right stick movement under this share of its range (sword and camera drift)."))
+        g_settings.rstick_deadzone = rdz / 100.0f, settings_save();
+    if (opt_slider("Stick outer range", &orr, STICK_OUTER_MIN * 100.0f, 100.0f, 1.0f, 100.0f, "%.0f%%",
+                   "How far the stick must go for full speed. Lower lets a worn stick still reach the edges."))
+        g_settings.stick_outer_range = orr / 100.0f, settings_save();
+    if (opt_action("Set neutral center", "", "Takes the controller's resting stick values as the centre. Let go of the sticks first.")) {
+        int32_t c[4];
+        int r = input_capture_stick_center(c);
+        if (r == 1) memcpy(g_settings.stick_center, c, sizeof c), settings_save(), snprintf(msg, sizeof msg, "Center calibrated.");
+        else if (r == 2) snprintf(msg, sizeof msg, "Release both sticks to calibrate.");
+        else snprintf(msg, sizeof msg, "Connect a controller first.");
+    }
+    if (opt_action("Reset stick calibration", "", "Puts both sticks' centre back to 0.")) {
+        memset(g_settings.stick_center, 0, sizeof g_settings.stick_center);
+        settings_save();
+        snprintf(msg, sizeof msg, "Center reset.");
+    }
+    if (msg[0]) ImGui::TextDisabled("%s", msg);
+    opt_split();
+    int32_t raw[4] = {0}, out[4] = {0};
+    if (!input_raw_sticks(raw, out)) {
+        ImGui::TextDisabled("Connect a controller to preview the sticks.");
+    } else {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        float sz = ImMin((ImGui::GetContentRegionAvail().x - 12 * scale) * 0.5f, 140 * scale);
+        if (sz < 40 * scale) sz = 40 * scale;
+        ImVec2 p0 = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(sz, sz));
+        ImGui::SameLine(0, 12 * scale);
+        ImVec2 p1 = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(sz, sz));
+        const float inner[2] = {g_settings.lstick_deadzone, g_settings.rstick_deadzone};
+        const char *const names[2] = {"Left", "Right"};
+        for (int s = 0; s < 2; s++) {
+            ImVec2 p = s ? p1 : p0, c(p.x + sz / 2, p.y + sz / 2);
+            float R = sz / 2 - 2 * scale;
+            dl->AddCircle(c, R, IM_COL32(255, 255, 255, 60), 0, 1.5f * scale);
+            dl->AddCircle(c, R * g_settings.stick_outer_range, IM_COL32(120, 200, 255, 90), 0, 1.2f * scale);
+            dl->AddCircleFilled(c, R * inner[s], IM_COL32(255, 255, 255, 25));
+            dl->AddLine(ImVec2(c.x - R, c.y), ImVec2(c.x + R, c.y), IM_COL32(255, 255, 255, 30));
+            dl->AddLine(ImVec2(c.x, c.y - R), ImVec2(c.x, c.y + R), IM_COL32(255, 255, 255, 30));
+            ImVec2 rp(c.x + raw[s * 2] / 32767.0f * R, c.y - raw[s * 2 + 1] / 32767.0f * R);
+            ImVec2 op(c.x + out[s * 2] / 32767.0f * R, c.y - out[s * 2 + 1] / 32767.0f * R);
+            dl->AddCircleFilled(rp, 3 * scale, IM_COL32(200, 200, 200, 120));
+            dl->AddCircleFilled(op, 4 * scale, IM_COL32(120, 220, 140, 255));
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + sz + 2 * scale));
+        ImGui::TextDisabled("%s  raw %d / %d", names[0], raw[0], raw[1]);
+        ImGui::SameLine(sz + 12 * scale);
+        ImGui::TextDisabled("%s  raw %d / %d", names[1], raw[2], raw[3]);
+        ImGui::TextDisabled("%s  out %d / %d", names[0], out[0], out[1]);
+        ImGui::SameLine(sz + 12 * scale);
+        ImGui::TextDisabled("%s  out %d / %d", names[1], out[2], out[3]);
+    }
+    opt_split_end();
+}
+
 // ------------------------------------------------------------------ the tab
 extern "C" void controls_tab_draw(float scale) {
     int frame = ImGui::GetFrameCount();
-    if (frame - g_last_frame > 1) g_sub = false, g_focus = FOCUS_NONE, g_in_right = false;  // (back on the tab)
+    if (frame - g_last_frame > 1) g_sub = SUB_NONE, g_focus = FOCUS_NONE, g_in_right = false;  // (back on the tab)
     g_last_frame = frame;
     // (test) LARECOMP_CONTROLS_SUB=<buttons|triggers|sticks|dpad>[:right][:key]: on that page, the cursor on the category
     // (right: on its first binding; key: the keyboard's) - for a few frames, past the menu putting it on the tab bar
@@ -320,21 +400,25 @@ extern "C" void controls_tab_draw(float scale) {
         hook_done = true;
         if (const char *h = getenv("LARECOMP_CONTROLS_SUB")) {
             pick_device(strstr(h, ":key") != NULL);
-            g_sub = true, hook_focus = strstr(h, "right") ? FOCUS_RIGHT : FOCUS_CAT, hook_frames = 10;
+            g_sub = SUB_CONFIGURE, hook_focus = strstr(h, "right") ? FOCUS_RIGHT : FOCUS_CAT, hook_frames = 10;
             for (int c = 0; c < N_CAT; c++) if (!strncmp(h, k_cat_hook[c], strlen(k_cat_hook[c]))) g_cat = c;
         }
     }
     if (hook_frames > 0) hook_frames--, g_focus = hook_focus;
     {   // a capture started elsewhere (LARECOMP_BIND_TEST): show it waiting
         int cd, cs;
-        if (bind_capture_active(&cd, &cs, NULL) && (!g_sub || g_dev_pad != (cd == BIND_DEV_PAD) || g_cat != slot_cat(cs))) {
-            if (!g_sub) pick_device(cd == BIND_DEV_KEY);
-            g_sub = true, g_dev_pad = cd == BIND_DEV_PAD, g_cat = slot_cat(cs);
+        if (bind_capture_active(&cd, &cs, NULL) && (g_sub != SUB_CONFIGURE || g_dev_pad != (cd == BIND_DEV_PAD) || g_cat != slot_cat(cs))) {
+            if (g_sub != SUB_CONFIGURE) pick_device(cd == BIND_DEV_KEY);
+            g_sub = SUB_CONFIGURE, g_dev_pad = cd == BIND_DEV_PAD, g_cat = slot_cat(cs);
         }
     }
-    if (g_sub) {
+    if (g_sub == SUB_CONFIGURE) {
         configure_inputs(scale);
         if (g_sub) return;
+    }
+    if (g_sub == SUB_CALIBRATE) {
+        calibrate_sticks(scale);
+        return;
     }
 
     opt_begin("##controls", scale);
@@ -342,7 +426,7 @@ extern "C" void controls_tab_draw(float scale) {
     if (opt_link("Configure inputs", "Choose the buttons and keys for the game. The menu always opens with F1, Esc, "
                                      "Home or Back + Start, so no binding can lock you out.")) {
         pick_device(keyboard_pressed());
-        g_sub = true, g_focus = FOCUS_DEVICE, g_in_right = false;
+        g_sub = SUB_CONFIGURE, g_focus = FOCUS_DEVICE, g_in_right = false;
     }
     take_focus(FOCUS_CONFIGURE);
     if (opt_toggle("Allow background inputs", &g_settings.bg_input, false,
@@ -380,17 +464,22 @@ extern "C" void controls_tab_draw(float scale) {
     }
     opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
     {
-        // Analog sticks (#25): a radial deadzone and a calibrated resting centre, saved with the settings
-        extern bool input_capture_stick_center(int32_t out[4]);  // runtime/hle/input.c (false: no controller)
-        float dz = (float)g_settings.stick_deadzone;
-        if (opt_slider("Stick deadzone", &dz, 0.0f, 40.0f, 1.0f, 0.0f, "%.0f%%",
-                       "Ignores stick movement under this share of the range (drift). 0: as the controller reports it."))
-            g_settings.stick_deadzone = (int)(dz + 0.5f);
-        if (opt_action("Calibrate sticks", "", "Takes the controller's resting stick values as its centre. Let go of the sticks first.")) {
-            int32_t c[4];
-            if (input_capture_stick_center(c))
-                memcpy(g_settings.stick_center, c, sizeof c), settings_save();
-        }
+        // Analog sticks (#25, runtime/stick.h): separate radial deadzones, an outer range and a calibrated centre
+        const float dzmax = STICK_DZ_MAX * 100.0f, dzdef = STICK_DZ_DEFAULT * 100.0f;
+        float ldz = g_settings.lstick_deadzone * 100.0f, rdz = g_settings.rstick_deadzone * 100.0f;
+        float orr = g_settings.stick_outer_range * 100.0f;
+        if (opt_slider("Left stick deadzone", &ldz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
+                       "Ignores left stick movement under this share of its range, so a drifting stick rests."))
+            g_settings.lstick_deadzone = ldz / 100.0f, settings_save();
+        if (opt_slider("Right stick deadzone", &rdz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
+                       "Ignores right stick movement under this share of its range (sword and camera drift)."))
+            g_settings.rstick_deadzone = rdz / 100.0f, settings_save();
+        if (opt_slider("Stick outer range", &orr, STICK_OUTER_MIN * 100.0f, 100.0f, 1.0f, 100.0f, "%.0f%%",
+                       "How far the stick must go for full speed. Lower lets a worn stick still reach the edges."))
+            g_settings.stick_outer_range = orr / 100.0f, settings_save();
+        if (opt_link("Calibrate sticks", "See the sticks move, set their deadzones and take their resting position as "
+                                         "the centre."))
+            g_sub = SUB_CALIBRATE;
         // Motion controls (SKY-64): a gyro pad's swings become sword swings
         extern bool input_capture_motion_bias(float out[3]);
         if (opt_toggle("Motion controls", &g_settings.motion_controls, false,

@@ -29,7 +29,7 @@ FROZEN_KEYS = (
     "tunic", "hearts", "hair", "shield", "skin", "leaves", "grass", "sand",
     "enemy_colours", "screen_filter", "rando_seed", "rando_options",
     "vsync", "fullscreen_monitor", "anti_lag",
-    "stick_deadzone", "stick_center",
+    "lstick_deadzone", "rstick_deadzone", "stick_outer_range", "stick_center",
     "motion_controls", "motion_sens", "motion_bias",
 )
 

@@ -73,15 +73,16 @@ See [Saving and transferring data](docs/saves.md) for backups and emulator save 
 
 ## Keyboard + mouse
 
-Controls tab → **Keyboard + Mouse** applies the preset and turns on Mouse camera, Mouse combat and Free camera look (the mouse camera needs Free camera). The sliders are on the same page.
+Controls tab → **Keyboard + Mouse** applies the preset and turns on Mouse camera, Mouse combat and Free camera look (the mouse camera needs Free camera). Mouse sensitivity, slash deadzone and diagonal snap are on the same page, with the RMB shield bash toggle.
 
 | Input | Action |
 |---|---|
 | W A S D | move |
 | Mouse | camera |
-| Left click | sword slash, in the direction you move the mouse |
+| Left click | sword slash, in the direction you move the mouse (small motion keeps the last direction) |
 | Middle click | thrust |
-| Right click | target + shield |
+| Right click | target + shield; with **RMB shield bash** on, a fresh press also bashes |
+| C | shield bash |
 | Mouse 4 (held) | aim the item, then left click uses it |
 | Shift / Space / E / F | sprint / jump / interact / item action |
 | Q | free camera toggle |

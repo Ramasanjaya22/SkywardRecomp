@@ -132,6 +132,7 @@ jobs:
           python3 tools/test_fsr.py
           python3 tools/test_zr_tap.py
           python3 tools/test_mouse_sword.py
+          python3 tools/test_stick.py
           make test_texpack
       - name: Mod browser (JSON, install mapper, HTTPS transport, safe zip/7z/rar)
         run: |

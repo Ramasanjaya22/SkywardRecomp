@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>  // strcasecmp (the romfs folder name is matched case-insensitively)
 #include <sys/stat.h>
 
 #define P 1024
@@ -130,6 +131,26 @@ static bool copy_tree(const char *src, const char *dst, uint64_t *total, int *fi
     return ok;
 }
 
+// The last resort: a zip that wraps its files in folders of its own (<Mod>/<Sub>/romfs, seen on GameBanana). Find the
+// romfs folder by name, the way the emulators do (yuzu's FindSubdirectoryCaseless), up to two folders deep.
+static bool find_romfs_dir(const char *dir, int depth, char *out, size_t n) {
+    if (depth > 2) return false;
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *e;
+    while (!found && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[P];
+        join(p, sizeof p, dir, e->d_name);
+        if (!is_dir(p)) continue;
+        if (!strcasecmp(e->d_name, "romfs")) { snprintf(out, n, "%s", p); found = true; }
+        else found = find_romfs_dir(p, depth + 1, out, n);
+    }
+    closedir(d);
+    return found;
+}
+
 static bool romfs_source(const char *staging, char *out, size_t n) {
     static const char *const tails[] = {
         "romfs",
@@ -163,20 +184,7 @@ static bool romfs_source(const char *staging, char *out, size_t n) {
         snprintf(out, n, "%s", p);
         return true;
     }
-    // A plain GameBanana zip usually wraps the mod in one folder: <stage>/<ModName>/romfs.
-    DIR *d = opendir(staging);
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d))) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char q[P], r[P];
-            join(q, sizeof q, staging, e->d_name);
-            join(r, sizeof r, q, "romfs");
-            if (is_dir(r)) { snprintf(out, n, "%s", r); closedir(d); return true; }
-        }
-        closedir(d);
-    }
-    return false;
+    return find_romfs_dir(staging, 0, out, n);
 }
 
 static bool texture_name(const char *name) {

@@ -9,6 +9,7 @@
 #include "hle.h"
 #include "hle/mouse_sword.h"  // MS_*: one range and one default for the mouse combat settings (settings, menu, step)
 #include "input_bind.h"
+#include "stick.h"  // STICK_*: the stick deadzone's range and defaults (runtime/stick.h and its tests)
 
 #define SETTINGS_FILE settings_file()
 
@@ -33,7 +34,9 @@ Settings g_settings = {
     .mouse_sens = 1.0f,
     .mouse_deadzone = MS_DEFAULT_DEADZONE,   // (vanilla: the slice's old fixed thresholds)
     .mouse_diag_snap = MS_DEFAULT_DIAG_SNAP,
-    .stick_deadzone = 0,                      // (as the pad reports it; "Stick deadzone" in the menu)
+    .lstick_deadzone = STICK_DZ_DEFAULT,      // (runtime/stick.h; "Stick deadzone" in the menu)
+    .rstick_deadzone = STICK_DZ_DEFAULT,
+    .stick_outer_range = STICK_OUTER_DEFAULT,
     .stick_center = {0, 0, 0, 0},
     .motion_controls = false,
     .motion_sens = 100,
@@ -164,6 +167,8 @@ void settings_load(void) {
     if (!f) return;
     char line[256];
     bool tip_key = false, aspect_key = false;
+    bool have_lstick = false, have_rstick = false;
+    int old_stick_deadzone = -1;  // (v0.8.4 had one deadzone for both sticks, in percent)
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -224,7 +229,10 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_deadzone")) g_settings.mouse_deadzone = (float)atof(val);
         else if (!strcmp(key, "mouse_diag_snap")) g_settings.mouse_diag_snap = (float)atof(val);
         else if (!strcmp(key, "mouse_rmb_bash")) g_settings.mouse_rmb_bash = atoi(val) != 0;
-        else if (!strcmp(key, "stick_deadzone")) g_settings.stick_deadzone = atoi(val);
+        else if (!strcmp(key, "lstick_deadzone")) g_settings.lstick_deadzone = (float)atof(val), have_lstick = true;
+        else if (!strcmp(key, "rstick_deadzone")) g_settings.rstick_deadzone = (float)atof(val), have_rstick = true;
+        else if (!strcmp(key, "stick_outer_range")) g_settings.stick_outer_range = (float)atof(val);
+        else if (!strcmp(key, "stick_deadzone")) old_stick_deadzone = atoi(val);  // (carried into both sticks below)
         else if (!strcmp(key, "stick_center")) {
             int lx = 0, ly = 0, rx = 0, ry = 0;
             if (sscanf(val, "%d,%d,%d,%d", &lx, &ly, &rx, &ry) == 4)
@@ -294,6 +302,8 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    if (old_stick_deadzone >= 0 && !have_lstick && !have_rstick)  // (the one deadzone both sticks shared: keep it)
+        g_settings.lstick_deadzone = g_settings.rstick_deadzone = old_stick_deadzone / 100.0f;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     if (g_settings.volume < 0) g_settings.volume = 0;
@@ -310,8 +320,15 @@ void settings_load(void) {
     if (!isfinite(g_settings.mouse_diag_snap) || g_settings.mouse_diag_snap <= 0) g_settings.mouse_diag_snap = MS_DEFAULT_DIAG_SNAP;
     if (g_settings.mouse_diag_snap < MS_MIN_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MIN_DIAG_SNAP;
     if (g_settings.mouse_diag_snap > MS_MAX_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MAX_DIAG_SNAP;
-    if (g_settings.stick_deadzone < 0) g_settings.stick_deadzone = 0;
-    if (g_settings.stick_deadzone > 40) g_settings.stick_deadzone = 40;
+    if (!isfinite(g_settings.lstick_deadzone)) g_settings.lstick_deadzone = STICK_DZ_DEFAULT;
+    if (g_settings.lstick_deadzone < 0) g_settings.lstick_deadzone = 0;
+    if (g_settings.lstick_deadzone > STICK_DZ_MAX) g_settings.lstick_deadzone = STICK_DZ_MAX;
+    if (!isfinite(g_settings.rstick_deadzone)) g_settings.rstick_deadzone = STICK_DZ_DEFAULT;
+    if (g_settings.rstick_deadzone < 0) g_settings.rstick_deadzone = 0;
+    if (g_settings.rstick_deadzone > STICK_DZ_MAX) g_settings.rstick_deadzone = STICK_DZ_MAX;
+    if (!isfinite(g_settings.stick_outer_range)) g_settings.stick_outer_range = STICK_OUTER_DEFAULT;
+    if (g_settings.stick_outer_range < STICK_OUTER_MIN) g_settings.stick_outer_range = STICK_OUTER_MIN;
+    if (g_settings.stick_outer_range > STICK_OUTER_MAX) g_settings.stick_outer_range = STICK_OUTER_MAX;
     for (int i = 0; i < 4; i++) {
         if (g_settings.stick_center[i] < -32767) g_settings.stick_center[i] = -32767;
         if (g_settings.stick_center[i] > 32767) g_settings.stick_center[i] = 32767;
@@ -355,7 +372,9 @@ void settings_save(void) {
             g_settings.mouse_sens);
     fprintf(f, "mouse_deadzone = %.1f\nmouse_diag_snap = %.2f\nmouse_rmb_bash = %d\n", g_settings.mouse_deadzone,
             g_settings.mouse_diag_snap, g_settings.mouse_rmb_bash);
-    fprintf(f, "stick_deadzone = %d\n", g_settings.stick_deadzone);
+    fprintf(f, "lstick_deadzone = %.2f\n", g_settings.lstick_deadzone);
+    fprintf(f, "rstick_deadzone = %.2f\n", g_settings.rstick_deadzone);
+    fprintf(f, "stick_outer_range = %.2f\n", g_settings.stick_outer_range);
     fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
             g_settings.stick_center[2], g_settings.stick_center[3]);
     fprintf(f, "motion_controls = %d\nmotion_sens = %d\n", g_settings.motion_controls, g_settings.motion_sens);
