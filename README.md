@@ -5,6 +5,8 @@ Windows app with a Vulkan renderer. Derived from [LAS Recomp](https://github.com
 
 <a href="https://recomplauncher.com/game/skywardrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
+<a href="https://ko-fi.com/ramaas8"><img alt="Support on Ko-fi" src="https://ko-fi.com/img/githubbutton_sm.svg" height="32"></a>
+
 > **Unofficial fan project, not affiliated with or endorsed by Nintendo.** "The Legend of Zelda" and "Skyward Sword"
 > are trademarks of Nintendo. This repository contains **no** game code, assets, fonts, keys or game files.
 > You must supply your own legally obtained copy of the game; the build generates C code locally from your files,
@@ -125,6 +127,13 @@ SkywardRecomp stands on the work of these projects. Thank you.
 - **BIZ UDPGothic, Baloo 2, DejaVu** fonts: see `third_party/fonts/`.
 
 Not affiliated with any of the above or with Nintendo.
+
+## Support
+
+SkywardRecomp is free and always will be. If it is useful to you, you can buy me a coffee:
+
+- Ko-fi: <https://ko-fi.com/ramaas8>
+- GitHub Sponsors: <https://github.com/sponsors/Ramasanjaya22>
 
 ## Contributing
 

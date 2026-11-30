@@ -358,6 +358,15 @@ extern "C" void controls_tab_draw(float scale) {
     opt_toggle("360-degree movement", &g_settings.move_360, false,
                "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
 
+    opt_section("Sword and camera");
+    opt_toggle("Free camera look", &g_settings.free_cam, false,
+               "Move the camera with the right stick without holding L. Tap L to switch it on/off for this session.");
+    if (g_settings.free_cam)
+        opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
+                   "Camera-only right-stick speed.");
+    opt_toggle("ZR sword jab", &g_settings.zr_attack, false,
+               "A tap of ZR jabs with the sword (the right-stick click). Hold ZR still opens the item wheel.");
+
     opt_section("Controller");
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
     if (g_settings.rumble) {

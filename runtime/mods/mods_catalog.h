@@ -33,10 +33,24 @@ void mods_catalog_free(ModsCatalog *c);
 // for no cache. On failure c stays empty and err holds a plain reason.
 bool mods_catalog_fetch(ModsCatalog *c, const char *root, char *err, size_t err_size);
 
-// Resolve one mod's newest downloadable file (the install step only). Fills file_id and url; reuses the same parser
-// as the list. On failure err is a plain reason.
-bool mods_catalog_resolve(int id, int *file_id, char *url, size_t url_size, uint64_t *size, char *err,
-                          size_t err_size);
+// One downloadable file of a mod. A multi-part rar arrives as one entry per part, in part order.
+enum { MODS_MAX_PARTS = 32 };
+typedef struct {
+    int file_id;
+    char name[256];  // the server's file name: a multi-part rar's sibling names must be kept for libarchive
+    char url[512];
+    uint64_t size;
+} ModsPart;
+typedef struct {
+    ModsPart parts[MODS_MAX_PARTS];
+    int n;
+    uint64_t size;  // sum of the parts
+} ModsParts;
+
+// Resolve one mod's newest downloadable file (the install step only). `first_name` receives the first part's file
+// name (what the unpacker opens). Reuses the same parser as the list. On failure err is a plain reason.
+bool mods_catalog_resolve_parts(int id, ModsParts *out, char *first_name, size_t first_size, char *err,
+                                size_t err_size);
 
 #ifdef __cplusplus
 }

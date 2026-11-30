@@ -429,10 +429,6 @@ static void tab_display(void) {
     if (opt_toggle("AMD Anti-Lag 2", &g_settings.anti_lag, false,
                    "Lower input latency on AMD Vulkan GPUs. Applies on the next launch."))
         settings_save();
-    if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false,
-                   "Start the game directly on launch.")) {
-        settings_save();
-    }
     opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.");
     {   // display order -> FPS_* (settings.h)
         static const char *fps[] = {"Auto", "30", "60", "90 (experimental)", "120 (experimental)", "Unlocked (experimental)"};
@@ -447,10 +443,7 @@ static void tab_display(void) {
                        "display's refresh rate the image can tear. At 60-120, a PC that can't keep up shows fewer frames, at the game's real speed.", false))
             g_settings.fps_target = fps_value[fi];
     }
-    opt_toggle("Free camera look", &g_settings.free_cam, false, "Move the camera with the right stick without holding L. Tap L to switch it on/off for this session.");
-    if (g_settings.free_cam)
-        opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f", "Camera-only right-stick speed.");
-    opt_toggle("ZR sword jab", &g_settings.zr_attack, false, "A tap of ZR jabs with the sword (the right-stick click). Hold ZR still opens the item wheel.");
+    // (Free camera and ZR sword rows live on the Controls tab: rows are grouped by topic, SKY-13)
 
     opt_section("Rendering");
     // display order -> RES_* (the ini / enum order predates the menu order)
@@ -809,8 +802,155 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     return shell_draw(surface, scale, font, font_big, SHELL_CHROME_CLOSE);
 }
 
-bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
-                    void (*save_data)(float), void (*files)(float)) {
+// The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
+// false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
+// first tab, game files and fonts, drawn by launcher.mm).
+static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), void (*save_data)(float)) {
+    // (id: the page; -1 = Prelaunch)
+    struct Tab { const char *name; int id; bool on; };
+    Tab tabs[11];
+    int ntabs = 0;
+    if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
+    static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
+                                  "Cosmetics", "Controls", "Quit", "Saves", "Mods"};
+    static const int order[] = {0, 1, 8, 6, 10, 9};  // Video, Audio, Controls, Gameplay, Saves, Quit - grouped by topic
+                                                     // (SKY-13; ids stay: test hooks). Quit and Mods: in game only. Mods is implemented
+                                                     // in runtime/mods but left out of this menu: its ten tabs already fill the bar; the
+                                                     // launcher's MODS page is the way in.
+    for (int i : order)  // (Quit and Mods: in game only - the start screen has its own QUIT, and a tab too many cut names short)
+        if ((i != 9 && i != 11) || !prelaunch) tabs[ntabs++] = {names[i], i, true};
+    int cur = 0;  // g_tab / g_tab_request hold ids
+    for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
+    if (!tabs[cur].on) cur = 0;
+    // L/R (or Q/E) switch tabs, skipping greyed-out ones (not while typing: Q / E are letters then, and the on-screen
+    // keyboard has the controller)
+    if (g_tab_request_ext >= 0) { g_tab_request = g_tab_request_ext; g_tab_request_ext = -1; }
+    bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
+    static int focused_tab = -99;  // the tab the controller's cursor is on (from the frame before; -99: none)
+    bool switching = false;  // (L / R this frame: the page changes next frame)
+    if (!any_popup && !typing) {
+        int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
+                 : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
+        if (step) {
+            int i = cur;
+            do i = (i + step + ntabs) % ntabs; while (!tabs[i].on);
+            g_tab_request = tabs[i].id;
+            // the cursor goes onto the new tab (left behind on the tab bar, A on it switched straight back - user
+            // 2026-10-11; left in the old page, it stayed on a row that is gone, and Down went on from where that row
+            // had been)
+            g_focus_tab = tabs[i].id, g_focus_frames = 0;
+            switching = true;
+        }
+    }
+    bool down = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
+                                          ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
+                                          ImGui::IsKeyPressed(ImGuiKey_DownArrow));
+    bool up = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
+                                        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) || ImGui::IsKeyPressed(ImGuiKey_UpArrow));
+    // The first Down on a page just switched to (L / R, a click or A on a tab, the menu opening), or Down with the
+    // cursor on the tab bar: the page's first enabled row, top to bottom - never ImGui's pick from wherever its cursor
+    // was (a row of the page before, the tab bar's x). Option rows take it (opt_focus_first); a page without them gets
+    // its first control (g_page_focus_next).
+    if (ImGui::GetIO().MouseClicked[0]) g_page_fresh = false;  // (the mouse went into the page)
+    bool down_from_tab = down && !switching &&
+                         ((focused_tab != -99 && ImGui::GetCurrentContext()->NavCursorVisible) || g_page_fresh);
+    if (down_from_tab) {
+        ImGui::NavMoveRequestCancel();  // (ImGui's own move this frame)
+        g_page_fresh = false;
+        g_focus_tab = -99, g_focus_frames = 0;  // (the cursor stops going back to the tab)
+    }
+    opt_focus_first(down_from_tab);
+    // Up / Down on a page of option rows: the next / previous row in order (opt_nav_step), not ImGui's spatial pick
+    if ((down || up) && !down_from_tab && !switching && opt_nav_step(down ? 1 : -1)) ImGui::NavMoveRequestCancel();
+    opt_frame_reset();
+    // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
+    // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
+    // rows), or the close button
+    ImGuiContext &g = *ImGui::GetCurrentContext();
+    ImGuiWindow *root = ImGui::GetCurrentWindow()->RootWindow;
+    static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
+    if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
+    if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
+        for (int k = 0; k < ntabs; k++) {
+            const Tab &t = tabs[k];
+            ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
+            char lbl[64];
+            snprintf(lbl, sizeof lbl, prelaunch ? " %s " : "  %s  ", t.name);  // (ten tabs: tighter, so none is cut short)
+            ImGui::BeginDisabled(!t.on);  // (out of the game: Save Editor, Warp, Cheats)
+            // focus (controller / keyboard): the tab lights up a little with a gold bar along its bottom, instead of
+            // ImGui's outline (it sits 4 px outside the tab and the tab bar's clipping could cut its top off on macOS)
+            // (focused_tab: from the frame before - colours go in before the tab is drawn)
+            bool lit = focused_tab == t.id && ImGui::GetCurrentContext()->NavCursorVisible;
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+            if (lit) {
+                ImGui::PushStyleColor(ImGuiCol_Tab, ImVec4(0.19f, 0.27f, 0.22f, 1));
+                ImGui::PushStyleColor(ImGuiCol_TabHovered, ImVec4(0.19f, 0.27f, 0.22f, 1));
+            }
+            if (g_focus_tab == -1 && !prelaunch) g_focus_tab = 8;  // (no Prelaunch in game: Controls, the first tab)
+            bool focus_here = g_focus_tab == t.id || (g_focus_tab == -100 && t.id == g_tab);
+            bool open = ImGui::BeginTabItem(lbl, NULL, f);
+            ImGui::PopStyleColor(lit ? 3 : 1);
+            if (focus_here) {  // the controller's cursor starts on this tab (SetKeyboardFocusHere skips tabs: no tab stop)
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::SetNavCursorVisible(true);
+                // a few frames: the page's child window appearing makes ImGui pick its first widget once it's laid out
+                if (++g_focus_frames >= 4) g_focus_tab = -99, g_focus_frames = 0;
+                else g_focus_tab = t.id;
+            }
+            if (lit) {
+                ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                float h = 4 * scale > 2 ? 4 * scale : 2;
+                ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x + 2, b.y - h), ImVec2(b.x - 2, b.y),
+                                                          IM_COL32(236, 194, 84, 255));  // (the menu's gold)
+            }
+            if (ImGui::IsItemFocused()) focused_tab = t.id;
+            else if (focused_tab == t.id) focused_tab = -99;
+            ImGui::EndDisabled();
+            if (open) {
+                if (t.id != g_shown_tab) g_shown_tab = t.id, g_page_fresh = true, g_page_focus_next = false;
+                g_tab = t.id;
+                ImGui::Spacing();
+                ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
+                                  ImGuiWindowFlags_NavFlattened);
+                if (g_page_focus_next) {  // (a page without option rows: its first control)
+                    g_page_focus_next = false;
+                    ImGui::SetKeyboardFocusHere();
+                    ImGui::SetNavCursorVisible(true);
+                }
+                switch (t.id) {
+                case -1: prelaunch(scale); break;
+                case 0: tab_display(); break;
+                case 1: tab_audio(); break;
+                case 6: difficulty_draw(scale); break;
+                case 8: controls_tab_draw(scale); break;
+                case 9: tab_quit(scale, in_game); break;
+                case 10: if (save_data) save_data(scale); else tab_saves(); break;
+                case 11: mods_tab_draw(scale); break;  // (state shared with the launcher: mods.h)
+                }
+                static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
+                if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
+                // no enabled option row took the cursor: the page's first control, next frame (SetKeyboardFocusHere:
+                // the first item that takes the cursor, in order)
+                if (opt_focus_first_left() && down_from_tab) g_page_focus_next = true;
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+        }
+        g_tab_request = -2;
+        opt_focus_first_left();  // (no page drawn: nothing took it)
+        ImGui::EndTabBar();
+    }
+    nav_in_page = g.NavWindow && g.NavWindow != g.NavWindow->RootWindow && g.NavWindow->RootWindow == root;
+    // (checks: fresh presses only - a held key's repeats come faster than a check's few frames)
+    bool down1 = down && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false) ||
+                          ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, false) || ImGui::IsKeyPressed(ImGuiKey_DownArrow, false));
+    bool up1 = up && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, false) ||
+                      ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, false) || ImGui::IsKeyPressed(ImGuiKey_UpArrow, false));
+    for (int k = 0; k < ntabs; k++)
+        if (tabs[k].id == g_tab) focus_check(down1, up1, down, focused_tab, g_tab, tabs[k].name);
+}
+
+void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), void (*save_data)(float)) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)

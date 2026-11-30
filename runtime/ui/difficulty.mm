@@ -66,6 +66,8 @@ extern "C" void difficulty_draw(float scale) {
     }
     if (opt_toggle("Mirror mode", &g_settings.mirror_mode, false, "Mirrors the game world."))
         settings_save();
+    if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false, "Start the game directly on launch."))
+        settings_save();
     // (LA's levers - hookshot, Guardian Acorns, walk speed, damage, timer, LiveSplit - are gone: their
     // patch sites are LA addresses, 0 in SS)
     opt_end();
