@@ -6,14 +6,14 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Skyward Sword HD 1.0.0 base game (01002DA013484000, v0, no update): its .nsp, or a folder with its exefs and romfs.",
+      "label": "Your Skyward Sword HD 1.0.0 base game (01002DA013484000, v0, no update): its .nsp or .xci, or a folder with its exefs and romfs.",
       "role": "game",
       "formats": [
         { "type": "folder" },
-        { "type": "file", "extensions": ["nsp"], "requires": ["keys"] }
+        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }
       ]
     },
-    { "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp", "role": "key", "shared": "switch.prod-keys" }
+    { "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp/.xci", "role": "key", "shared": "switch.prod-keys" }
   ],
   "prepare": {
     "program": ["skywardrecomp.exe", "SkywardRecomp.AppImage"],

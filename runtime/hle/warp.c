@@ -655,8 +655,7 @@ static void pane_scan_tick(uint64_t frame) {
     if (at < 0 || (long)frame != at) return;
     extern uint64_t g_bt_first_x0;  // fnprof.c: x0 of the first LARECOMP_FNPROF_BT function hit (addr 0 = use it)
     if (!addr) addr = g_bt_first_x0;
-    if (addr == 1) { extern uint64_t chaos_dgnmap_obj(void); addr = chaos_dgnmap_obj(); }  // 1 = the dungeon map page
-    if (addr == 2) { extern uint64_t tracker_map_obj(void); addr = tracker_map_obj(); }  // 2 = the overworld map page
+    if (addr < 0x1000) return;  // (1 / 2 named the retired LA map overlays)
     LOG("[pane] scanning from %llx\n", (unsigned long long)addr);
     if (!addr) return;
     static uint64_t seen[4096];

@@ -16,6 +16,7 @@ extern "C" {
 #include "option_rows.h"
 #include "palette.h"
 #include "osk.h"
+#include "shell.h"
 
 static float g_scale = 1;
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
@@ -28,48 +29,25 @@ static bool g_next_mark, g_next_warn;
 void opt_mark_next(void) { g_next_mark = true; }
 void opt_warn_next(void) { g_next_warn = true; }
 static int g_indent;
-static bool g_focus_req, g_take_first;  // (opt_focus_first: requested / this page's first row takes it)
-void opt_focus_first(bool on) { g_focus_req = on; }
-static int g_focus_row = -1;  // (opt_focus_row: this page's row with that index takes the cursor)
-void opt_focus_row(int i) { g_focus_row = i; }
-bool opt_focus_first_left(void) {
-    bool left = g_focus_req || g_take_first;
-    g_focus_req = g_take_first = false;
-    g_focus_row = -1;
-    return left;
-}
-// this frame's rows in order (focus checks): labels, the first enabled one, the focused one
-static std::vector<std::string> g_rows;
-static std::vector<int> g_row_pane;  // (each row's pane: 0 the left one, 1 opt_split's right one)
-static int g_row_first = -1, g_row_focus = -1, g_pane;
-int opt_row_count(void) { return (int)g_rows.size(); }
-const char *opt_row_label(int i) { return i >= 0 && i < (int)g_rows.size() ? g_rows[i].c_str() : ""; }
-int opt_first_row(void) { return g_row_first; }
-int opt_focused_row(void) { return g_row_focus; }
-void opt_frame_reset(void) { g_rows.clear(), g_row_pane.clear(), g_row_first = g_row_focus = -1; }
-// Up / Down between option rows go by the rows' order, not ImGui's spatial pick: that skipped indented sub-rows
-// (Rumble -> Controller light past Intensity), and past the last row went up to the tab bar
-bool opt_nav_step(int dir) {
-    int from = g_row_focus, n = (int)g_row_pane.size();  // (the frame before's rows)
-    if (from < 0 || from >= n) return false;  // (the cursor isn't on an option row)
-    int to = from + dir;
-    while (to >= 0 && to < n && g_row_pane[to] != g_row_pane[from]) to += dir;  // (the same pane)
-    if (to < 0 || to >= n) {
-        if (dir < 0) return false;  // Up from the top row: out of the page (ImGui: the tab bar / controls above)
-        to = from;                  // Down from the last row: stays
-    }
-    g_focus_row = to;
-    return true;
-}
+static int g_pane;  // (0 the left pane, 1 opt_split's right one)
+// Focus state lives in the shell (shell.mm): the launcher and the in-game menu share one manager.
+void opt_focus_first(bool on) { sf_want_first(on); }
+void opt_focus_row(int i) { sf_want_row(i); }
+bool opt_focus_first_left(void) { return sf_pending(); }
+int opt_row_count(void) { return sf_rows(); }
+const char *opt_row_label(int i) { return sf_label(i); }
+int opt_first_row(void) { return sf_first(); }
+int opt_focused_row(void) { return sf_focused(); }
+void opt_frame_reset(void) { sf_begin_frame(); }
+// Up / Down between option rows go by the rows' order, not ImGui's spatial pick.
+bool opt_nav_step(int dir) { return sf_nav_step(dir); }
 static std::unordered_map<ImGuiID, int> g_ids;  // this page's rows so far, by id (two rows with one label)
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
 
 void opt_begin(const char *id, float scale) {
     g_scale = scale;
-    g_take_first = g_focus_req;
-    g_focus_req = false;
-    if (g_take_first) ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
+    sf_begin_page();
     g_indent = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
     ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -93,6 +71,11 @@ void opt_section(const char *title) {
 // chevron: a ">" on the right (opt_link)
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
                bool arrows = false, bool chevron = false) {
+    if (!shell_search_match(label, desc)) {  // (the search box hides rows that don't match)
+        g_next_disabled = g_next_mark = g_next_warn = false;
+        return 0;
+    }
+    int idx = sf_rows();
     // a label a row above already has (Save Editor: Bombs, Magic Powder under Equipment and Ammo) gets an id of its
     // own: two rows with one id share the controller's cursor - ImGui kept the later one's place, so Up / Down from
     // the first went on from the second (a row far below, or the edge of the view)
@@ -106,30 +89,27 @@ static int row(const char *label, const std::string &value, bool changed, const 
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     bool off = g_next_disabled;  // (greyed out: still selectable, so its description shows, but it can't change)
-    if (g_take_first && !off) {  // (opt_focus_first: the first row that isn't greyed out)
-        g_take_first = false;
+    if (sf_take_first(!off)) {  // (opt_focus_first: the first row that isn't greyed out)
         ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
         ImGui::SetNavCursorVisible(true);
         // the page from its top when the row is in its first screen (its section title shows), else the row at the top
         if (ImGui::GetCursorPosY() < ImGui::GetWindowHeight()) ImGui::SetScrollY(0);
         else ImGui::SetScrollHereY(0);
     }
-    if (g_focus_row >= 0 && g_focus_row == (int)g_rows.size()) {  // (opt_focus_row / opt_nav_step)
-        g_focus_row = -1;
+    if (sf_take_request(idx)) {  // (opt_focus_row / opt_nav_step)
         ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
         ImGui::SetNavCursorVisible(true);
         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
     }
-    if (!off && g_row_first < 0) g_row_first = (int)g_rows.size();
-    if (ImGui::IsItemFocused()) g_row_focus = (int)g_rows.size();
-    g_rows.push_back(dup ? std::string(label) + " #" + std::to_string(dup + 1) : std::string(label));
-    g_row_pane.push_back(g_pane);
+    bool focused_now = ImGui::IsItemFocused();
+    sf_add_row(dup ? (std::string(label) + " #" + std::to_string(dup + 1)).c_str() : label, g_pane, !off,
+               focused_now, arrows || chevron);
     bool mark = g_next_mark, warn = g_next_warn;
     g_next_disabled = g_next_mark = g_next_warn = false;
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     int step = clicked && !off ? 2 : 0;
     g_held = false;
-    if (foc && !off) {
+    if (foc && !off && (arrows || chevron)) {  // (only a value row owns left / right; the rest leave them for the shell's back)
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
             ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
             step = -1;

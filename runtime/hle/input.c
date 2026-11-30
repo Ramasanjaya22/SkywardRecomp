@@ -1007,10 +1007,6 @@ static void fill_state(Cpu *c) {
         extern uint64_t pets_menu_input(uint64_t b, int32_t st[4]);
         int32_t st[4] = {lx, ly, rx, ry};
         b = pets_menu_input(b, st);
-        // the check tracker drives the Map page in randomizer seeds (runtime/ui/tracker_overlay.mm): its cursor takes
-        // the d-pad / left stick / A / Y (and B while one of its panels is open)
-        extern uint64_t tracker_map_input(uint64_t b, int32_t st[4]);
-        b = tracker_map_input(b, st);
         lx = st[0], ly = st[1], rx = st[2], ry = st[3];
     }
     // ZR tap -> the game's own jab (right-stick click). In the button-only scheme ZR is the item wheel, so a
@@ -1024,7 +1020,6 @@ static void fill_state(Cpu *c) {
     static uint64_t last_b;
     if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;
-    const int32_t rstick_note_ry = ry;  // raw stick for other features, before free-camera scaling
     // Free camera: right-stick motion implies L, so the camera turns without holding L. A short L press toggles
     // the session (setting unchanged); holding L while it is on withholds L and suspends the camera so the stick
     // swings the sword. ZR/ZL/R held keep it off; free_cam_sens scales the camera stick only.
@@ -1064,7 +1059,6 @@ static void fill_state(Cpu *c) {
     *(uint64_t *)(s + 8) = b;  // (stored once above; re-stored here with the blocks' own changes)
     *(int32_t *)(s + 16) = lx;
     *(int32_t *)(s + 20) = ly;
-    { extern void input_note_rstick(int32_t ry); input_note_rstick(rstick_note_ry); }
     *(int32_t *)(s + 24) = rx;
     *(int32_t *)(s + 28) = ry;
     *(uint32_t *)(s + 32) = 1;  // IsConnected

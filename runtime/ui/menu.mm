@@ -15,6 +15,7 @@
 #include "imgui.h"
 #include "option_rows.h"
 #include "palette.h"
+#include "shell.h"
 #include "mods.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
@@ -38,19 +39,13 @@ extern "C" {
 #include "nvn/vulkan/dlss.h"  // dlss_available(): likewise for NVIDIA's runtime on an RTX GPU
 #endif
 #include "menu.h"
-extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: this is the event loop's)
 void input_reset(void);
-void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
-void save_editor_on_open(void);
-void rando_tab_draw(float scale);
-bool warp_tab_draw(float scale);  // warp_tab.mm: true when a warp started
-extern "C" void cheats_draw(float scale);  // cheats.mm
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
+void build_page(float scale);  // build_page.mm (start screen only)
 bool input_free_cam_active(void);  // runtime/hle/input.c
 bool controls_ui_took_back(void);
-bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../input_bind.h"
 #include "../paths.h"
 #include "../save_backup.h"
@@ -95,11 +90,10 @@ static void set_open(bool open) {
     g_open.store(open);
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
+    shell_search_clear();  // (a filter doesn't survive the menu closing)
     if (open) {
-        input_cursor_show();  // the menu is clickable at once, not only after the mouse moves
-        save_editor_on_open();
-        static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
-        menu_tabs_focus(!opened);  // selected one
+        static bool opened;  // the controller's cursor: the first page the first time this session, later the selected one
+        menu_tabs_focus(!opened);
         opened = true;
     }
     else { settings_save(); osk_cancel(); g_text_busy = false; }
@@ -306,23 +300,13 @@ static bool g_inited;
 static ImGuiContext *g_ctx;  // ours: the start screen (back to it after a reboot) has its own context
 static ImFont *g_font, *g_font_big;
 static ImFont *g_menu_font, *g_menu_font_big;  // the menu window (Baloo 2); everything else keeps g_font
-static int g_tab, g_tab_request = -2;  // (-2: no request; -1 is the Prelaunch tab)
-static int g_focus_tab = -99;  // put the nav cursor on this tab next frame (-100: the selected one; -99: none)
-static int g_focus_frames;
+int g_tab_request_ext = -1;  // (test hook: LARECOMP_MENU_TAB / launcher settings:<tab>: a legacy page id)
 
-// The start screen's Settings opening: the controller's cursor starts on the first tab the first time in a session,
-// later on the tab that's selected
-static bool g_page_fresh_seen;  // (focus_check: the menu opened)
-static bool g_page_fresh;  // the page shown hasn't been entered yet: the first Down goes to its first enabled row
-static bool g_page_focus_next;  // (that page has no option rows: its first control takes the cursor next frame)
-static int g_shown_tab = -1000;  // the page drawn last (its id)
-int g_tab_request_ext = -1;
-void menu_tabs_focus(bool first_tab) {
-    g_focus_tab = first_tab ? -1 : -100, g_focus_frames = 0, g_page_fresh = g_page_fresh_seen = true;
-}
-void menu_tabs_focus_tab(int id) {
-    g_tab_request_ext = id, menu_tabs_focus(false);
-}
+// Focus requests from outside the shell (the menu opening, the start screen's Settings): applied on the next draw.
+static bool s_want_focus, s_want_first_page;
+static int s_want_tab = -1;
+void menu_tabs_focus(bool first_tab) { s_want_focus = true, s_want_first_page = first_tab, sf_debug_forget(); }
+void menu_tabs_focus_tab(int id) { s_want_tab = id, s_want_focus = true, s_want_first_page = false, sf_debug_forget(); }
 
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
@@ -487,38 +471,76 @@ static void tab_display(void) {
         if (opt_choice("Internal resolution", &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
-    {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 on Windows)
+    {   // The base upscaler (bilinear, or the OS's own: MetalFX on macOS, AMD FSR 1 on Windows). The optional temporal
+        // engines are separate switches below; one stored value, so only one of them is ever on.
 #ifdef __APPLE__
         static const char *ups[] = {"Bilinear", "MetalFX"};
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
-        static const char *ups[] = {"Bilinear", "AMD FSR 1", "AMD FSR 3.1 / 4", "NVIDIA DLSS", "NVIDIA DLAA"};
-        const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                         "edge-aware upscaling and sharpening, sharper. AMD FSR 3.1 / 4: temporal, needs AMD's DLLs. "
-                         "NVIDIA DLSS / DLAA: NVIDIA's network, needs an RTX GPU and the DLSS runtime. DLAA: no scaling, "
-                         "just its anti-aliasing at full size. Bilinear: plain and soft.";
-        int nu = fsr_available() ? 3 : 2;  // (no DLL: the row is not offered and an old value falls back to FSR 1)
-        if (fsr_available() && dlss_available()) nu = 5;  // (the indexes below stay fixed: 3 DLSS, 4 DLAA)
+        static const char *ups[] = {"Bilinear", "AMD FSR 1"};
+        bool temporal = g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_DLSS ||
+                        g_settings.upscaler == UPSCALE_DLAA;
+        const char *ud = temporal
+            ? "How the image is scaled up to the window when it renders at a lower resolution. A temporal upscaler is on "
+              "below; turn it off to choose this one."
+            : "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: edge-aware "
+              "upscaling and sharpening, sharper. Bilinear: plain and soft.";
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
 #ifndef __APPLE__
-        if (g_settings.upscaler == UPSCALE_FSR) ui = 2;
-        if (g_settings.upscaler == UPSCALE_DLSS) ui = 3;
-        if (g_settings.upscaler == UPSCALE_DLAA) ui = 4;
-        if (ui >= nu) ui = 1;
+        if (temporal) opt_disable_next();
 #endif
-        char udm[512];
         if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
+            static char udm[512];
             snprintf(udm, sizeof udm, "%s\n\nNot used at Match display: the game already renders at your display's resolution.", ud);
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, nu, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : (ui == 2 ? UPSCALE_FSR : ui == 3 ? UPSCALE_DLSS
-                                 : ui == 4 ? UPSCALE_DLAA : UPSCALE_SHARP),
-                g_settings.upscaler_auto = false;
+        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : UPSCALE_SHARP, g_settings.upscaler_auto = false;
     }
+#ifndef __APPLE__
+    {   // the temporal engines: one switch each (the stored value is one enum, so turning one on turns the others off)
+        int up = g_settings.upscaler;
+        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
+        char d[512];
+        bool on = up == UPSCALE_FSR;
+        snprintf(d, sizeof d, "Temporal upscaling with AMD's FSR 3.1 / 4 engine, on top of the game's own image.");
+        if (!fsr_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", fsr_why_text(fsr_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("AMD FSR 3.1 / 4", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_FSR : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+        on = up == UPSCALE_DLSS;
+        snprintf(d, sizeof d, "NVIDIA's temporal upscaler (needs an RTX GPU). Reconstructs the image from the game's own "
+                 "lower resolution.");
+        if (!dlss_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("NVIDIA DLSS", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_DLSS : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+        on = up == UPSCALE_DLAA;
+        snprintf(d, sizeof d, "DLSS's anti-aliasing at full size, without scaling the image.");
+        if (!dlss_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("NVIDIA DLAA", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_DLAA : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+    }
+#endif
     {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader
         static const char *sh[] = {"Off", "On"};
         int v = g_settings.sharpen ? 1 : 0;
@@ -533,8 +555,26 @@ static void tab_display(void) {
     opt_choice("Shadows", &g_settings.shadow_quality, shadows, 2, SHADOW_DEFAULT,
                "The shadows that objects and characters cast. High draws them at twice the Switch's resolution, so their "
                "edges are sharper.");
+    static const char *ao[] = {"Switch", "High", "Off"};  // (AO_SWITCH, AO_HIGH, AO_OFF)
+    opt_choice("Ambient occlusion", &g_settings.ao_quality, ao, 3, AO_SWITCH,
+               "The game's ambient occlusion at the Switch's resolution, at twice it, or off.");
+#ifndef __APPLE__  // (both settings reach the GPU only through the Vulkan texture path)
+    {
+        static const char *aniso[] = {"Game's own", "2x", "4x", "8x", "16x"};
+        static const int aniso_value[] = {0, 2, 4, 8, 16};
+        int ai = 4;  // (settings.c's default is 16x)
+        for (int i = 0; i < 5; i++) if (aniso_value[i] == g_settings.anisotropy) ai = i;
+        if (opt_choice("Anisotropic filtering", &ai, aniso, 5, 4,
+                       "Forced anisotropic filtering for mipmapped textures. Game's own: the value the game sets."))
+            g_settings.anisotropy = aniso_value[ai];
+    }
+    opt_slider("Texture LOD bias", &g_settings.lod_bias, -2.0f, 0.0f, 0.25f, 0.0f, "%.2f",
+               "Added to the game's mip level of detail. Negative is sharper, with more shimmer at a distance.");
+#endif
+    opt_toggle("Remove screen blur", &g_settings.blur_removal, false,
+               "No tilt-shift blur at the top and bottom of the screen.");
+    opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false, "No Hero Mode icon on the HUD.");
 
-    // (LA's "Remove blur" / "Hide Hero Mode icon" and the Cosmetics tab are gone: they patched LA's art)
     opt_choice("Screen filter", &g_settings.screen_filter, g_screen_filters, N_SCREEN_FILTERS, 0,
                "A filter over the whole picture, the HUD included.");
     opt_end();
@@ -628,20 +668,7 @@ static void tab_quit(float scale, bool in_game) {
     opt_end();
 }
 
-extern "C" bool inventory_overlay_wanted(void);
-extern "C" bool tracker_overlay_wanted(void);
-extern "C" bool tracker_dungeon_wanted(void);
-extern "C" void tracker_dungeon_draw(ImVec2 display, ImFont *font);
-extern "C" void tracker_overlay_draw(ImVec2 display, ImFont *font);
-extern "C" bool chaos_overlay_wanted(void);
-extern "C" void chaos_overlay_draw(ImVec2 display, ImFont *font);
-extern "C" void inventory_overlay_draw(ImVec2 display, ImFont *font);
-extern "C" bool race_overlay_wanted(void);
-extern "C" void race_overlay_draw(ImVec2 display, ImFont *font, float scale);
-extern "C" bool pickup_flyin_wanted(void);  // (silent pickups: pickup_flyin.mm)
-extern "C" void pickup_flyin_draw(ImVec2 display, ImFont *font, float scale);
-extern "C" bool race_overlay_key(char *out, size_t cap);
-
+extern "C" void mods_toast_draw(ImVec2 display, ImFont *font, float scale);  // (launcher.mm: install finished)
 // ---- reusing the overlay's last drawing (LARECOMP_OVERLAY_CACHE=0: off, a new ImGui frame every present as before)
 // While only the FPS counter and / or the run timer are up (no menu, no input, nothing interactive or animated), the
 // overlay draws the same thing frame after frame: ImGui's NewFrame + layout + Render then run for nothing on the
@@ -733,43 +760,46 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     return ok;
 }
 
-// LARECOMP_MENU_FOCUS_LOG=1 (test; tools/menu_focus_sweep.sh): every Down / Up on a page of option rows is checked a
-// few frames later against the rows' order and logged "[menu] focus check ... OK / FAIL": the first Down after a tab
-// switch (however it came) or the menu opening, and Down from the tab bar, land on the page's first enabled row; Down
-// goes to the next row (the last one stays), Up to the row before, and Up from the top row onto the selected tab.
-static void focus_check(bool down, bool up, bool any_down, int focused_tab, int tab, const char *tab_name) {
-    static int on = -1;
-    if (on < 0) on = getenv("LARECOMP_MENU_FOCUS_LOG") != NULL;
-    if (!on) return;
-    static int shown = -1000, due_in, want, from, prev_focus = -1;  // (want: a row index, -1: the selected tab)
-    static bool first_down_due;
-    static const char *what;
-    if (tab != shown || g_page_fresh_seen) shown = tab, first_down_due = true, g_page_fresh_seen = false, prev_focus = -1;
-    int n = opt_row_count(), first = opt_first_row(), focus = opt_focused_row();
-    if (any_down && !down) first_down_due = false;  // (a held Down's repeat: the first Down was checked or skipped)
-    if ((down || up) && !due_in && n > 0) {
-        from = prev_focus, due_in = 4;
-        if (down && (first_down_due || from < 0)) want = first, what = first_down_due ? "first Down" : "Down from the tab bar";
-        else if (down) want = from + 1 < n ? from + 1 : from, what = "Down";
-        else if (from > 0) want = from - 1, what = "Up";
-        else if (from == 0) want = -1, what = "Up from the top row";
-        else due_in = 0;  // (Up on the tab bar: not a page move)
-        if (down) first_down_due = false;
-    } else if (down && n == 0 && first_down_due) {
-        first_down_due = false;
-        LOG("[menu] focus check: first Down on %s SKIP (no option rows)\n", tab_name);
+// (LARECOMP_MENU_FOCUS_LOG lived on the old tab-bar bookkeeping; the shell's focus manager is the one place now.)
+
+// The pages of each surface, into the shell (shell.mm). In game: the settings pages plus Mods and Quit. On the start
+// screen: Prelaunch first, no Quit, and the launcher's own Saves page. Ids and order are the rail's.
+static void add_page(unsigned surface, const char *id, const char *label, int icon, ShellBuildFn build, int flags,
+                     int legacy_id) {
+    ShellPage p = {id, label, icon, build, flags, legacy_id};
+    shell_page_add(surface, &p);
+}
+static void page_video(float) { tab_display(); }
+static void page_audio(float) { tab_audio(); }
+static void page_saves(float) { tab_saves(); }
+static void page_quit(float scale) { tab_quit(scale, true); }
+
+static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
+                      void (*save_data)(float), void (*files)(float)) {
+    unsigned surface = in_game ? SHELL_IN_GAME : SHELL_LAUNCHER;
+    shell_pages_reset(surface);
+    if (!in_game && prelaunch) add_page(surface, "prelaunch", "Prelaunch", SHELL_ICON_FOLDER, prelaunch, 0, -1);
+    if (!in_game && files) add_page(surface, "files", "Game Files", SHELL_ICON_FOLDER, files, 0, -2);
+    add_page(surface, "video", "Video", SHELL_ICON_VIDEO, page_video, 0, 0);
+    add_page(surface, "audio", "Audio", SHELL_ICON_AUDIO, page_audio, 0, 1);
+    add_page(surface, "gameplay", "Gameplay", SHELL_ICON_SLIDER, difficulty_draw, 0, 6);
+    add_page(surface, "controls", "Controls", SHELL_ICON_GAMEPAD, controls_tab_draw, 0, 8);
+    if (in_game) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, page_saves, 0, 10);
+    else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
+    add_page(surface, "mods", "Mods", SHELL_ICON_MOD, mods_tab_draw, 0, 11);
+    if (in_game) add_page(surface, "quit", "Quit", SHELL_ICON_EXIT, page_quit, 0, 9);
+    else add_page(surface, "build", "Build", SHELL_ICON_WRENCH, build_page, 0, 12);
+    int n = 0;
+    const ShellPage *pages = shell_pages(surface, &n);
+    if (s_want_first_page && n) shell_select(surface, pages[0].id);
+    if (s_want_tab >= 0) shell_select_legacy(surface, s_want_tab);
+    if (g_tab_request_ext >= 0) {  // (test hook: LARECOMP_MENU_TAB / settings:<tab>)
+        shell_select_legacy(surface, g_tab_request_ext);
+        g_tab_request_ext = -1;
     }
-    prev_focus = focus;
-    if (!due_in || --due_in) return;
-    bool ok = want >= 0 ? focus == want : focused_tab == tab;
-    char got[160];
-    if (focus >= 0) snprintf(got, sizeof got, "\"%s\"", opt_row_label(focus));
-    else snprintf(got, sizeof got, "tab %d", focused_tab);
-    char exp[160];
-    if (want >= 0) snprintf(exp, sizeof exp, "\"%s\"", opt_row_label(want));
-    else snprintf(exp, sizeof exp, "tab %d", tab);
-    LOG("[menu] focus check: %s on %s from %s -> %s (want %s) %s\n", what, tab_name,
-        from >= 0 ? opt_row_label(from) : "the tab bar", got, exp, ok ? "OK" : "FAIL");
+    if (s_want_focus) sf_request_rail();  // (the cursor starts on the selected rail entry)
+    s_want_tab = -1, s_want_focus = s_want_first_page = false;
+    return shell_draw(surface, scale, font, font_big, SHELL_CHROME_CLOSE);
 }
 
 // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
@@ -926,15 +956,16 @@ void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, v
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)
     style_init();
     ImGui::GetStyle().ScaleAllSizes(scale);
-    tabs_body(scale, in_game, prelaunch, save_data);
+    bool back = tabs_body(scale, font, font_big, in_game, prelaunch, save_data, files);
     ImGui::GetStyle() = saved;
     g_font = f0, g_font_big = f1;
+    return back;
 }
 
-// Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
-// pickup card). Free camera keeps this alive so its ON/OFF indicator is drawn even when no other overlay is active.
-static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bool chaos, bool race, bool flyin) {
-    return open || kbd || g_settings.show_fps || inv || trk || trkd || chaos || race || flyin || g_settings.free_cam;
+// Whether menu_render draws anything: the menu, the name entry, the FPS counter, the free-camera indicator, or a mod
+// install toast.
+static bool render_needed(bool open, bool kbd, bool note) {
+    return open || kbd || note || g_settings.show_fps || g_settings.free_cam;
 }
 
 #ifdef __APPLE__
@@ -945,10 +976,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
 #endif
     bool open = g_open.load();
-    // LA overlays (inventory, tracker, chaos, race, pickup fly-in) read LA addresses: never drawn over SS
-    bool inv = false, trk = false, trkd = false, chaos = false, race = false, flyin = false;
+    bool note = mods_note_pending();  // an install finished: the toast needs a frame even with nothing else open
     bool kbd = g_kbd.load() == 1;
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin)) {
+    if (!render_needed(open, kbd, note)) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -969,17 +999,26 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (g_ov_cache < 0) g_ov_cache = !getenv("LARECOMP_OVERLAY_CACHE") || atoi(getenv("LARECOMP_OVERLAY_CACHE")) != 0;
     char key[sizeof g_ov_key];
     key[0] = 0;
+    // Free camera's badge: two seconds after each toggle (the L tap that switches it), then it fades out so it
+    // doesn't sit over the picture for the whole session.
+    bool fc_act = input_free_cam_active();
+    static bool fc_was;
+    static double fc_at = -1e9;
+    if (fc_act != fc_was) fc_was = fc_act, fc_at = now;
+    float fc_a = 0;
+    if (g_settings.free_cam) {
+        double left = 2.0 - (now - fc_at);
+        if (left > 0) fc_a = left < 0.5 ? (float)(left / 0.5) : 1.0f;
+    }
     if (g_ov_cache) {
         fps_note(now, io.DeltaTime);
-        char rk[64];
-        // (only the FPS counter and the run timer; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !inv && !trk && !trkd && !chaos && !flyin && race_overlay_key(rk, sizeof rk)) {
+        // (only the FPS counter / free-camera indicator; input only reaches ImGui while the menu or the name entry is up)
+        if (!open && !kbd) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f | %s%s", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rk,
-                                  g_settings.free_cam ? (input_free_cam_active() ? " | FREECAM ON" : " | FREECAM OFF") : "");
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f | fc %d", tw, th, (int)g_settings.show_fps,
+                                  g_settings.show_fps ? g_fps_shown : 0.0, (int)(fc_a * 8));
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -1039,27 +1078,21 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::Text("%.0f fps", g_ov_cache ? g_fps_shown : io.Framerate);
         ImGui::End();
     }
-    if (g_settings.free_cam) {
+    if (fc_a > 0) {
         // (below the FPS counter when shown; same top-right corner otherwise)
         float y = 16 * scale;
         if (g_settings.show_fps) y += ImGui::GetFontSize() + 2 * ImGui::GetStyle().WindowPadding.y + 8 * scale;
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale, y), 0, ImVec2(1, 0));
-        ImGui::SetNextWindowBgAlpha(0.5f);
+        ImGui::SetNextWindowBgAlpha(0.5f * fc_a);
         ImGui::Begin("##freecam", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::Text("FREECAM %s", input_free_cam_active() ? "ON" : "OFF");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, fc_a));
+        ImGui::Text("FREECAM %s", fc_act ? "ON" : "OFF");
+        ImGui::PopStyleColor();
         ImGui::End();
     }
 
-    if (race) race_overlay_draw(io.DisplaySize, g_menu_font_big, scale);
-    if (flyin) pickup_flyin_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
-    if (trk) tracker_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    if (chaos) chaos_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    if (trkd) tracker_dungeon_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    if (inv) {
-        inventory_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont());
-    }
-
+    if (note) mods_toast_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
     if (open) {
         // dim the game behind the menu
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
@@ -1070,33 +1103,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
         g_font_big = g_menu_font_big;
         ImGui::PushFont(g_menu_font);
-        // header as on the start screen's Settings: the title, and a close X in the corner (B / Esc too). ("Title
-        // screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
-        ImGui::PushFont(g_font_big);
-        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Settings");
-        ImGui::PopFont();
-        {
-            float bx = 44 * scale;
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-            bool close = ImGui::InvisibleButton("##close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-            ImGui::PopStyleColor();
-            bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-            ImU32 col = hot ? IM_COL32(236, 194, 84, 255) : IM_COL32(220, 216, 205, 255);
-            float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * scale);
-            dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-            dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-            if (close) set_open(false);
-        }
-
-        bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();  // (before the
-        tabs_body(scale, true, NULL, NULL);                                                                        //  pages run)
-        // B with nothing focused-deeper closes the menu (not the Esc / B that ends typing: typing is from the frame
-        // before, so it's still true the frame a field lets go)
-        if (!any_popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
+        // the shell's header (title + close X) and rail, then the page
+        bool back = tabs_body(scale, g_menu_font, g_menu_font_big, true, NULL, NULL, NULL);
+        if (back) set_open(false);
+        // B with nothing deeper open closes the menu (typing is from the frame before: still true the frame a field
+        // lets go)
+        bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
+        if (!any_popup && !typing && !shell_took_back() && !ui_text_busy() && !controls_ui_took_back() &&
             ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
             set_open(false);

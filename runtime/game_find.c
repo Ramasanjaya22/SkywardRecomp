@@ -1,4 +1,4 @@
-// Finds the user's game in a folder they picked (runtime/game_find.h).
+// Finds the user's game in a folder they picked (runtime/game_find.h): the extracted files, or a base-game .nsp / .xci package.
 #include "game_find.h"
 
 #include <dirent.h>
@@ -66,8 +66,20 @@ static int hex_run(const char *s, size_t n) {
 // A .nsp is a PFS0 container: "PFS0", file count, string table size, then 24-byte entries (offset, size, name offset), the names, the data.
 // Only the table is read (a few KB of a multi-GB file), and it has to fit the file. Its ticket's name is the rights id, whose first 16 hex
 // digits are the title id: that tells base game from update, DLC and other games without any key.
+// A .xci (a cartridge image) has no readable title id at all: its NCAs are encrypted, so only its gamecard header's magic
+// is checked here, and the game it holds is confirmed when it is opened for extraction.
 int game_nsp_classify(const char *path, char *why, size_t why_size) {
 #define BAD(...) do { snprintf(why, why_size, __VA_ARGS__); fclose(f); return GAME_NSP_BAD; } while (0)
+    if (has_ext(path, ".xci")) {
+        FILE *f = fopen(path, "rb");
+        if (!f) { snprintf(why, why_size, "can't be opened (permissions, or the file is in use)"); return GAME_NSP_BAD; }
+        unsigned char h[4];
+        int ok = FSEEK64(f, 0x1100, SEEK_SET) == 0 && fread(h, 1, 4, f) == 4 && !memcmp(h, "HEAD", 4);
+        fclose(f);
+        if (!ok) { snprintf(why, why_size, "not a cartridge image: it has no gamecard header (wrong file type, or damaged)"); return GAME_NSP_BAD; }
+        why[0] = 0;
+        return GAME_NSP_UNKNOWN;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(why, why_size, "can't be opened (permissions, or the file is in use)"); return GAME_NSP_BAD; }
     if (FSEEK64(f, 0, SEEK_END) != 0) BAD("can't be read");
@@ -163,10 +175,9 @@ static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *
 
 // A package format the game can't be set up from: flagged, and the reason noted
 static void note_unusable(GameFind *g, const char *p) {
-    if (!(has_ext(p, ".xci") || has_ext(p, ".nca") || has_ext(p, ".nsz") || has_ext(p, ".xcz"))) return;
+    if (!(has_ext(p, ".nca") || has_ext(p, ".nsz") || has_ext(p, ".xcz"))) return;
     g->unusable = 1;
-    note(g, p, has_ext(p, ".nsz") || has_ext(p, ".xcz") ? "a compressed package (.nsz/.xcz): not supported, use the .nsp"
-               : has_ext(p, ".xci") ? "a cartridge image (.xci): not supported, use the .nsp or the extracted files"
+    note(g, p, has_ext(p, ".nsz") || has_ext(p, ".xcz") ? "a compressed package (.nsz/.xcz): not supported, use the .nsp or the .xci"
                                    : "a single .nca: not the whole package");
 }
 
@@ -200,7 +211,7 @@ static void walk(Walk *w, const char *dir, int depth) {
         if (n[0] == '.') continue;
         snprintf(p, sizeof p, "%s/%s", dir, n);
         g->files++;
-        if (has_ext(n, ".nsp")) {
+        if (has_ext(n, ".nsp") || has_ext(n, ".xci")) {
             if (!is_file(p)) continue;
             g->nsp_seen++;
             char why[200];
@@ -271,7 +282,7 @@ static void find_in(const char *dir, GameFindExefsCheck check, GameFind *g) {
     Walk *w = (Walk *)calloc(1, sizeof *w);
     if (!w) return;
     w->g = g;
-    if (is_file(dir) && has_ext(dir, ".nsp")) {  // (the package itself was picked)
+    if (is_file(dir) && (has_ext(dir, ".nsp") || has_ext(dir, ".xci"))) {  // (the package itself was picked)
         char why[200];
         g->nsp_seen = 1;
         int k = game_nsp_classify(dir, why, sizeof why);
@@ -372,7 +383,7 @@ void game_find_describe(const GameFind *g, char *out, size_t n) {
     } else {
         snprintf(num, sizeof num, "%d folder%s and %d file%s", g->dirs, g->dirs == 1 ? "" : "s", g->files, g->files == 1 ? "" : "s");
         put(out, n, &len, "Looked through %s: ", num, "");
-        put(out, n, &len, "no exefs + romfs folders and no usable .nsp.%s\n",
+        put(out, n, &len, "no exefs + romfs folders and no usable .nsp or .xci.%s\n",
             g->budget_hit ? " (The search stopped early because the folder is very large: choose a more specific one.)" : "", "");
     }
     for (int i = 0; i < g->nnotes; i++) {

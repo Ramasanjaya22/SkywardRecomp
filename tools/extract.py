@@ -5,7 +5,8 @@ MIT): the same NCA3 AES-CTR/XTS decryption, hierarchical PFS0 and IVFC verificat
 
 Two inputs, each checked against tools/data/expected-v<version>.json:
 
-1. The base game NSP alone: version 1.0.0. ExeFS and RomFS are read from its Program NCA.
+1. The base game NSP (or XCI cartridge image: its secure partition holds the same NCAs) alone: version 1.0.0. ExeFS
+   and RomFS are read from its Program NCA.
 2. The base game NSP plus the update NSP (title 01002DA013484800): the version the update carries (1.0.1). Its ExeFS
    is the update's; its RomFS is the update's BKTR patch applied over the base's RomFS, in pure Python (no hactool).
 
@@ -89,10 +90,24 @@ def partition_entries(f, offset, bound, magic=b'PFS0', stride=24):
     return entries
 
 
+GAMECARD_ROOT = 0x10000  # a gamecard (.xci) image's root HFS0: a fixed offset in the image
+GAMECARD_MAGIC = 0x1100  # where the gamecard header's "HEAD" magic sits (CardHeader at 0x1000 + 0x100)
+
+
 def container_entries(f, size):
+    """(kind, entries) of a game package: a PFS0 .nsp, or the secure partition of a gamecard (.xci) image. Both give the
+    same absolute .nca entries (an .xci's secure partition is an HFS0 that holds the very NCAs a .nsp holds), so the
+    whole extraction is shared."""
     if read_at(f, 0, 4) == b'PFS0':
         return 'nsp', partition_entries(f, 0, size)
-    raise ValueError('Expected an NSP (PFS0) game file; XCI is not supported')
+    if size >= GAMECARD_MAGIC + 4 and read_at(f, GAMECARD_MAGIC, 4) == b'HEAD':
+        require(size >= GAMECARD_ROOT + 0x10, 'Truncated cartridge image (.xci)')
+        root = partition_entries(f, GAMECARD_ROOT, size, magic=b'HFS0', stride=0x40)
+        secure = [e for e in root if e[0].lower() == 'secure']
+        require(len(secure) == 1, "The cartridge image (.xci) has no 'secure' partition (damaged, or a converted image)")
+        _, offset, length = secure[0]
+        return 'xci', partition_entries(f, offset, offset + length, magic=b'HFS0', stride=0x40)
+    raise ValueError('Expected a game package: an NSP (PFS0) or a cartridge image (.xci)')
 
 
 def load_keys(path):
@@ -567,7 +582,7 @@ def flatten_romfs(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--config', type=Path, default=ROOT / 'config.local.toml')
-    parser.add_argument('--base', type=Path, help='base game NSP (default: input.base of the config)')
+    parser.add_argument('--base', type=Path, help='base game NSP or XCI (default: input.base of the config)')
     parser.add_argument('--update', type=Path, help='update NSP, 1.0.1 (default: input.update of the config)')
     parser.add_argument('--keys', type=Path, help='prod.keys (default: input.keys of the config)')
     parser.add_argument('--work', type=Path, help='output directory with extracted/ (default: work.dir of the '
