@@ -95,11 +95,12 @@ if panel and home:
                 fail("palette.h", f"{name} on the {where} over bright art is {r:.1f}:1 (needs {want}:1)")
 
 # 5. The bottom scrim covers the corner text.
-m = re.search(r"kBottomScrim\[\]\[2\]\s*=\s*\{([^}]*)\}", LAUNCHER)
+m = re.search(r"kBottomScrim\[\]\[2\]\s*=\s*\{", LAUNCHER)
 if not m:
     fail("launcher.mm", "no kBottomScrim table: corner text sits on bare artwork")
 else:
-    stops = [(float(a), float(b)) for a, b in re.findall(r"\{\s*([\d.]+)f?\s*,\s*([\d.]+)f?\s*\}", m.group(1))]
+    tail = LAUNCHER[m.end():m.end() + 300]
+    stops = [(float(a), float(b)) for a, b in re.findall(r"\{\s*([\d.]+)f?\s*,\s*([\d.]+)f?\s*\}", tail)]
     if not stops:
         fail("launcher.mm", "kBottomScrim is empty")
     else:

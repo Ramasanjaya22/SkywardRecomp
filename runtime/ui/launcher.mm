@@ -1373,8 +1373,8 @@ static double g_mods_toast_until[MODS_UI_MAX_JOBS];
 extern "C" void mods_toast_draw(ImVec2 ds, ImFont *font, float sc) {
     ModsSnapshot snap;
     mods_manager_snapshot(&snap);
-    float w = fminf(ds.x * 0.44f, 700 * sc), h = 82 * sc, pad = 16 * sc;
-    float y = ds.y - pad - h;
+    float w = fminf(ds.x * 0.32f, 240 * sc), h = 48 * sc, pad = 16 * sc;
+    float y = ds.y - 85 * sc - h;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     for (int i = 0; i < snap.jobs_n; i++) {
         const ModsJobUi &j = snap.jobs[i];
@@ -1387,16 +1387,17 @@ extern "C" void mods_toast_draw(ImVec2 ds, ImFont *font, float sc) {
             continue;
         }
         float a = fminf(1.0f, (float)left * 2.0f);  // fade in the last half second
-        ImU32 bg = j.ok ? PAL_A(PAL_PANEL_U32, (int)(232 * a)) : PAL_A(PAL_PANEL_U32, (int)(232 * a));
-        ImU32 bd = j.ok ? PAL_A(PAL_OK, (int)(210 * a)) : PAL_A(PAL_ERR, (int)(210 * a));
+        ImU32 bg = PAL_A(PAL_PANEL_U32, (int)(245 * a));
+        ImU32 bd = j.ok ? PAL_A(PAL_OK, (int)(255 * a)) : PAL_A(PAL_ERR, (int)(255 * a));
         ImVec2 p(ds.x - pad - w, y), q(p.x + w, p.y + h);
-        dl->AddRectFilled(p, q, bg, 12 * sc);
-        dl->AddRect(p, q, bd, 12 * sc, 0, 2 * sc);
+        dl->AddRectFilled(p, q, bg, 7 * sc);
+        dl->AddRect(p, q, PAL_A(PAL_HAIRLINE_STRONG, (int)(255 * a)), 7 * sc, 0, 1 * sc);
+        dl->AddRectFilled(p, ImVec2(p.x + 2 * sc, q.y), bd, 1 * sc);
         char line[256];
         snprintf(line, sizeof line, "%s  %s", j.ok ? "Installed:" : "Install failed:", j.title);
-        dl->AddText(font, 26 * sc, ImVec2(p.x + 16 * sc, p.y + 12 * sc), PAL_A(PAL_TEXT, (int)(255 * a)), line);
+        dl->AddText(font, 0, ImVec2(p.x + 16 * sc, p.y + 10 * sc), PAL_A(PAL_TEXT, (int)(255 * a)), line);
         const char *sub = j.ok ? "Restart the game to use it." : (j.err[0] ? j.err : "See the Mods page.");
-        dl->AddText(font, 19 * sc, ImVec2(p.x + 16 * sc, p.y + 46 * sc), PAL_A(PAL_TEXT2, (int)(225 * a)), sub);
+        dl->AddText(font, 0, ImVec2(p.x + 16 * sc, p.y + 30 * sc), PAL_A(PAL_TEXT2, (int)(225 * a)), sub);
         y -= h + 10 * sc;
     }
 }
@@ -1810,7 +1811,7 @@ static void draw_folder_example(float w) {
 
 // split .. split_end: that part of the label in its own colour (PLAY's choice: Vanilla in vanilla cream)
 static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, const char *split = NULL, ImU32 col2 = 0,
-                      const char *split_end = NULL) {
+                      const char *split_end = NULL, ImU32 col_base = 0) {
     ImGui::PushFont(g_menu_small ? g_font_small : g_font_menu);
     ImGui::BeginDisabled(!enabled);
     ImVec2 at = ImGui::GetCursorScreenPos();
@@ -1824,9 +1825,11 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
     bool hot = ImGui::IsItemFocused() || ImGui::IsItemHovered();
     ImGui::PopID();
     if (hovered) *hovered = hot;
-    ImU32 col = !enabled ? PAL_OFF : hot ? PAL_ACCENT : PAL_TEXT;    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImU32 col = !enabled ? PAL_OFF : col_base ? col_base : hot ? PAL_ACCENT : PAL_TEXT;    ImDrawList *dl = ImGui::GetWindowDrawList();
     if (hot && enabled)
         dl->AddRectFilled(at, ImVec2(at.x + sz.x + 40, at.y + sz.y + 6), PAL_WHITE_A(15), ImGui::GetStyle().FrameRounding);
+    if (enabled && ImGui::IsItemFocused())
+        dl->AddRect(at, ImVec2(at.x + sz.x + 40, at.y + sz.y + 6), PAL_ACCENT, ImGui::GetStyle().FrameRounding, 0, 2 * ImGui::GetIO().FontGlobalScale * 2);
     if (split && enabled) {
         std::string head(label, split - label);
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, col, head.c_str());
@@ -1879,14 +1882,14 @@ static std::string home_game_version(void) {
 static void draw_home_chip(const char *text, bool ready, float s) {
     ImGui::PushFont(g_font_small);
     ImVec2 at = ImGui::GetCursorScreenPos();
-    float pad = 12 * s, h = 28 * s;
-    float dot = h * 0.5f, w = ImGui::CalcTextSize(text).x + 2 * pad + dot;  // (a status dot, then the one line)
-    ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + h),
-                                              ready ? PAL_ACCENT_A(235) : PAL_A(PAL_NAVY_HI, 230),
-                                              h * 0.5f);
-    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + pad + dot * 0.3f, at.y + h * 0.5f), h * 0.15f, ready ? PAL_OK : PAL_WARN);
-    ImGui::SetCursorScreenPos(ImVec2(at.x + pad + dot, at.y + (h - ImGui::GetFontSize()) * 0.5f));
-    ImGui::TextColored(PAL_WHITE_V4, "%s", text);
+    float pad = 11 * s, h = 16 * s, dot = 4 * s;
+    float w = ImGui::CalcTextSize(text).x + 2 * pad + dot + 8 * s;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), PAL_A(PAL_PANEL_U32, 235), 3 * s);
+    dl->AddRect(at, ImVec2(at.x + w, at.y + h), PAL_HAIRLINE, 3 * s, 0, 1);
+    dl->AddCircleFilled(ImVec2(at.x + pad + dot * 0.5f, at.y + h * 0.5f), dot * 0.5f, ready ? PAL_OK : PAL_WARN);
+    ImGui::SetCursorScreenPos(ImVec2(at.x + pad + dot + 8 * s, at.y + (h - ImGui::GetFontSize()) * 0.5f));
+    ImGui::TextColored(PAL_TEXT_V4, "%s", text);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
     ImGui::PopFont();
 }
@@ -1894,20 +1897,16 @@ static void draw_home_chip(const char *text, bool ready, float s) {
 // The one dominant control: a large rounded button. menu_item keeps the existing mouse, keyboard
 // and gamepad activation; the rectangle only makes its weight match its importance.
 static bool draw_home_primary(const char *label, float s, bool *hovered, bool enabled) {
-    ImGui::PushFont(g_font_menu);
+    ImGui::PushFont(g_font_big);
     ImVec2 at = ImGui::GetCursorScreenPos();
-    float pad = 30 * s, h = 74 * s;
-    ImVec2 size(std::max(360 * s, ImGui::CalcTextSize(label).x + 2 * pad), h);
+    float pad = 20 * s, h = 48 * s;
+    ImVec2 size(std::max(240 * s, ImGui::CalcTextSize(label).x + 2 * pad), h);
     ImVec2 m = ImGui::GetIO().MousePos;
     bool hot = enabled && m.x >= at.x && m.x <= at.x + size.x && m.y >= at.y && m.y <= at.y + size.y;
     ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y),
-                                              !enabled ? PAL_A(PAL_ACCENT_DIM, 200)
-                                              : hot ? PAL_ACCENT : PAL_ACCENT_DIM,
-                                              12 * s);
-    ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + size.x, at.y + size.y),
-                                        PAL_ACCENT_A(170), 12 * s, 0, 2 * s);
+                                              !enabled ? PAL_NAVY_HI : hot ? PAL_ACCENT : PAL_ACCENT_DIM, 3 * s);
     ImGui::SetCursorScreenPos(ImVec2(at.x + pad, at.y + (h - ImGui::GetFontSize()) * 0.5f));
-    bool clicked = menu_item(label, enabled, hovered);
+    bool clicked = menu_item(label, enabled, hovered, NULL, 0, NULL, PAL_NAVY);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + size.y));
     ImGui::PopFont();
     return clicked;
@@ -3409,10 +3408,15 @@ extern "C" void launcher_run(const char *root) {
                                             PAL_NAVY, PAL_SCRIM);
             }
             if (!update_only) {  // a shadow banner fading in from the left behind the menu (none at the bottom)
-                const float stops[][2] = {{0.0f, 150}, {0.3f, 130}, {0.44f, 90}, {0.55f, 50}, {0.64f, 18}, {0.74f, 0}};
-                for (int i = 0; i + 1 < (int)(sizeof stops / sizeof stops[0]); i++) {
-                    ImU32 a = PAL_A(PAL_SCRIM, (int)stops[i][1]), b = PAL_A(PAL_SCRIM, (int)stops[i + 1][1]);
-                    bg->AddRectFilledMultiColor(ImVec2(ds.x * stops[i][0], 0), ImVec2(ds.x * stops[i + 1][0], ds.y), a, b, b, a);
+                static const float kLeftScrim[][2] = {{0.0f, 150}, {0.26f, 100}, {0.4f, 60}, {0.52f, 24}, {0.62f, 0}};
+                for (int i = 0; i + 1 < (int)(sizeof kLeftScrim / sizeof kLeftScrim[0]); i++) {
+                    ImU32 a = PAL_A(PAL_SCRIM, (int)kLeftScrim[i][1]), b = PAL_A(PAL_SCRIM, (int)kLeftScrim[i + 1][1]);
+                    bg->AddRectFilledMultiColor(ImVec2(ds.x * kLeftScrim[i][0], 0), ImVec2(ds.x * kLeftScrim[i + 1][0], ds.y), a, b, b, a);
+                }
+                static const float kBottomScrim[][2] = {{0.62f, 0.0f}, {1.0f, 0.72f}};
+                for (int i = 0; i + 1 < (int)(sizeof kBottomScrim / sizeof kBottomScrim[0]); i++) {
+                    ImU32 a = PAL_BLACK_A((int)(kBottomScrim[i][1] * 255)), b = PAL_BLACK_A((int)(kBottomScrim[i + 1][1] * 255));
+                    bg->AddRectFilledMultiColor(ImVec2(0, ds.y * kBottomScrim[i][0]), ImVec2(ds.x, ds.y * kBottomScrim[i + 1][0]), a, a, b, b);
                 }
             }
 
@@ -3433,48 +3437,45 @@ extern "C" void launcher_run(const char *root) {
             ImGui::SetCursorPos(ImVec2(x0, 285 * s));  // (as before: the other pages start from here)
 
             if (page == MAIN) {
-                // One action per state. Title, version and g_setup_status are read at a glance; details stay below.
                 const bool ready = home_ready(g_setup_status);
                 const char *action = home_action_label(g_setup_status);
                 bool hov = false;
 
-                // a translucent navy card behind title, g_setup_status, button and links: the artwork stays visible around it
-                // (drawn first through channel 0, once the content's height is known)
                 ImDrawList *card_dl = ImGui::GetWindowDrawList();
                 card_dl->ChannelsSplit(2);
                 card_dl->ChannelsSetCurrent(1);
-                const float card_top = 70 * s;
-                ImGui::SetCursorPos(ImVec2(x0, 120 * s));
+                const float card_top = 64 * s;
+                ImGui::SetCursorPos(ImVec2(x0, 96 * s));
                 ImGui::PushFont(g_font_title);
                 const char *title = "Skyward Sword HD";
                 ImVec2 tp = ImGui::GetCursorScreenPos();
-                ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), tp, PAL_TEXT, title);                ImGui::Dummy(ImGui::CalcTextSize(title));
+                ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), tp, PAL_TEXT, title);
+                ImGui::Dummy(ImGui::CalcTextSize(title));
                 ImGui::PopFont();
 
                 const std::string version = home_game_version();
                 ImGui::PushFont(g_font_small);
                 ImGui::SetCursorPosX(x0);
-                if (!version.empty()) {  // no game files: nothing to name
-                    ImGui::TextDisabled("Version %s", version.c_str());
-                    ImGui::SetCursorPos(ImVec2(x0, ImGui::GetCursorPos().y + 8 * s));
+                if (!version.empty()) {
+                    ImGui::TextColored(PAL_DIM_V4, "Version %s", version.c_str());
+                    ImGui::SetCursorPos(ImVec2(x0, ImGui::GetCursorPos().y + 5 * s));
                 }
                 draw_home_chip(home_status_chip(g_setup_status, busy), ready && !busy, s);
                 ImGui::PopFont();
 
-                ImGui::SetCursorPosY(ImGui::GetCursorPos().y + 26 * s);
+                ImGui::SetCursorPosY(ImGui::GetCursorPos().y + 16 * s);
                 static bool focused_once;
                 if (!focused_once) { ImGui::SetKeyboardFocusHere(); focused_once = true; }
                 ImGui::SetCursorPosX(x0);
                 bool pressed = draw_home_primary(action, s, &hov, !busy);
 
                 if (g_play_pending && ready) pressed = true, g_play_pending = false;
-                // first PLAY ever: the aspect ratio question, then how to reach our menu, then the game
                 if (pressed && ready) {
                     if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
                     else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                     else play = true;
                 } else if (pressed) {
-                    page = SETTINGS, g_files_req = true;  // "Set Up Game": the same files page, now the primary path into it
+                    page = SETTINGS, g_files_req = true;
                 }
                 if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
                 if (aspect_prompt(s)) {
@@ -3483,59 +3484,57 @@ extern "C" void launcher_run(const char *root) {
                 }
                 if (menu_tip(s)) play = true;
 
-                // Secondary navigation: one small row, still keyboard and gamepad reachable. Each item starts where
-                // the one before ends (measured), so a long update label can never run into QUIT.
-                float links_y = ImGui::GetCursorPos().y + 28 * s, links_x = x0;
+                float links_y = ImGui::GetCursorPos().y + 21 * s, links_x = x0;
                 auto link = [&](const char *label, bool enabled) {
                     ImGui::SetCursorPos(ImVec2(links_x, links_y));
                     bool hit = menu_item(label, enabled);
-                    ImGui::PushFont(g_font_small);  // (menu_item's width: the text plus 40 px)
-                    links_x += ImGui::CalcTextSize(label).x + 40 + 24 * s;
+                    ImGui::PushFont(g_font_menu);
+                    links_x += ImGui::CalcTextSize(label).x + 40 + 32 * s;
                     ImGui::PopFont();
                     return hit;
                 };
                 g_menu_gap = 0.35f;
-                g_menu_small = true;
+                g_menu_small = false;
                 if (g_refocus == SETTINGS) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                if (link("SETTINGS", true)) {
+                if (link("Settings", true)) {
                     static bool opened;
-                    menu_tabs_focus(!opened);  // first time this session: Prelaunch; later: the selected tab
+                    menu_tabs_focus(!opened);
                     opened = true;
                     page = SETTINGS;
                 }
                 if (ready) {
                     if (g_refocus == SETUP) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                    if (link("GAME FILES", !busy)) page = SETTINGS, g_files_req = true;
+                    if (link("Game files", !busy)) page = SETTINGS, g_files_req = true;
                 }
                 if (g_refocus == SETTINGS) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                if (link("SAVE DATA", true)) {
-                    menu_tabs_focus_tab(10);  // Settings opens straight on the Saves tab
+                if (link("Save data", true)) {
+                    menu_tabs_focus_tab(10);
                     page = SETTINGS;
                 }
-                if (link("MODS", true)) menu_tabs_focus_tab(11), page = SETTINGS;  // (the shell's Mods page)
-                {  // a newer release opens its page; otherwise the row asks GitHub again
+                if (link("Mods", true)) menu_tabs_focus_tab(11), page = SETTINGS;
+                {
                     pthread_mutex_lock(&g_update_lock);
                     std::string upd = g_update_tag;
                     int us = g_update_state;
                     pthread_mutex_unlock(&g_update_lock);
-                    std::string ul = !upd.empty() ? "UPDATE TO " + tag_label(upd, false)
-                                   : us == 1 ? "CHECKING FOR UPDATES..." : us == 2 ? "UP TO DATE" : us == 3 ? "UPDATE CHECK FAILED"
-                                   : "CHECK FOR UPDATES";
+                    std::string ul = !upd.empty() ? "Update to " + tag_label(upd, false)
+                                   : us == 1 ? "Checking for updates..." : us == 2 ? "Up to date" : us == 3 ? "Update check failed"
+                                   : "Check for updates";
                     if (link(ul.c_str(), upd.empty() ? us != 1 : true)) {
                         if (!upd.empty()) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
                         else start_update_check();
                     }
                 }
-                if (link("QUIT", true)) exit(0);
+                if (link("Quit", true)) exit(0);
                 g_menu_small = false;
                 {
                     ImVec2 wp0 = ImGui::GetWindowPos();
-                    float pad = 40 * s, cw = std::max(links_x - x0, 720 * s);
+                    float pad = 27 * s, cw = std::max(links_x - x0, 480 * s);
                     ImVec2 ca(wp0.x + x0 - pad, wp0.y + card_top);
-                    ImVec2 cb(wp0.x + std::min(x0 + cw + pad, ds.x - 20 * s), wp0.y + links_y + 70 * s);
+                    ImVec2 cb(wp0.x + std::min(x0 + cw + pad, ds.x - 14 * s), wp0.y + links_y + 47 * s);
                     card_dl->ChannelsSetCurrent(0);
-                    card_dl->AddRectFilled(ca, cb, PAL_A(PAL_PANEL_U32, 205), 22 * s);
-                    card_dl->AddRect(ca, cb, PAL_ACCENT_A(70), 22 * s, 0, 1.5f * s);
+                    card_dl->AddRectFilled(ca, cb, ImGui::ColorConvertFloat4ToU32(PAL_PANEL_HOME_V4), 7 * s);
+                    card_dl->AddRect(ca, cb, PAL_HAIRLINE, 7 * s, 0, 1 * s);
                     card_dl->ChannelsMerge();
                 }
             } else if (page == SETTINGS) {
@@ -3606,31 +3605,28 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + 20 * s, ImGui::GetWindowPos().y + 16 * s),
                                                     PAL_TEXT, b ? b + 1 : f);
             }
-            {  // version, and a newer release when the update check found one (lower right). The background is
-               // always the title movie's still: bright clouds here, under a shadow banner from the right
+            {  // version and SUPPORT, anchored to the bottom; the update line above them
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 ImFont *font = ImGui::GetFont();
-                float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 60 * s;
+                float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 40 * s;
+                const float bottom = ImGui::GetWindowPos().y + ds.y - 16 * s;
                 auto text = [&](ImVec2 p, float size, ImU32 col, const char *t) { dl->AddText(font, size, p, col, t); };
                 std::string ver = tag_label(LARECOMP_VERSION, true);
-                float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
-                ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
-                text(ImVec2(right - vsz.x, y), vs, PAL_TEXT, ver.c_str());
-                // Support (Ko-fi) right under the version: the screen every player lands on, one click from paying
                 const char *sl = "SUPPORT";
-                float ss = fs * 0.95f;
-                ImVec2 slsz = font->CalcTextSizeA(ss, FLT_MAX, 0, sl);
-                float bw = slsz.x + 32 * s, bh = ss + 14 * s;
-                ImVec2 bp(right - bw, y + vsz.y + 10 * s), bp1(bp.x + bw, bp.y + bh);
+                float sw = font->CalcTextSizeA(fs, FLT_MAX, 0, sl).x;
+                float bw = sw + 24 * s, bh = 21 * s;
+                ImVec2 bp(right - bw, bottom - bh), bp1(bp.x + bw, bp.y + bh);
                 ImGui::SetCursorScreenPos(bp);
                 bool sclick = ImGui::InvisibleButton("support_home", ImVec2(bw, bh));
                 bool shover = ImGui::IsItemHovered();
-                dl->AddRectFilled(bp, bp1, shover ? PAL_ACCENT : PAL_ACCENT_DIM, 8 * s);
-                dl->AddRect(bp, bp1, PAL_ACCENT_A(shover ? 220 : 120), 8 * s, 0, 1.2f * s);
-                dl->AddText(font, ss, ImVec2(bp.x + (bw - slsz.x) * 0.5f, bp.y + (bh - slsz.y) * 0.5f),
-                            PAL_TEXT, sl);
+                dl->AddRect(bp, bp1, shover ? PAL_ACCENT : PAL_HAIRLINE, 3 * s, 0, 1 * s);
+                if (shover) dl->AddRectFilled(bp, bp1, PAL_A(PAL_PANEL_U32, 235), 3 * s);
+                dl->AddText(font, 0, ImVec2(bp.x + (bw - sw) * 0.5f, bp.y + (bh - fs) * 0.5f),
+                            shover ? PAL_ACCENT : PAL_TEXT2, sl);
                 if (shover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 if (sclick) SDL_OpenURL(support_kofi_url());
+                ImVec2 vp(right - font->CalcTextSizeA(fs, FLT_MAX, 0, ver.c_str()).x, bp.y - 5 * s - fs);
+                text(vp, fs, PAL_TEXT2, ver.c_str());
                 pthread_mutex_lock(&g_update_lock);
                 std::string upd = g_update_tag;
                 pthread_mutex_unlock(&g_update_lock);
@@ -3639,16 +3635,15 @@ extern "C" void launcher_run(const char *root) {
                     std::string pre = "Update available!  ", link = "DOWNLOAD " + tag_label(upd, false) + arrow;
                     float wp = font->CalcTextSizeA(fs, FLT_MAX, 0, pre.c_str()).x;
                     ImVec2 lsz = font->CalcTextSizeA(fs, FLT_MAX, 0, link.c_str());
-                    ImVec2 lp(right - lsz.x, bp1.y + 8 * s);
+                    ImVec2 lp(right - lsz.x, vp.y - 5 * s - fs);
                     text(ImVec2(lp.x - wp, lp.y), fs, PAL_TEXT2, pre.c_str());
                     ImGui::SetCursorScreenPos(lp);
                     bool click = ImGui::InvisibleButton("update", lsz);
                     bool hover = ImGui::IsItemHovered();
-                    // the menu's hover colours (yellow to orange), lighter while the link itself is hovered
                     ImU32 col = hover ? PAL_TEXT : PAL_ACCENT;
                     dl->AddText(font, fs, lp, col, link.c_str());
                     if (hover) {
-                        dl->AddLine(ImVec2(lp.x, lp.y + lsz.y), ImVec2(lp.x + lsz.x, lp.y + lsz.y), col, 1.5f * s);
+                        dl->AddLine(ImVec2(lp.x, lp.y + lsz.y), ImVec2(lp.x + lsz.x, lp.y + lsz.y), col, 1 * s);
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     }
                     if (click) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
