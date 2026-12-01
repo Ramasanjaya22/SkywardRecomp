@@ -2569,18 +2569,29 @@ static void draw_status_checklist(const std::string &status, bool busy, float x0
 static void save_data_ui(float sc, bool busy) {
     if (!busy) {
         opt_section("Save data");
+        {
+            SaveBackup last;
+            char when[32] = "";
+            if (save_backup_list(rt_data_root(), &last, 1) > 0) {
+                time_t t = (time_t)last.when;
+                strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&t));
+                ImGui::TextDisabled("Last backup: %s%s", when, strstr(last.name, "-auto") ? " (auto)" : "");
+            } else {
+                ImGui::TextDisabled("No backups yet.");
+            }
+        }
         char why[512] = "", made[64] = "";
         static char msg[512];
         static bool bad;
         static double msg_at;  // (when the result was set: a success shows for a while, then goes)
-        static bool pop_result;  // (a pop-up says how the action went: the banner alone was easy to miss)
         static bool pop_ask;     // (the pop-up that asks before a restore)
-        static std::string ask_name, ask_when, ask_size;
+        static bool pop_del;     // (the pop-up that asks before a backup is deleted)
+        static std::string ask_name, ask_when, ask_size, del_name, del_when;
         auto report = [&](bool ok, const char *done, const char *err, bool popup = true) {
             bad = !ok;
             snprintf(msg, sizeof msg, "%s", ok ? done : (err && *err ? err : done));
             msg_at = ImGui::GetTime();
-            if (popup) pop_result = true;
+            (void)popup;
         };
         std::string picked_dir;
         pthread_mutex_lock(&g_lock);
@@ -2727,6 +2738,10 @@ static void save_data_ui(float sc, bool busy) {
                     ImGui::TextUnformatted(size);
                     ImGui::TableSetColumnIndex(3);
                     if (ImGui::SmallButton("Restore")) ask();
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Delete")) {
+                        del_name = list[i].name, del_when = when, pop_del = true;
+                    }
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -2751,7 +2766,7 @@ static void save_data_ui(float sc, bool busy) {
         ImVec2 mid(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
         float pw = std::min(520.f * sc, vp->Size.x * 0.9f);
         if (pop_ask) ImGui::OpenPopup("Restore saves?##sd"), pop_ask = false;
-        else if (pop_result) ImGui::OpenPopup("Save data##sd"), pop_result = false;
+        else if (pop_del) ImGui::OpenPopup("Delete this backup?##sd"), pop_del = false;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * sc, 20 * sc));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * sc);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10 * sc, 12 * sc));
@@ -2784,16 +2799,24 @@ static void save_data_ui(float sc, bool busy) {
         }
         ImGui::SetNextWindowPos(mid, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(pw, 0));
-        if (ImGui::BeginPopupModal("Save data##sd", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::BeginPopupModal("Delete this backup?##sd", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::PushFont(g_font_menu);
-            ImGui::TextColored(bad ? PAL_ERR_V4 : PAL_OK_V4, "%s", bad ? "That did not work" : "Done");
+            ImGui::TextColored(PAL_WARN_V4, "Delete this backup?");
             ImGui::PopFont();
             ImGui::PushTextWrapPos(pw - 24 * sc);
-            ImGui::TextUnformatted(msg);
+            ImGui::Text("The backup of %s.", del_when.c_str());
+            ImGui::TextDisabled("Your saves are not touched. Other backups stay.");
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
-            if (ImGui::Button("OK", ImVec2(150 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+            bool go = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if (ImGui::Button("Delete", ImVec2(150 * sc, 0))) go = true;
+            ImGui::SameLine();
             ImGui::SetItemDefaultFocus();
+            if (ImGui::Button("Cancel", ImVec2(150 * sc, 0))) cancel = true;
+            if (go) {
+                report(save_backup_delete(rt_data_root(), del_name.c_str(), why, sizeof why), "Backup deleted.", why, false);
+                ImGui::CloseCurrentPopup();
+            } else if (cancel) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar(3);

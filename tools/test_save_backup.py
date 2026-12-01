@@ -105,6 +105,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert not list(data.rglob('*.restoring')) and not list(data.rglob('*.replaced'))
     print('restore: content back, an -auto backup of the replaced saves, no leftovers')
 
+    # delete: one backup folder removed, the others kept
+    keep = len(backups())
+    victim = next(b[1] for b in backups() if b[1] != name and b[1].endswith('-auto'))
+    assert run('delete', victim)[0] == 'DELETE_OK'
+    assert not (data / 'backups' / victim).exists() and len(backups()) == keep - 1
+    print('delete: one backup removed, the rest kept')
+
     # import: an empty folder, a wrong-size save, a right one
     before = files(data, 'save')
     (S / 'emptydir').mkdir()

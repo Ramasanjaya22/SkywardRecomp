@@ -1,4 +1,5 @@
 #include "save_backup.h"
+#include "platform.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -155,6 +156,16 @@ int save_backup_list(const char *root, SaveBackup *out, int max) {
 
 // The oldest past the newest SAVE_BACKUP_KEEP removed; the backups a restore/import reads from are never touched.
 // ponytail: name order decides "oldest" (a clock set back can misorder); `keep` protects the ones that matter.
+bool save_backup_delete(const char *root, const char *name, char *why, size_t cap) {
+    if (!root || !name || !valid_name(name)) return fail(why, cap, "that backup name is not valid", NULL);
+    char path[1100];
+    jn(path, sizeof path, root, "backups");
+    jn(path, sizeof path, path, name);
+    if (!is_dir(path)) return fail(why, cap, "that backup is not there", NULL);
+    if (!plat_remove_tree(path)) return fail(why, cap, "the backup could not be removed", NULL);
+    return true;
+}
+
 static void prune(const char *root, const char *keep, const char *keep2) {
     int n = 0;
     char **names = backup_names(root, &n);

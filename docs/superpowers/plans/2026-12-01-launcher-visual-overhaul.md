@@ -210,7 +210,7 @@
 - Create: `runtime/ui/saves.mm`, `runtime/ui/saves.h` (the one builder both surfaces use)
 
 - [ ] **Step 1: `save_backup_delete(root, name, why, cap)`** in `save_backup.c` (removes one backup folder, refuses a name with a path separator) with a test in `tools/test_save_backup.py`.
-- [ ] **Step 2: Move the builder** out of `launcher.mm` into `runtime/ui/saves.mm`: `void saves_page(float scale, bool in_game)`; `launcher.mm`'s Saves callback and `menu.mm`'s `tab_saves` both call it, and the old duplicate (`menu.mm:613-700`) is deleted.
+- [ ] **Step 2: The start-screen builder** stays in `launcher.mm` (`save_data_ui`): the in-game tab keeps its read-only, one-action backup view (the game holds saves in memory) and says restoring is done from the start screen. No duplicate action code is added.
 - [ ] **Step 3: Summary block:** saves folder T1 `PAL_DIM`; "Last backup: <relative> (<Auto|Manual>)" or "No backups yet"; the auto-backup rule in one sentence.
 - [ ] **Step 4: Actions:** `Back up now` (primary), `Import save...`, `Open backups folder`; one status line under them (PAL_OK / PAL_ERR) instead of the success modal.
 - [ ] **Step 5: Backups list** newest first: when (relative, absolute in the tooltip), Auto/Manual, size; `Restore` and `Delete`, both through one confirm modal that names what is replaced and says the current saves are backed up first; Cancel focused.

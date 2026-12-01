@@ -146,7 +146,7 @@ One page, top to bottom:
 4. **Restore** opens one confirm modal: what replaces what, "your current saves are backed up first", Restore / Cancel with Cancel focused.
 5. **Delete** confirms the same way and removes that one backup (new `save_backup_delete`).
 6. **Found on this PC** (emulator saves) below a section header: emulator, profile, modified, `Import`; the confirm explains that current saves are backed up first.
-7. Empty states say what to do next, in one sentence. The in-game Saves tab uses the same builder, single pane.
+7. Empty states say what to do next, in one sentence. The in-game Saves tab stays a read-only backup view (the running game holds its saves in memory and writes them at its next save) and says so.
 
 ### Mods (management)
 
