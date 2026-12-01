@@ -48,6 +48,10 @@ void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step
 void opt_begin(const char *id, float scale) {
     g_scale = scale;
     sf_begin_page();
+    {   // a new page starts on its own first row's description: the last page's text (another page's rows) was kept
+        static std::string last_page;
+        if (last_page != id) last_page = id, g_desc_shown.clear();
+    }
     g_indent = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
     ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -343,7 +347,7 @@ static void right_begin(const char *id, ImGuiWindowFlags flags) {
 }
 
 void opt_desc_text(void) {
-    ImGui::SetWindowFontScale(1.3f);  // (the description reads at a glance)
+    ImGui::SetWindowFontScale(1.15f);  // (the description reads at a glance)
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(g_desc_shown.c_str());
     ImGui::PopTextWrapPos();
