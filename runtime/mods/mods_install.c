@@ -548,6 +548,8 @@ static bool move_textures(const char *root, const ModsInstalled *m, bool enabled
     snprintf(filebuf, sizeof filebuf, "%s", m->files);
     char *p = filebuf;
     for (;;) {
+        char *next = strchr(p, ';');
+        if (next) *next = 0;  // (this name alone: p ran on to the end of the whole list, so only the last file ever moved)
         char base[P];
         snprintf(base, sizeof base, "%s", p);
         if (*base) {
@@ -558,11 +560,15 @@ static bool move_textures(const char *root, const ModsInstalled *m, bool enabled
                 snprintf(src, sizeof src, "%s/textures/%s", root, base);
                 snprintf(dst, sizeof dst, "%s/%s", off, base);
             }
-            if (is_file(src) && rename(src, dst)) return false;
+            if (is_file(src)) {
+                // (turning off: a half-finished earlier switch left a copy in off_<mod>, and Windows' rename won't
+                // overwrite it. Turning on never deletes: another mod may own that file in textures/.)
+                if (!enabled && is_file(dst)) remove(dst);
+                if (rename(src, dst)) return false;
+            }
         }
-        char *next = strchr(p, ';');
         if (!next) break;
-        *next = 0, p = next + 1;
+        p = next + 1;
     }
     return true;
 }
@@ -581,7 +587,17 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
         char on[P], off[P];
         mod_dir(root, m.name, 0, on, sizeof on);
         mod_dir(root, m.name, 1, off, sizeof off);
-        ok = rename(enabled ? off : on, enabled ? on : off) == 0;
+        char *src = enabled ? off : on, *dst = enabled ? on : off;
+        char legacy[P];  // a mod installed before the load/<title id> layout sits in <root>/mods/[off_]<name>: move it over
+        if (!is_dir(src)) {
+            snprintf(legacy, sizeof legacy, "%s/mods/%s%s", root, enabled ? "off_" : "", m.name);
+            if (is_dir(legacy)) src = legacy;
+        }
+        char parent[P];
+        snprintf(parent, sizeof parent, "%s", dst);
+        char *sl = strrchr(parent, '/');
+        if (sl) *sl = 0, mkdirs(parent);
+        ok = rename(src, dst) == 0;
     } else ok = move_textures(root, &m, enabled);
     if (!ok) {
         if (err && err_size) snprintf(err, err_size, "the mod couldn't be switched (restart the launcher?)");
@@ -617,12 +633,17 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         char *p = filebuf;
         for (;;) {
             char target[P];
-            if (m.enabled) snprintf(target, sizeof target, "%s/textures/%s", root, p);
-            else snprintf(target, sizeof target, "%s/mods/off_%s/%s", root, m.name, p);
-            if (*p) remove(target);
             char *next = strchr(p, ';');
+            if (next) *next = 0;
+            // both places, whatever the record says: a switch that stopped half way leaves the pack split between them
+            if (*p) {
+                snprintf(target, sizeof target, "%s/textures/%s", root, p);
+                remove(target);
+                snprintf(target, sizeof target, "%s/mods/off_%s/%s", root, m.name, p);
+                remove(target);
+            }
             if (!next) break;
-            *next = 0, p = next + 1;
+            p = next + 1;
         }
         char dir[P];
         snprintf(dir, sizeof dir, "%s/mods/off_%s", root, m.name);
