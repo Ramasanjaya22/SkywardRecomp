@@ -43,6 +43,7 @@ extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: t
 void input_reset(void);
 extern "C" int game_in_play(void);  // hle/warp.c
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
+extern "C" void cheats_draw(float scale);  // cheats.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
 void build_page(float scale);  // build_page.mm (start screen only)
 bool input_free_cam_active(void);  // runtime/hle/input.c
@@ -783,6 +784,7 @@ static void add_page(unsigned surface, const char *id, const char *label, int ic
 }
 static void page_video(float) { tab_display(); }
 static void page_audio(float) { tab_audio(); }
+static void page_cheats(float scale) { cheats_draw(scale); }
 static void page_saves(float) { tab_saves(); }
 static void page_quit(float scale) { tab_quit(scale, true); }
 
@@ -794,6 +796,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     if (!in_game && files) add_page(surface, "files", "Game Files", SHELL_ICON_FOLDER, files, 0, -2);
     add_page(surface, "video", "Video", SHELL_ICON_VIDEO, page_video, 0, 0);
     add_page(surface, "audio", "Audio", SHELL_ICON_AUDIO, page_audio, 0, 1);
+    if (in_game) add_page(surface, "cheats", "Cheats", SHELL_ICON_WRENCH, page_cheats, 0, 2);
     add_page(surface, "general", "General", SHELL_ICON_SLIDER, difficulty_draw, 0, 6);
     add_page(surface, "controls", "Controls", SHELL_ICON_GAMEPAD, controls_tab_draw, 0, 8);
     if (in_game) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, page_saves, 0, 10);

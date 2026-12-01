@@ -23,6 +23,9 @@ enum { SS_BTN_A = 0, SS_BTN_L = 6 };
 #define SS_STAMINA_FULL  0x000F4240u
 #define SS_LOFTWING_FULL 3u
 #define SS_AMMO_FULL     99u
+#define SS_SKYWARD_A     0x0120u
+#define SS_SKYWARD_B     0x37u
+#define SS_SKYWARD_C     0x50u
 #define SS_MOONJUMP_RISE 112.0f
 
 #define SS_SPEED_MIN 1.0f

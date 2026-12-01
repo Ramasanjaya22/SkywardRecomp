@@ -506,6 +506,9 @@ int input_pad_family(void) {
     return env >= 0 ? env : pad_family;
 }
 
+// The game buttons held right now (the cheats' moonjump chord), from the last input poll.
+uint64_t input_buttons(void) { return atomic_load(&key_buttons) | atomic_load(&pad_buttons); }
+
 // Our menus' face buttons: the family whose button names they show, and (Confirm button = Controller convention, #172)
 // whose layout they use - Nintendo (0): the right button confirms, the bottom one goes back; Xbox / PlayStation
 // (1 / 2): the bottom one confirms, the right one goes back (runtime/ui/pad_nav.mm). "Button icons"

@@ -4,7 +4,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ['runtime/ui/menu.mm', 'runtime/ui/controls_ui.mm', 'runtime/ui/difficulty.mm']
+FILES = ['runtime/ui/menu.mm', 'runtime/ui/controls_ui.mm', 'runtime/ui/difficulty.mm', 'runtime/ui/cheats.mm']
 CALL = re.compile(r'\bopt_(?:toggle|choice|slider|int|action|link|button|radio|text)\(\s*"((?:[^"\\]|\\.)*)"')
 MAX_LEN = 28
 BRANDS = ('AMD ', 'NVIDIA ')  # (vendor names are written in capitals)
