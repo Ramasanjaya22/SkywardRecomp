@@ -118,6 +118,8 @@ reused/compiled counts in the log, and launch the resulting game library.
 - Keep randomizer and game-facing text in the game's own style: pickup messages go through the game's message box,
   not custom pop-ups; settings get short labels, not paragraphs.
 - New randomizer options must keep older seed IDs loading (see the seed ID notes in `runtime/ui/rando_tab.mm`).
+- A new UI colour goes into `runtime/ui/palette.h`, never a literal in a `.mm`; `tools/test_ui_palette.py` checks the
+tokens, the contrast and the type scale.
 
 ## Pull requests
 

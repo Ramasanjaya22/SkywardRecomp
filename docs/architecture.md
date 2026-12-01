@@ -61,7 +61,9 @@ Per-GPU defaults in the Vulkan backend are listed in [vulkan-gpu-defaults.md](vu
 
 The overlay menu and the start screen use Dear ImGui (`runtime/ui/`, `third_party/imgui`). Settings live in
 `runtime/settings.c` and are saved in `skywardrecomp.ini` in the data folder. Menu text is English in the code, with
-translation tables per language.
+translation tables per language. Every colour in `runtime/ui` comes from `runtime/ui/palette.h` (tokens in
+`docs/superpowers/specs/2026-12-01-launcher-visual-overhaul-design.md`); glow, gradient text, shadows and draw-time
+font scaling are not allowed, and `tools/test_ui_palette.py` enforces it.
 
 ## The randomizer
 
