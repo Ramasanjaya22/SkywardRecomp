@@ -40,7 +40,11 @@ parser.add_argument('--seeds', type=Path)
 args = parser.parse_args()
 
 # ---- every version: the same names, one header each, distinct non-zero values
-SS_NAMES = {'FRAME_CTRL_INTERVAL_SITE', 'FRAME_TIMESTEP', 'G3D_CULL_ASPECT_SITE', 'ACTOR_CULL_ASPECT_SITE'}  # names with a verified SS value; every other name must be 0
+SS_NAMES = {'FRAME_CTRL_INTERVAL_SITE', 'FRAME_TIMESTEP', 'G3D_CULL_ASPECT_SITE', 'ACTOR_CULL_ASPECT_SITE',
+            'SS_INVINCIBLE_SITE', 'SS_MOVE_SPEED_SITE', 'SS_RUN_SPEED_SITE', 'SS_BEETLE_TIME_SITE',
+            'SS_RAM_HEARTS_CUR', 'SS_RAM_HEARTS_MAX', 'SS_RAM_RUPEES', 'SS_RAM_TYCOON_WALLET', 'SS_RAM_SLINGSHOT_AMMO',
+            'SS_RAM_STAMINA', 'SS_RAM_SHIELD_SLOT', 'SS_RAM_LOFTWING_A', 'SS_RAM_LOFTWING_B', 'SS_RAM_MOONJUMP_Y',
+            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C'}  # names with a verified SS value; every other name must be 0
 assert list(VERSIONS)[0] == 'v1_0_0'
 tables = {}
 for key in VERSIONS:
@@ -81,8 +85,10 @@ frame_ctrl = patch_values['FRAME_CTRL_INTERVAL_SITE']  # (SS's own: the frame ra
 g3d_cull = patch_values['G3D_CULL_ASPECT_SITE']  # (and the culling frustum's aspect, ultrawide)
 actor_cull = patch_values['ACTOR_CULL_ASPECT_SITE']  # (and the camera's own culling frustum, ultrawide)
 assert frame_ctrl and g3d_cull and actor_cull and not patches.HOOKS and \
-    set(patches.PATCHES) == {frame_ctrl, frame_ctrl + 0x64, frame_ctrl + 0x88, g3d_cull, actor_cull}, \
-    'SS patches only its frame controller and culling aspects (tools/patches.py clears LA\'s patches and hooks)'
+    set(patches.PATCHES) == {frame_ctrl, frame_ctrl + 0x64, frame_ctrl + 0x88, g3d_cull, actor_cull,
+                             patch_values['SS_INVINCIBLE_SITE'], patch_values['SS_MOVE_SPEED_SITE'],
+                             patch_values['SS_RUN_SPEED_SITE'], patch_values['SS_BEETLE_TIME_SITE']}, \
+    'SS patches only its frame controller, culling aspects and cheat sites (tools/patches.py clears LA\'s patches and hooks)'
 # the culling aspect patch: checks its word, reads the camera field s10 was loaded from and writes s10 only
 _img = bytearray(16)
 struct.pack_into('<I', _img, 4, 0xbd41c50a)  # ldr s10, [x8, #0x1c4]

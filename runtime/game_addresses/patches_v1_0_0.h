@@ -122,3 +122,10 @@ GA_ADDR(SHAPE_SIM_SKIP_0,                 0x0)
 GA_ADDR(SHAPE_SIM_SKIP_1,                 0x0)
 GA_ADDR(EFFECT_BONE_SITE,                 0x0)
 GA_ADDR(EFFECT_BONE_SKIP,                 0x0)
+
+// SS HD cheat code sites (runtime/ui/cheats.mm, Issue #23): the community Switch sites whose instruction words are
+// verified in both builds (tools/patches.py asserts the word at generation time).
+GA_ADDR(SS_INVINCIBLE_SITE,               0x7000ae3eb8)
+GA_ADDR(SS_MOVE_SPEED_SITE,               0x7000a57044)
+GA_ADDR(SS_RUN_SPEED_SITE,                0x7000a734cc)
+GA_ADDR(SS_BEETLE_TIME_SITE,              0x7000279ce4)

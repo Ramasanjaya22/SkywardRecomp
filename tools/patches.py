@@ -1043,3 +1043,53 @@ def _actor_cull_aspect(gen, a):
 
 if ACTOR_CULL_ASPECT_SITE:
     PATCHES[ACTOR_CULL_ASPECT_SITE] = _actor_cull_aspect
+
+
+# Skyward Sword HD cheats (runtime/ui/cheats.mm, Issue #23): the community Switch sites whose original words are
+# verified in both supported builds. A site keeps the game's own instruction when its setting is off, so the menu
+# toggles it live; the opcode assert stops the lift instead of changing another instruction on a shifted build.
+SS_INVINCIBLE_SITE = A.SS_INVINCIBLE_SITE
+SS_MOVE_SPEED_SITE = A.SS_MOVE_SPEED_SITE
+SS_RUN_SPEED_SITE = A.SS_RUN_SPEED_SITE
+SS_BEETLE_TIME_SITE = A.SS_BEETLE_TIME_SITE
+
+
+def _ss_invincible(gen, a):
+    w = _word(gen, a)
+    assert w == 0xd10583ff, hex(w)  # sub sp, sp, #0x160 (the damage function's entry)
+    return ('{ extern int rt_ss_invincible(void); if (rt_ss_invincible()) return; c->sp -= 0x160; }'
+            f'  /* {a:#x}: sub sp, sp, #0x160 (invincibility: the function is skipped) */')
+
+
+def _ss_move_speed(gen, a):
+    w = _word(gen, a)
+    assert w == 0x1e2e100f, hex(w)  # fmov s15, #1.0
+    return ('{ extern float rt_ss_move_speed(void); float f = rt_ss_move_speed(); c->v[15] = 0; '
+            'memcpy(&c->v[15], &f, 4); }'
+            f'  /* {a:#x}: fmov s15, #1.0 (walk speed) */')
+
+
+def _ss_run_speed(gen, a):
+    w = _word(gen, a)
+    assert w == 0x1e2e1000, hex(w)  # fmov s0, #1.0
+    return ('{ extern float rt_ss_run_speed(void); float f = rt_ss_run_speed(); c->v[0] = 0; '
+            'memcpy(&c->v[0], &f, 4); }'
+            f'  /* {a:#x}: fmov s0, #1.0 (sprint speed) */')
+
+
+def _ss_beetle_time(gen, a):
+    w = _word(gen, a)
+    assert w == 0x4b090108, hex(w)  # sub w8, w8, w9 (the Beetle's flight timer)
+    return ('{ extern int rt_ss_beetle(void); c->x[8] = rt_ss_beetle() ? 0x360u '
+            ': (uint32_t)((uint32_t)c->x[8] - (uint32_t)c->x[9]); }'
+            f'  /* {a:#x}: sub w8, w8, w9 (Beetle timer) */')
+
+
+if SS_INVINCIBLE_SITE:
+    PATCHES[SS_INVINCIBLE_SITE] = _ss_invincible
+if SS_MOVE_SPEED_SITE:
+    PATCHES[SS_MOVE_SPEED_SITE] = _ss_move_speed
+if SS_RUN_SPEED_SITE:
+    PATCHES[SS_RUN_SPEED_SITE] = _ss_run_speed
+if SS_BEETLE_TIME_SITE:
+    PATCHES[SS_BEETLE_TIME_SITE] = _ss_beetle_time

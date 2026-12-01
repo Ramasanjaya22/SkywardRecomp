@@ -11,6 +11,8 @@
 
 #include "../cpu.h"
 #include "../rt.h"
+#include "../settings.h"
+#include "ss_cheats.h"
 
 void rt_mb_seen(uint64_t o);  // miniboss.c
 int rt_shadow_link_appear(uint64_t o);
@@ -171,3 +173,9 @@ int rt_hook(Cpu *c, uint64_t site) {
     }
     return 0;
 }
+
+// tools/patches.py's SS HD cheat sites: each keeps its own instruction when the menu's setting is off.
+int rt_ss_invincible(void) { return g_settings.cheat_invincible; }
+float rt_ss_move_speed(void) { return ss_speed(g_settings.cheat_move_speed); }
+float rt_ss_run_speed(void) { return ss_speed(g_settings.cheat_run_speed); }
+int rt_ss_beetle(void) { return g_settings.cheat_beetle; }
