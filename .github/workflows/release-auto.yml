@@ -147,7 +147,7 @@ jobs:
           update: true
           install: make git curl tar xz diffutils zip unzip
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
-            vulkan-memory-allocator:p nasm:p
+            vulkan-memory-allocator:p nasm:p libarchive:p
       - name: Tests on Windows (junctions, paths)
         run: |
           python3 tools/test_game_find.py

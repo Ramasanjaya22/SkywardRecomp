@@ -160,7 +160,7 @@ jobs:
           msystem: UCRT64
           update: true
           install: make git curl tar xz diffutils zip unzip
-          pacboy: clang:p lld:p binutils:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
+          pacboy: clang:p lld:p binutils:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p libarchive:p
             vulkan-memory-allocator:p nasm:p
       - name: Deps cache
         id: deps
