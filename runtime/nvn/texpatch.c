@@ -207,12 +207,6 @@ static void load_refs(void) {
         g_nrefs);
 }
 
-int texpatch_bottle_kind(int id) {
-    if (id < 0 || id >= g_nrefs) return 0;
-    return g_refs[id].role == R_BOTTLE ? 1 : g_refs[id].role == R_BOTTLE_MODEL ? 2 : g_refs[id].role == R_FAIRY_MODEL ? 3
-         : g_refs[id].role == R_POWDER_MODEL ? 4 : g_refs[id].role == R_MAP_MODEL ? 5 : g_refs[id].role == R_POWER_PIECE_MODEL ? 6 : 0;
-}
-
 int texpatch_heart_kind(int id) {
     if (id < 0 || id >= g_nrefs) return 0;
     return g_refs[id].role == R_HEART;
@@ -256,7 +250,6 @@ static const uint8_t *seed_tunic(uint32_t *size) {
 
 static TexLayout g_tunic_layout;  // (the game's tunic texture: its levels' places in the map's data)
 static bool g_tunic_layout_ok;
-bool texpatch_is_item_cursor(int id) { return id >= 0 && id < g_nrefs && g_refs[id].role == R_ITEM_CURSOR; }
 
 int texpatch_identify(const NvnTexture *t) {
     pthread_once(&g_once, load_refs);
@@ -1197,48 +1190,6 @@ void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h
     encode_image(r, img, dirty, blocks, row);
     free(img);
     free(dirty);
-}
-
-// The Hint Sheet's icon (runtime/hle/hint_sheet.c): the dungeon map's (120 x 120) centred on a bottle-sized canvas
-// (144 x 144, as ItemBottle_00^w: the same pane draws it at the size the game draws its own item icons), RGBA8 sRGB,
-// made once from the user's own game files. The renderers sample it in place of the bottle icon for the Hint Sheet's
-// draws. NULL: the game files don't have it.
-NvnTexture *texpatch_hint_icon(void) {
-    static NvnTexture t;
-    static int state;  // 0 not made yet, 1 made, -1 none
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
-    if (!state) {
-        state = -1;
-        pthread_once(&g_once, load_refs);
-        int i = ref_of(R_DGN_MAP);
-        if (i >= 0 && g_refs[i].kind == K_BC3) {
-            const Ref *r = &g_refs[i];
-            uint32_t bw = (r->w + 3) / 4, bh = (r->h + 3) / 4, S = 144;
-            uint8_t *lin = malloc((size_t)bw * bh * 16), *img = malloc((size_t)r->w * r->h * 4), *canvas = calloc((size_t)S * S, 4);
-            tegra_deswizzle(r->data, lin, bw, bh, 1, 16, r->bhl, 0);
-            decode_image(r, lin, bw * 16, img);
-            uint32_t ox = (S - r->w) / 2, oy = (S - r->h) / 2;
-            for (uint32_t y = 0; y < r->h; y++) memcpy(canvas + ((y + oy) * S + ox) * 4, img + y * r->w * 4, r->w * 4);
-            t.target = 1;  // (2D)
-            t.format = r->srgb ? 0x38 : 0x25;  // RGBA8 sRGB / unorm, as the map's own colour space
-            t.width = t.height = S;
-            t.depth = t.levels = 1;
-            t.layout = (TexLayout){.width = S, .height = S, .depth = 1, .layers = 1, .levels = 1, .fmt = nvn_format_info(t.format)};
-            tegra_layout_init(&t.layout);
-            uint64_t total = tegra_total_size(&t.layout);
-            uint8_t *mem = calloc(total, 1);
-            LevelLayout l0 = tegra_level(&t.layout, 0);
-            tegra_swizzle(canvas, mem, l0.wb, l0.hb, 1, 4, l0.block_height_log2, l0.block_depth_log2);
-            t.addr = (uint64_t)(uintptr_t)mem;
-            strlcpy(t.label, "HintSheetIcon", sizeof t.label);
-            free(lin), free(img), free(canvas);
-            state = 1;
-            LOG("[texpatch] Hint Sheet icon made from %s\n", r->name);
-        }
-    }
-    pthread_mutex_unlock(&lock);
-    return state > 0 ? &t : NULL;
 }
 
 // The game's own UI textures, by name (e.g. "MapMark_05^w"), decoded to RGBA8 (w x h, the texture's own colour

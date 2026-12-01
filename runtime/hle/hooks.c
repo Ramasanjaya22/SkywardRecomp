@@ -14,34 +14,12 @@
 #include "../settings.h"
 #include "ss_cheats.h"
 
-void rt_mb_seen(uint64_t o);  // miniboss.c
-int rt_shadow_link_appear(uint64_t o);
-int rt_shadow_link_bgm(void);
-int rt_gohma_free(void);
-uint32_t rt_gohma_heading(uint64_t gohma, uint32_t track);
-int rt_crashout_skip(uint64_t o);
-void rt_dig_hole(Cpu *c);  // digs.c
-uint64_t rt_hole_cap(void);
 void rt_frame_job_kickoff(uint64_t owner);  // delegate_null.c
 void rt_frame_job_finish(uint64_t job);
 void rt_owner_call_notify(Cpu *c, uint64_t obj);
 
 // The hook sites (game_addresses.h): which one a site is, by the selected game version's table
 #define HOOK_SITES(X) \
-    X(MB_SEEN_SITE) \
-    X(SHADOW_LINK_APPEAR_SITE) \
-    X(SHADOW_LINK_BGM_SITE) \
-    X(ACTOR_EVENT_SITE) \
-    X(CRASHOUT_SITE) \
-    X(GOHMA_HEADING_SITES_0) \
-    X(GOHMA_HEADING_SITES_1) \
-    X(GOHMA_ARRIVED_SITE) \
-    X(MSTALFOS_BODY_SITE) \
-    X(MSTALFOS_JUMP_SITE) \
-    X(MCHIEF_STORY_SITE) \
-    X(DIG_HOLE_SITE) \
-    X(HOLE_CAP_SITES_0) \
-    X(HOLE_CAP_SITES_1) \
     X(EMPTY_HANDLER_SITE) \
     X(CHOICE_COUNT_SITE) \
     X(FRAME_JOB_KICKOFF_SITES_0) \
@@ -72,53 +50,6 @@ static int hook_id(uint64_t site) {
 
 int rt_hook(Cpu *c, uint64_t site) {
     switch (hook_id(site)) {
-    case H_MB_SEEN_SITE:  // MB_SEEN_SITE - ldr x8, [x21]: an actor seen
-        rt_mb_seen(c->x[21]);
-        return 0;
-    case H_SHADOW_LINK_APPEAR_SITE:  // SHADOW_LINK_APPEAR_SITE - ldr x9, [x0, #0x230]: his Appear event, none on the Field
-        return rt_shadow_link_appear(c->x[0]) ? 2 : 0;
-    case H_SHADOW_LINK_BGM_SITE:  // SHADOW_LINK_BGM_SITE - bl main+0xce8ce0: his chamber music, only in the chamber
-        return rt_shadow_link_bgm();
-    case H_ACTOR_EVENT_SITE: {  // ACTOR_EVENT_SITE - bl main+0x80c290: an actor's event request (quick pickups)
-        extern int rt_actor_event(Cpu *c);
-        return rt_actor_event(c);
-    }
-    case H_CRASHOUT_SITE:  // CRASHOUT_SITE - str wzr, [x0, #0xb8]: Blaino's knock-out, no crash-out for copies
-        if (!rt_crashout_skip(c->x[0])) return 0;
-        ST32(c->x[0] + 0xb8, 0);
-        return 2;
-    case H_GOHMA_HEADING_SITES_0:  // GOHMA_HEADING_SITES - str w8, [x19, #0x15ec]: heading at Link on the Field
-    case H_GOHMA_HEADING_SITES_1:
-        c->x[8] = rt_gohma_heading(c->x[19], (uint32_t)c->x[8]);
-        return 0;
-    case H_GOHMA_ARRIVED_SITE:  // GOHMA_ARRIVED_SITE - ldr q0, [x19, #0x1600]: no track end on the Field
-        if (!rt_gohma_free()) return 0;
-        c->x[0] = 0;
-        return 2;
-    case H_MSTALFOS_BODY_SITE:  // MSTALFOS_BODY_SITE - mov w8, #1: body collision off on the Field
-        c->x[8] = rt_gohma_free() ? 0 : 1;
-        return 1;
-    case H_MSTALFOS_JUMP_SITE:  // MSTALFOS_JUMP_SITE - fsub s0, s0, s1: jump arc from his takeoff height on the Field
-        if (rt_gohma_free()) {
-            float s0;
-            memcpy(&s0, &c->v[0], 4);
-            s0 += *(const float *)(uintptr_t)(LD64(c->x[19] + 0x1160) + 0x28c);
-            __uint128_t r = 0;
-            memcpy(&r, &s0, 4);
-            c->v[0] = r;
-        }
-        return 0;
-    case H_MCHIEF_STORY_SITE:  // MCHIEF_STORY_SITE - tbnz w8, #7: no story check on the Field
-        return rt_gohma_free() ? 2 : 0;
-    case H_DIG_HOLE_SITE:  // DIG_HOLE_SITE - ldr x22, [sp, #8]: a hole was dug
-        rt_dig_hole(c);
-        return 0;
-    case H_HOLE_CAP_SITES_0:  // HOLE_CAP_SITES - cmp x8, #0x51 / cmp x8, #0x50: dug-hole limit
-        (void)subs64(c, c->x[8], rt_hole_cap());
-        return 1;
-    case H_HOLE_CAP_SITES_1:
-        (void)subs64(c, c->x[8], rt_hole_cap() - 1);
-        return 1;
     case H_EMPTY_HANDLER_SITE:  // EMPTY_HANDLER_SITE - bl main+0x108dfc0: an empty std::function would throw (issue #41)
         if (c->x[0]) return 0;
         LOG("[event] empty handler skipped (issue #41)\n");
