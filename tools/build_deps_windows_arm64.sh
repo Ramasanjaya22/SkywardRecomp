@@ -10,7 +10,7 @@ JOBS=$(nproc)
 NEUTRAL=/opt/skywardrecomp-deps
 
 fetch() {  # url sha256 file
-    [ -f "$S/$3" ] || curl -fsSL -o "$S/$3.part" "$1" && { [ -f "$S/$3" ] || mv "$S/$3.part" "$S/$3"; }
+    [ -f "$S/$3" ] || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$S/$3.part" "$1" && { [ -f "$S/$3" ] || mv "$S/$3.part" "$S/$3"; }
     echo "$2  $S/$3" | sha256sum -c --quiet
 }
 fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
@@ -19,7 +19,7 @@ fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
 if [ ! -f "$P/lib/libavcodec.dll.a" ]; then
     rm -rf "$S/ffmpeg" && mkdir -p "$S/ffmpeg"
     tar -xf "$S/ffmpeg-9.0.2.tar.xz" -C "$S/ffmpeg" --strip-components 1
-    (cd "$S/ffmpeg" && ./configure --prefix="$NEUTRAL" --cc=clang --cxx=clang++ --toolchain=llvm \
+    (cd "$S/ffmpeg" && ./configure --prefix="$NEUTRAL" --cc=clang --cxx=clang++ --host-cc=clang --toolchain=llvm \
         --arch=aarch64 --target-os=mingw32 --enable-cross-compile \
         --pkg-config=false --disable-debug --disable-asm \
         --enable-shared --disable-static \
