@@ -847,6 +847,8 @@ static const char *present_src =
 void backend_init(void) {
     while (!atomic_load(&ui_ready)) usleep(1000);
     queue = [dev newCommandQueue];
+    extern int metalfx_temporal_probe(void);  // (SKY-29: the log line says whether this GPU has the temporal scaler)
+    metalfx_temporal_probe();
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:@(present_src) options:nil error:&err];
     if (!lib) FATAL("present shader: %s\n", err.localizedDescription.UTF8String);
@@ -864,12 +866,6 @@ void backend_init(void) {
                                            options:MTLResourceStorageModeShared deallocator:nil];
     if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
     renderer_init(dev);
-    if (getenv("LARECOMP_ASPECT_TEST") && g_ga) {  // (g_ga: a game version selected - not on the start screen)  // experiment: widen the game's 16:9 aspect constant
-        float *k = (float *)(uintptr_t)GA(ASPECT_LITERAL);
-        mprotect((void *)((uintptr_t)k & ~0x3fffull), 0x4000, PROT_READ | PROT_WRITE);
-        LOG("[aspect] constant %f -> %f\n", *k, (float)atof(getenv("LARECOMP_ASPECT_TEST")));
-        *k = (float)atof(getenv("LARECOMP_ASPECT_TEST"));
-    }
     LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, (uint64_t)HEAP_MAX >> 20);
 }
 
@@ -940,6 +936,25 @@ static id<MTLTexture> raw_view(id<MTLTexture> t) {
 }
 
 static void save_png(id<MTLTexture> tex, const char *path) { renderer_save_texture(tex, path); }
+
+// MetalFX temporal (SKY-29): the same inputs the Vulkan temporal chain feeds its engines (colour, depth, motion, jitter).
+// Only the scaler and its probe are here: the Metal renderer has no depth/motion capture or camera jitter yet, so
+// metalfx_temporal_available() stays false, the menu does not offer the value, and the spatial scaler above keeps
+// running. The remaining integration (the Vulkan chain's counterpart on Metal: a motion pass, scene depth capture and
+// temporal_jitter_camera in the camera UBO), and a Mac to verify it on, are the ticket's open work.
+static int metalfx_temporal_supported(void) {
+    static int supported = -1;
+    if (supported < 0) {
+        supported = [MTLFXTemporalScalerDescriptor supportsDevice:dev] ? 1 : 0;
+        LOG("[metalfx] temporal scaler %s (no depth/motion capture on Metal yet: not offered)\n",
+            supported ? "supported by this GPU" : "not supported on this GPU");
+    }
+    return supported;
+}
+int metalfx_temporal_probe(void) { return metalfx_temporal_supported(); }
+bool metalfx_temporal_available(void) {
+    return false;  // (the probe above runs for the log; the chain inputs do not exist on this backend yet)
+}
 
 // MetalFX spatial upscaling (Video tab "Upscaler" = MetalFX). metalfx_upscale() decides (and sets up the scaler for
 // this input / output size); metalfx_encode() runs it and returns the upscaled image.
@@ -1300,8 +1315,6 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
         // Next frame's render resolution follows the window: the 1920x1080 image scaled to fit.
         double dw = drawable.texture.width, dh = drawable.texture.height;
-        extern void widescreen_frame_end(uint64_t frame);
-        widescreen_frame_end(frame);
         extern void widescreen_set_factor(float f);
         extern bool widescreen_allowed(void);
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution")
@@ -1387,7 +1400,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         static long win_shot = -1;  // LARECOMP_WINDOW_SHOT=<frame>: save the final window image (game + menu)
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         id<MTLTexture> shot_tex = nil;
-        extern char g_window_shot_request[256];  // test hooks (runtime/hle/hookshot.c): save the next frame here
+        extern char g_window_shot_request[256];  // input script (runtime/hle/input.c): save the next frame here
         if ((win_shot && (long)frame + 1 == win_shot) || g_window_shot_request[0]) {
             MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
                                          width:drawable.texture.width height:drawable.texture.height mipmapped:NO];
@@ -1565,8 +1578,8 @@ static void present_hooks(void) {
     fnprof_frame(total_frames);
     extern void reboot_test_frame(uint64_t frame);  // runtime/main.c (LARECOMP_REBOOT_AT)
     reboot_test_frame(total_frames);
-    extern void save_editor_frame(uint64_t frame);
-    save_editor_frame(total_frames);
+    extern void cheats_frame(uint64_t frame);
+    cheats_frame(total_frames);
     extern bool g_debug_frame;
     static long debug_at = -1;
     if (debug_at < 0) { const char *e = getenv("LARECOMP_DEBUG_FRAME"); debug_at = e ? atol(e) : 0; }
@@ -1642,10 +1655,17 @@ void backend_quit(void) {
     }
 }
 
+static bool rel;
 static void mouse_mode_sync(void) {  // relative mouse mode while the mouse steers the game (runtime/hle/input.c)
-    static bool rel;
     bool want = input_mouse_captured();
     if (want != rel && SDL_SetWindowRelativeMouseMode(window, want)) rel = want;  // (a failed call retries next poll)
+}
+
+// The game is going down (reboot / back to the start screen): the start screen needs a free, visible pointer, but the
+// game may have left the mouse captured (relative mode) and the cursor hidden (pad / key play).
+static void mouse_release(void) {
+    if (rel && SDL_SetWindowRelativeMouseMode(window, false)) rel = false;
+    input_cursor_show();
 }
 
 int ui_run(void) {
@@ -1659,7 +1679,7 @@ int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
     for (;;) {
-        if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        if (rt_reboot_requested()) { mouse_release(); return rt_reboot_requested(); }  // (runtime/main.c tears the game down)
         SDL_Event e;
         while (SDL_WaitEventTimeout(&e, 16)) {
             mouse_mode_sync();  // (also here: a steady stream of mouse motion keeps the loop out of the timeout)

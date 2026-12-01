@@ -230,6 +230,7 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
 }
 
 void rt_fatal_trace(void) {
+    rt_fatal_timeout_arm(30);  // issue #19: the modal crash dialog must not keep a dead process alive
     fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();
     Cpu *c = kernel_current_cpu();

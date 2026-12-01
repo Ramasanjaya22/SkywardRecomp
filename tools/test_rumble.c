@@ -46,7 +46,6 @@ Service *service_new(const char *n, ServiceHandler h, void *state) { abort(); }
 void ipc_return_object(IpcResp *r, Service *s) { abort(); }
 // The controller light (input_led_poll) and the menus' button family (input_menu_family) in input.c; not under test.
 int game_in_play(void) { abort(); }
-int cheats_link_health(int *max) { abort(); }
 int bind_label_family(void) { abort(); }
 
 static IpcResp request(uint32_t cmd, const void *data, uint32_t size) {

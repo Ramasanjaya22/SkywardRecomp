@@ -63,6 +63,47 @@ with tempfile.TemporaryDirectory() as directory:
         for line in ('mouse_camera = ' + camera, 'mouse_combat = ' + combat, 'mouse_sens = ' + sens):
             assert line + '\n' in saved, (lines, saved)
         count += 1
+    # mouse combat settings: deadzone (2..32, vanilla default 4.0), diag snap (0.25..0.80, vanilla default 0.4142), rmb bash (default 0)
+    for lines, dz, snap, bash in [
+        ([], '4.0', '0.41', '0'),
+        (['mouse_deadzone = 12.0', 'mouse_diag_snap = 0.65', 'mouse_rmb_bash = 1'], '12.0', '0.65', '1'),
+        (['mouse_deadzone = 0.5', 'mouse_diag_snap = 0.10', 'mouse_rmb_bash = 2'], '2.0', '0.25', '1'),
+        (['mouse_deadzone = 99.0', 'mouse_diag_snap = 1.50', 'mouse_rmb_bash = 0'], '32.0', '0.80', '0'),
+        (['mouse_deadzone = 0', 'mouse_diag_snap = 0'], '4.0', '0.41', '0'),
+        (['mouse_deadzone = -5', 'mouse_diag_snap = -0.2'], '4.0', '0.41', '0'),
+        (['mouse_deadzone = nan', 'mouse_diag_snap = inf'], '4.0', '0.41', '0'),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'mouse-combat', dz, snap, bash], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        for line in ('mouse_deadzone = ' + dz, 'mouse_diag_snap = ' + snap, 'mouse_rmb_bash = ' + bash):
+            assert line + '\n' in saved, (lines, saved)
+        count += 1
+    # stick deadzones (0..0.5, default 0.15), outer range (0.7..1.0, default 1.0) and the calibrated centre; the old
+    # single stick_deadzone (percent) carries into both sticks when the new keys are absent
+    for lines, ldz, rdz, outer, centre in [
+        ([], '0.15', '0.15', '1.00', '0,0,0,0'),
+        (['lstick_deadzone = 0.30', 'rstick_deadzone = 0.20', 'stick_outer_range = 0.80',
+          'stick_center = 100,-200,300,-400'], '0.30', '0.20', '0.80', '100,-200,300,-400'),
+        (['stick_deadzone = 25'], '0.25', '0.25', '1.00', '0,0,0,0'),
+        (['lstick_deadzone = 0.40', 'stick_deadzone = 25'], '0.40', '0.15', '1.00', '0,0,0,0'),
+        (['lstick_deadzone = -1', 'rstick_deadzone = 0.9', 'stick_outer_range = 0.1'],
+         '0.00', '0.50', '0.70', '0,0,0,0'),
+        (['lstick_deadzone = nan', 'rstick_deadzone = inf', 'stick_outer_range = nan'],
+         '0.15', '0.15', '1.00', '0,0,0,0'),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'stick', ldz, rdz, outer, centre], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)),
+                       check=True, capture_output=True)
+        saved = ini.read_text()
+        for line in ('lstick_deadzone = ' + ldz, 'rstick_deadzone = ' + rdz, 'stick_outer_range = ' + outer,
+                     'stick_center = ' + centre):
+            assert line + '\n' in saved, (lines, saved)
+        assert '\nstick_deadzone = ' not in '\n' + saved, (lines, saved)  # (the old key is not written back)
+        count += 1
     # ZR sword jab: the toggle round-trips and stays off unless the file asks for it
     for lines, enabled in [(['zr_attack = 1'], '1'), (['zr_attack = 0'], '0'), ([], '0'), (['zr_attack = 2'], '1')]:
         ini = directory / 'test.ini'
@@ -83,9 +124,10 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert 'fps = ' + saved_as + '\n' in saved, (lines, saved)
         count += 1
-    # Screen filter: each key round-trips (Vivid = 4); none or an unknown one is Off
-    for lines, index, saved_as in [(['screen_filter = grayscale'], '3', 'grayscale'), (['screen_filter = vivid'], '4', 'vivid'),
-                                   (['screen_filter = gameboy'], '1', 'gameboy'), ([], '0', 'off'), (['screen_filter = neon'], '0', 'off')]:
+    # Screen filter: each key round-trips (Civer = 3); none, a removed key or an unknown one is Off
+    for lines, index, saved_as in [(['screen_filter = grayscale'], '1', 'grayscale'), (['screen_filter = vivid'], '2', 'vivid'),
+                                   (['screen_filter = civer'], '3', 'civer'), (['screen_filter = gameboy'], '0', 'off'),
+                                   ([], '0', 'off'), (['screen_filter = neon'], '0', 'off')]:
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
         subprocess.run([str(exe), 'screen-filter', index], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
@@ -95,19 +137,19 @@ with tempfile.TemporaryDirectory() as directory:
         count += 1
     for newline in ['\n', '\r\n']:
         for setting, locale, code in cases:
-            for seed in ['Regression seed', '']:
-                ini = directory / 'test.ini'
-                lines = [f'language = {setting}', 'aspect = original', 'upscaler = bilinear',
-                         'prompts = xbox', 'volume = 1.25', 'volume =', 'language =', f'rando_seed = {seed}']
-                ini.write_bytes((newline.join(lines) + newline).encode())
-                env = dict(os.environ, LARECOMP_SETTINGS=str(ini), LC_ALL='', LC_MESSAGES='', LANG='C')
-                env.update(locale)
-                subprocess.run([str(exe), code, seed], env=env, check=True, capture_output=True)
-                saved = ini.read_text()
-                expected = 'auto' if setting in ['auto', 'unknown'] else code
-                assert f'language = {expected}\n' in saved
-                assert f'rando_seed = {seed}\n' in saved
-                count += 1
+            ini = directory / 'test.ini'
+            # (rando_seed / rando_options: LA's randomizer keys, gone - an older file still loads and drops them)
+            lines = [f'language = {setting}', 'aspect = original', 'upscaler = bilinear', 'prompts = xbox',
+                     'volume = 1.25', 'volume =', 'language =', 'rando_seed = X', 'rando_options = 50000-00004']
+            ini.write_bytes((newline.join(lines) + newline).encode())
+            env = dict(os.environ, LARECOMP_SETTINGS=str(ini), LC_ALL='', LC_MESSAGES='', LANG='C')
+            env.update(locale)
+            subprocess.run([str(exe), code], env=env, check=True, capture_output=True)
+            saved = ini.read_text()
+            expected = 'auto' if setting in ['auto', 'unknown'] else code
+            assert f'language = {expected}\n' in saved
+            assert 'rando_' not in saved, saved
+            count += 1
     # the upscaler's default follows the GPU until the player picks one (settings_resolve_defaults)
     for lines, mode in [(['upscaler = auto'], 'upscaler-auto'), (['volume = 1'], 'upscaler-auto'),
                         (['upscaler = fsr1'], 'upscaler-chosen'), (['upscaler = metalfx'], 'upscaler-chosen')]:
@@ -120,7 +162,8 @@ with tempfile.TemporaryDirectory() as directory:
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),
-                               (['resolution = 75%'], 'res-chosen', '75%'), (['resolution = dynamic'], 'res-chosen', 'dynamic')]:
+                               (['resolution = 75%'], 'res-chosen', '75%'), (['resolution = dynamic'], 'res-chosen', 'dynamic'),
+                               (['resolution = 4x'], 'res-chosen', '2x')]:  # (3x/4x hidden in 0.8.5: clamped to 2x)
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
         env = dict(os.environ, LARECOMP_SETTINGS=str(ini))
@@ -128,6 +171,11 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
+    # "Reset this page" restores one page's rows to the build's defaults and nothing else
+    ini = directory / 'test.ini'
+    ini.write_text('\n')
+    subprocess.run([str(exe), 'resets'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+    count += 1
     # Shadows (issue #602): Default unless the file says High, and written back the same way
     for lines, saved in [([], 'default'), (['shadows = default'], 'default'), (['shadows = high'], 'high'), (['shadows = ultra'], 'default')]:
         ini = directory / 'test.ini'
@@ -143,16 +191,6 @@ with tempfile.TemporaryDirectory() as directory:
     for line in ['tunic = Gold', 'hearts = Pink', 'hair = #12AB34', 'shield = Default', 'skin = Random']:
         assert line + '\n' in saved, (line, saved)
     count += 1
-    # the Randomizer tab's New seed options: an older file without the key stays without it (the defaults)
-    for lines, value in [(['rando_options = 50000-00004-20000-40G20-04000-0G11R', 'rando_seed = X'],
-                          '50000-00004-20000-40G20-04000-0G11R'), (['rando_seed = X'], '')]:
-        ini = directory / 'test.ini'
-        ini.write_text('\n'.join(lines) + '\n')
-        subprocess.run([str(exe), 'rando-options', value], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
-                       capture_output=True)
-        saved = ini.read_text()
-        assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
-        count += 1
     # Skip start screen: persisted bool round-trips, defaults off.
     ini = directory / 'test.ini'
     for desired, expected in [([], '0'), (['skip_launcher = 1'], '1')]:
@@ -161,6 +199,22 @@ with tempfile.TemporaryDirectory() as directory:
                        env=dict(os.environ, LARECOMP_SETTINGS=str(ini)),
                        check=True, capture_output=True)
         assert 'skip_launcher = ' + expected + chr(10) in ini.read_text(), ini.read_text()
+        count += 1
+    # SS HD cheats: a toggle round-trips, the speed rows clamp to 1.00..2.00 (nan and out-of-range too)
+    for lines, expected in [
+        ([], ('0', '1.00', '1.00', '1.00')),
+        (['cheat_stamina = 1', 'cheat_move_speed = 1.50', 'cheat_run_speed = 2.00', 'cheat_game_speed = 1.25'],
+         ('1', '1.50', '2.00', '1.25')),
+        (['cheat_stamina = 0', 'cheat_move_speed = 0.1', 'cheat_run_speed = 9.0', 'cheat_game_speed = nan'],
+         ('0', '1.00', '2.00', '1.00')),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'ss-cheats', *expected], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        for key, value in zip(('cheat_stamina', 'cheat_move_speed', 'cheat_run_speed', 'cheat_game_speed'), expected):
+            assert f'{key} = {value}\n' in saved, (lines, saved)
         count += 1
 
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

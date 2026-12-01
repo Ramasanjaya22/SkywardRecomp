@@ -17,7 +17,7 @@
 // invalidates them when the translator changes.
 //
 // LARECOMP_RECORD_KEYS=<file> (dev): every program / pipeline / compute variant the game builds is appended to <file>
-// (one line each, deduplicated), e.g. during a shader tour (LARECOMP_SHADER_TOUR, runtime/ui/shader_tour.mm).
+// (one line each, deduplicated), e.g. while walking through every level of a save.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

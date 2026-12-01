@@ -26,6 +26,8 @@
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../temporal.h"
+#include "fsr.h"
+#include "dlss.h"
 #include "../../settings.h"
 
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
@@ -1276,6 +1278,8 @@ void vk_exec_init(void) {
     }
     rec_set_pipe_resolver(pipe_resolve);
     rec_init(prof != 0);
+    fsr_init(g_vk.dev, g_vk.phys);  // optional AMD DLLs: probe once, before the menu opens
+    dlss_init(g_vk.inst, g_vk.dev, g_vk.phys);  // optional NVIDIA DLSS (NGX SDK build + runtime + RTX)
 }
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
@@ -1720,10 +1724,16 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 // Motion vectors (LARECOMP_VK_MOTION=1; motion_run, from post_process): the last world draw into the presented image, with its
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
-static struct { bool valid, stale, flip, minus_one; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf; } mot_cap;
+static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf, jx, jy; } mot_cap;
+static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
+// Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
+// (Vulkan: motion_capture and cbuf_info).
+static bool temporal_wanted(void) {
+    return fsr_wanted() || ((g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available());
+}
 static bool motion_on(void) {
     if (mot_on < 0) { const char *e = getenv("LARECOMP_VK_MOTION"); mot_on = e && atoi(e) != 0; }
-    return mot_on;
+    return mot_on || temporal_wanted();  // temporal engines need the camera motion too
 }
 // u: the scene camera UBO (view u[0..15], view-projection u[32..47]); vx..vh and zn, zf as set_viewport got them
 static void motion_capture(const float *u, float vx, float vy, float vw, float vh, float zn, float zf, TexBackend *color,
@@ -2072,7 +2082,24 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
     if (!h) h = 1;
     uint32_t slot = (uint32_t)(h ^ (h >> 31)) & (PROG_TAB - 1);
-    while (prog_tab[slot].key && prog_tab[slot].key != h) slot = (slot + 1) & (PROG_TAB - 1);
+    uint32_t first = slot;
+    while (prog_tab[slot].key && prog_tab[slot].key != h) {
+        slot = (slot + 1) & (PROG_TAB - 1);
+        if (slot == first) {  // table full (no eviction): build the program uncached rather than loop forever
+            static int nlog;
+            if (!nlog++) LOG("[vk] program table full (%d): programs are no longer cached\n", PROG_TAB);
+            Prog *p = calloc(1, sizeof *p);
+            prog_fp_check(p, np);
+            for (int i = 0; i < 2; i++) {
+                p->code[i] = np->stages[i].code_addr;
+                p->cmax[i] = np->stages[i].const_offset ? np->stages[i].const_offset : 0x10000;
+            }
+            p->vkey = *vkey;
+            p->fkey = *fkey;
+            run_translate(translate_program, p);
+            return p;
+        }
+    }
     if (prog_tab[slot].key) {
         prog_fp_check(prog_tab[slot].prog, np);
         return prog_tab[slot].prog;
@@ -2100,6 +2127,27 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     p->vkey = *vkey;
     p->fkey = *fkey;
     run_translate(translate_program, p);
+    return p;
+}
+
+// A program still translating: the draw waits for it (bounded) instead of being skipped, so a first-use shader costs a
+// stall instead of a missing object for those frames (SKY-27). On by default; LARECOMP_VK_RECORDER_WAIT_PROGS=0: skip.
+static int wait_progs = -1;
+static bool wait_programs_on(void) {
+    if (wait_progs < 0) {
+        const char *e = getenv("LARECOMP_VK_RECORDER_WAIT_PROGS");
+        wait_progs = !(e && *e && !atoi(e));  // (unset: wait)
+    }
+    return wait_progs;
+}
+static Prog *program_ready(Prog *p) {
+    if (!p || atomic_load(&p->state) != 0 || !wait_programs_on()) return p;
+    uint64_t t0 = SDL_GetTicksNS();
+    while (atomic_load(&p->state) == 0) {
+        if (SDL_GetTicksNS() - t0 > 2000000000ull) break;  // (2 s: past that it is a broken build, skip as before)
+        const struct timespec ts = {0, 200000};
+        nanosleep(&ts, NULL);
+    }
     return p;
 }
 
@@ -3595,13 +3643,21 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // and widescreen's view keep the game's matrices. Only an upscaler that accumulates frames should turn it on.
     static int jitter = -1;
     if (jitter < 0) { const char *e = getenv("LARECOMP_VK_JITTER"); jitter = e && atoi(e) != 0; }
-    if (jitter && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO, as widescreen_scene_ubo reads it)
+    bool j = jitter || temporal_wanted();  // (the FSR and DLSS rows need jitter; the switch alone stays optional)
+    if (j && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO, as widescreen_scene_ubo reads it)
         extern uint64_t vk_frame_counter(void);
+        extern void renderer_get_scale(float *sx, float *sy);
         float u[80];
         memcpy(u, (const void *)(uintptr_t)r.addr, sizeof u);
-        uint32_t rw = (uint32_t)st.viewport[0][2], rh = (uint32_t)st.viewport[0][3], dw = temporal_output_width();
+        float sx = 1.0f, sy = 1.0f;
+        renderer_get_scale(&sx, &sy);
+        uint32_t rw = (uint32_t)lroundf(st.viewport[0][2] * sx), rh = (uint32_t)lroundf(st.viewport[0][3] * sy);
+        uint32_t dw = temporal_output_width();
         uint32_t phases = temporal_phase_count(rw, dw);
-        if (rw && rh && dw > rw && temporal_jitter_camera(u, vk_frame_counter(), phases, rw, rh, renderer_origin_lower_left())) {
+        uint64_t fr = vk_frame_counter();
+        if (rw && rh && dw > rw && temporal_jitter_camera(u, fr, phases, rw, rh, renderer_origin_lower_left())) {
+            temporal_jitter(fr, phases, &mot_cap.jx, &mot_cap.jy);
+            mot_cap.has_jitter = true;
             static bool logged;
             if (!logged) { logged = true; LOG("[jitter] scene camera jittered: render %ux%u, output %u wide, %u phases\n", rw, rh, dw, phases); }
             if (gc_lazy && si->uses_gmem) gc_scan_pointers((const uint32_t *)(uintptr_t)r.addr, size);
@@ -5747,6 +5803,7 @@ static void draw_(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
     if (st.rt.ncolor && st.rt.color[0] && (st.color_state[0] & 1) && dual_src_kind(st.blend[0])) fkey.rt_kind[1] = 3;
     Prog *pr = get_program(st.program, &vkey, &fkey);
+    pr = program_ready(pr);
     if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
     g_mirror_w = 0;
     {   // mirror mode (runtime/hle/mirror.c; as renderer.m): the scene's composite into the window image is mirrored
@@ -5764,6 +5821,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (mirror_draw(composite)) {
             vkey.flip_x = fkey.flip_x = true;
             pr = get_program(st.program, &vkey, &fkey);
+            pr = program_ready(pr);
             if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
             g_mirror_w = (float)st.rt.color[0]->width;
         }
@@ -5787,8 +5845,6 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
         for (int i = 0; i < nskip; i++) if (last_hash == skip[i]) { SKIP(SK_DEBUG_SKIP); return; }
-        extern bool pot_level_active(void);
-        if (last_hash == 0xa2177dbb72197bd9ull && pot_level_active()) { SKIP(SK_HIDDEN); return; }
         if (g_debug_frame && getenv("LARECOMP_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
         g_cur_fs_hash = last_hash;
         extern void widescreen_backdrop_seen(uint64_t hash);
@@ -5844,8 +5900,13 @@ static void draw_(CmdRec *r, bool indexed) {
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
         uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
-        while (pipe_tab[pslot].key && pipe_tab[pslot].key != ph) pslot = (pslot + 1) & (PIPE_TAB - 1);
-        pp = pipe_tab[pslot].pipe;
+        uint32_t pfirst = pslot;
+        bool pfull = false;
+        while (pipe_tab[pslot].key && pipe_tab[pslot].key != ph) {
+            pslot = (pslot + 1) & (PIPE_TAB - 1);
+            if (pslot == pfirst) { pfull = true; break; }  // table full (no eviction): build uncached, no hang
+        }
+        pp = pfull ? NULL : pipe_tab[pslot].pipe;
         if (!pp) {
             if (shader_rec_recording()) {
                 ShaderRec rec;
@@ -5868,8 +5929,13 @@ static void draw_(CmdRec *r, bool indexed) {
                 pp->k = k;
                 run_job(build_pipeline, pp);
             }
-            pipe_tab[pslot].key = ph;
-            pipe_tab[pslot].pipe = pp;
+            if (pfull) {
+                static int nlog;
+                if (!nlog++) LOG("[vk] pipeline table full (%d): pipelines are no longer cached\n", PIPE_TAB);
+            } else {
+                pipe_tab[pslot].key = ph;
+                pipe_tab[pslot].pipe = pp;
+            }
         }
         if (pm) {
             pm->gen = key_gen; pm->ncolor = pass_ncolor; pm->samples = pass_samples; pm->depth = pass_depth; pm->stencil = pass_stencil;
@@ -5980,16 +6046,6 @@ static void draw_(CmdRec *r, bool indexed) {
         if (fknown) prof_hook_known++;
     }
 #define FTEX(i) (hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]))
-    {   // the Items page's cursor brackets while the cursor is on the companion card (runtime/hle/pets.c)
-        extern bool pets_hide_item_cursor(void);
-        extern bool texpatch_is_item_cursor(int id);
-        if (pets_hide_item_cursor() && fknown)
-            for (int i = 0; i < pr->fi->ntex; i++) {
-                NvnTexture *t = FTEX(i);
-                const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
-                if (b && b->tp > 0 && texpatch_is_item_cursor(b->tp - 1)) { SKIP(SK_HIDDEN); return; }
-            }
-    }
     float tint[RECOLOUR_TINT_FLOATS] = {0};
     int recol[2] = {0, 0};  // Cosmetics recolour textures' classes (runtime/nvn/recolour.c)
     if (pr->fi->uses_tint) {
@@ -5999,30 +6055,16 @@ static void draw_(CmdRec *r, bool indexed) {
             if (b && b->tp > 0) recolour_add(recol, recolour_class_of(b->tp - 1));
         }
         recolour_tint_draw(recol, tint);  // (the highlights below win)
-        extern bool pot_tint(const float *m, float tint[8], uint64_t mesh);
-        extern bool pot_glow_active(void);
-        // (uniform buffer 2 = the model matrix, hardware cbuf 5 - only when the vertex shader reads it: a binding left
-        // from an earlier draw is another object's matrix)
-        if (((pr->vi->cbuf_mask >> 5) & 1) && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48 && pot_glow_active())
-            pot_tint((const float *)(uintptr_t)st.ubuf[0][2].addr, tint, st.vbuf[0].addr);
-        // the gold Escape Bottle (runtime/hle/escape.c): draws sampling the bottle's item icon / model map
-        // and the HUD hearts (heart colour, Cosmetics tab)
-        extern int texpatch_bottle_kind(int id);
+        // the HUD hearts (heart colour, Cosmetics tab)
         extern int texpatch_heart_kind(int id);
         extern void texpatch_heart_tint(int kind, float tint[8]);
-        int bottle = 0, heart = 0;
-        for (int i = 0; i < pr->fi->ntex && fknown; i++) {
+        int heart = 0;
+        for (int i = 0; i < pr->fi->ntex && fknown && !heart; i++) {
             NvnTexture *t = FTEX(i);
             const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
-            if (b && b->tp > 0 && !bottle) bottle = texpatch_bottle_kind(b->tp - 1);
-            if (b && b->tp > 0 && !heart) heart = texpatch_heart_kind(b->tp - 1);
+            if (b && b->tp > 0) heart = texpatch_heart_kind(b->tp - 1);
         }
         if (heart) texpatch_heart_tint(heart, tint);
-        if (bottle) {
-            extern void escape_bottle_tint(int kind, const float *ui, uint32_t ui_size, float tint[8]);
-            int u = bottle == 3 || bottle == 6 ? 3 : 0;  // (fairy / Piece of Power models: their bone matrices - souls.c, triforce.c)
-            escape_bottle_tint(bottle, (const float *)(uintptr_t)st.ubuf[0][u].addr, (uint32_t)st.ubuf[0][u].size, tint);
-        }
     }
     // fragment textures are bound before deciding the viewport (tex_sc / tex_wh), rscale depends on the decision:
     // build the vertex set now and the fragment set after the decision (stage_set fills tex_sc for stage 1).
@@ -6038,21 +6080,6 @@ static void draw_(CmdRec *r, bool indexed) {
         texture_info(1, pr->fi, i, &fii[i], sc, wh, fr);
         tex_sc[1][i][0] = sc[0]; tex_sc[1][i][1] = sc[1]; tex_wh[1][i][0] = wh[0]; tex_wh[1][i][1] = wh[1];
         tex_fr[1][i][0] = fr[0]; tex_fr[1][i][1] = fr[1];
-        // the Hint Sheet (runtime/hle/hint_sheet.c): the dungeon map's icon in place of the first bottle's
-        // (tp read after texture_info: its upload check may have identified the texture just now)
-        NvnTexture *t = FTEX(i);
-        const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
-        extern int texpatch_bottle_kind(int id);
-        if (b && b->tp > 0 && texpatch_bottle_kind(b->tp - 1) == 1) {
-            extern bool hint_sheet_icon_draw(const float *ui, uint32_t ui_size);
-            extern NvnTexture *texpatch_hint_icon(void);
-            NvnTexture *ht;
-            if (hint_sheet_icon_draw((const float *)(uintptr_t)st.ubuf[0][0].addr, (uint32_t)st.ubuf[0][0].size) &&
-                (ht = texpatch_hint_icon())) {
-                static NvnTextureView none;
-                fii[i].imageView = vk_view(ht, &none, false, false, pr->fi->tex[i].type);
-            }
-        }
     }
 #undef FTEX
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
@@ -6232,43 +6259,8 @@ static void draw_(CmdRec *r, bool indexed) {
 
     if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
     // ---- draw
-    // Instanced draws with item spots among their instances (bushsanity: bushes are drawn in batches, each instance's
-    // model matrix in vertex storage buffer 0, indexed by instance id): drawn as runs of instances, gold runs tinted
-    // (as renderer.m; gl_InstanceIndex includes the base instance, so a run [b + k, b + k + n) draws exactly those).
-    // Only for a vertex shader that reads storage buffer 0 (its binding stays from the last draw that set it).
-    enum { MAX_RUNS = 64 };
-    uint32_t run_at[MAX_RUNS], run_n[MAX_RUNS];
-    bool run_gold[MAX_RUNS];
-    int nruns = 0;
-    if (pr->fi->uses_tint && (pr->vi->ssbo_read & 1) && st.sbuf[0][0].addr) {
-        extern bool pot_glow_active(void);
-        extern bool pot_instance_gold(const float *m);
-        uint64_t recs = st.sbuf[0][0].size / 64;
-        if (pot_glow_active() && (uint64_t)base_inst + inst <= recs) {
-            const float *m = (const float *)(uintptr_t)st.sbuf[0][0].addr;
-            for (uint32_t i = 0; i < inst; i++) {
-                bool g = pot_instance_gold(m + (size_t)(base_inst + i) * 16);
-                if (nruns && run_gold[nruns - 1] == g) { run_n[nruns - 1]++; continue; }
-                if (nruns == MAX_RUNS) { nruns = 0; break; }  // (too fragmented: draw as is)
-                run_at[nruns] = i; run_n[nruns] = 1; run_gold[nruns] = g; nruns++;
-            }
-            if (nruns == 1 && !run_gold[0]) nruns = 0;
-        }
-    }
-    if (!nruns) { run_at[0] = 0; run_n[0] = inst; nruns = 1; run_gold[0] = false; }
-    for (int ri = 0; ri < nruns; ri++) {
-        if (nruns > 1 || run_gold[0]) {  // this run's tint: a fragment set of its own
-            float rtint[RECOLOUR_TINT_FLOATS] = {0};
-            extern void pot_gold_tint(float tint[8]);
-            if (run_gold[ri]) pot_gold_tint(rtint);
-            else recolour_tint_draw(recol, rtint);
-            uint32_t rdyn[MAX_BIND], nrdyn = 0;
-            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn);
-            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &rset, nrdyn, nrdyn ? rdyn : NULL);
-        }
-        if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
-        else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
-    }
+    if (!use_index) rec_CmdDraw(cb, count, inst, first, base_inst);
+    else rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
     stat_draws++;
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {
@@ -6873,9 +6865,9 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 }
 
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
-// 3, 4: FSR EASU / RCAS, 5: the motion vectors (R16G16 float, motion_run).
+// 3, 4: FSR EASU / RCAS, 5: the motion vectors (R16G16 float, motion_run), 6: the temporal FSR output.
 static TexBackend *post_image(int i, uint32_t w, uint32_t h) {
-    static TexBackend img[6];
+    static TexBackend img[7];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -6884,10 +6876,13 @@ static TexBackend *post_image(int i, uint32_t w, uint32_t h) {
         d->mem = VK_NULL_HANDLE;
     }
     if (!d->image) {
+        VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (i == 5) usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;  // clear motion image to zero on reset frames
+        if (i == 6) usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;  // temporal FSR writes UAV storage image
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                                 .format = i == 5 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+                                .usage = usage};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
         d->format = ci.format; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
@@ -7120,7 +7115,7 @@ static bool depth_upsample_draw(VkCommandBuffer cb, TexBackend *s, TexBackend *d
 // Motion vectors (LARECOMP_VK_MOTION=1): the last world draw's camera (mot_cap) against the previous frame's gives, per pixel
 // of the presented image, the previous position minus the current one, in its pixels (motion.frag, as temporal_motion_px).
 // Any reset drops the history, and a change of reason is logged. The output (post image 5) has no reader yet.
-static void motion_run(VkCommandBuffer cb, TexBackend *b) {
+static bool motion_run(VkCommandBuffer cb, TexBackend *b) {
     static struct { bool valid; double vp[16]; float view[16]; uint32_t w, h; float vx, vy, vw, vh; } prev;
     static const char *why;  // the last reason logged
     const char *reset = NULL;
@@ -7141,6 +7136,7 @@ static void motion_run(VkCommandBuffer cb, TexBackend *b) {
         if (reset) LOG("[motion] reset: %s\n", reset);
         else LOG("[motion] running\n");
     }
+    bool wrote = false;
     if (!reset) {
         static const VkComponentMapping id = {0};
         VkImageView dv = vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -7151,6 +7147,7 @@ static void motion_run(VkCommandBuffer cb, TexBackend *b) {
             pc[20] = mot_cap.zn; pc[21] = mot_cap.zf; pc[22] = mot_cap.minus_one ? 1 : 0; pc[23] = mot_cap.flip ? 1 : -1;
             TexBackend *out = post_image(5, b->width, b->height);
             post_pass_ex(cb, "motion.frag", &dv, 1, out, pc, false, NULL, 0, 96, true);
+            wrote = true;
         }
     }
     // the next frame's history: this frame's camera, or none (without a world draw the next frame restarts)
@@ -7162,26 +7159,45 @@ static void motion_run(VkCommandBuffer cb, TexBackend *b) {
         prev.vx = mot_cap.vx; prev.vy = mot_cap.vy; prev.vw = mot_cap.vw; prev.vh = mot_cap.vh;
     }
     mot_cap.valid = false;
+    return wrote;
 }
 
 // The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
 // size in the window (its crop is drawn into the viewport).
 static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
     VkImageView v = raw_view(b);
+    TexBackend *scene = b;  // the image the upscaler reads (SMAA's output when that pass runs)
     bool smaa = g_settings.antialias == AA_SMAA;
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
     if (oh > 16384) oh = 16384;
     uint32_t cw = (uint32_t)lroundf(b->width * fx), ch = (uint32_t)lroundf(b->height * fy);  // (the contents' size)
-    bool fsr = g_settings.upscaler == UPSCALE_FSR1 && (ow > cw + 1 || oh > ch + 1);  // (an upscale only)
-    bool sharp = g_settings.sharpen && !fsr;  // FSR 1 already sharpened its own output
-    *upscaled = fsr;
+    if (cw > b->width) cw = b->width;
+    if (ch > b->height) ch = b->height;
+    bool upscale = ow > cw + 1 || oh > ch + 1;
+    // Temporal upscalers need the game's camera motion and a 32-bit float depth. Anything else falls back to FSR 1.
+    bool depth_ok = mot_cap.valid && !mot_cap.stale && mot_cap.color == b && mot_cap.depth &&
+                    (mot_cap.depth->format == VK_FORMAT_D32_SFLOAT ||
+                     mot_cap.depth->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                     mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
+                    !mot_cap.minus_one;
+    bool temporal_ok = g_settings.upscaler == UPSCALE_FSR && upscale && fsr_available() && depth_ok;
+    // DLSS / DLAA: NVIDIA's chain over the same inputs (DLAA runs at the output size, so no upscale is needed).
+    bool dlss_want = (g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available() &&
+                     depth_ok && (upscale || g_settings.upscaler == UPSCALE_DLAA);
+    bool temporal_fsr = temporal_ok || dlss_want;
+    bool fsr = upscale && (g_settings.upscaler == UPSCALE_FSR1 ||
+                           (g_settings.upscaler == UPSCALE_FSR && !temporal_ok));
+    bool sharp = g_settings.sharpen && !fsr && !temporal_fsr;  // FSR 1 already sharpened its own output
     bool mot = motion_on();  // (the motion pass runs after the suspend, below)
-    if (!smaa && !fsr && !sharp && !mot) return v;
+    bool frame_has_jitter = mot_cap.has_jitter;
+    float frame_jx = mot_cap.jx, frame_jy = mot_cap.jy;
+    mot_cap.has_jitter = false;
+    if (!smaa && !fsr && !temporal_fsr && !sharp && !mot) { *upscaled = false; return v; }
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
-    if (mot) motion_run(cb, b);
+    bool mot_ok = mot ? motion_run(cb, b) : false;
     if (smaa) {  // SMAA 1x: luma edges -> blending weights -> neighbourhood blending
         float w = (float)b->width, h = (float)b->height;
         float m[8] = {1.0f / w, 1.0f / h, w, h};
@@ -7201,7 +7217,86 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         post_pass(cb, "smaa_blend.frag", bi, 2, out, m, false);
         post_area_w = post_area_h = 0;
         v = post_view(out);
+        scene = out;
     }
+    if (temporal_fsr) {
+        static TemporalChain chain;
+        const TemporalEngine *eng = dlss_want ? (g_settings.upscaler == UPSCALE_DLAA ? dlaa_engine() : dlss_engine())
+                                              : fsr_engine();
+        if (eng && chain.engine != eng) {
+            if (chain.engine) temporal_chain_release(&chain);
+            temporal_chain_init(&chain, eng);
+        }
+        if (chain.engine) {
+            static uint64_t last_ns;
+            uint64_t now = SDL_GetTicksNS();
+            float ms = last_ns ? (float)((now - last_ns) / 1000000.0) : 1000.0f / 60.0f;
+            last_ns = now;
+            if (!(ms > 0.0f) || ms > 1000.0f) ms = 1000.0f / 60.0f;
+            TexBackend *mv = post_image(5, b->width, b->height);
+            if (!mot_ok) {  // motion_run reset: clear mv to zero so FSR never samples undefined motion vectors
+                VkClearColorValue zero = {{0}};
+                VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                rec_CmdClearColorImage(cb, mv->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
+            }
+            TexBackend *tfo = post_image(6, ow, oh);
+            // AMD's ffxDispatch records directly into cb on this thread: drain the recorder ring first so
+            // vk_frame_suspend, motion_run, SMAA and post_image layout inits have all been recorded into cb.
+            rec_drain();
+            if (dlss_want) {
+                DlssFrame df;
+                memset(&df, 0, sizeof df);
+                df.cb = cb;
+                df.color = scene->image; df.color_view = v; df.color_format = scene->format;
+                df.color_w = scene->width; df.color_h = scene->height;
+                df.depth = mot_cap.depth->image; df.depth_format = mot_cap.depth->format;
+                df.depth_w = mot_cap.depth->width; df.depth_h = mot_cap.depth->height;
+                VkComponentMapping ident = {0};
+                df.depth_view = vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, ident,
+                                              VK_IMAGE_ASPECT_DEPTH_BIT);
+                df.motion = mv->image; df.motion_view = post_view(mv); df.motion_format = mv->format;
+                df.motion_w = mv->width; df.motion_h = mv->height;
+                df.output = tfo->image; df.output_view = post_view(tfo); df.output_format = tfo->format;
+                df.output_w = ow; df.output_h = oh;
+                df.force_reset = !mot_ok;
+                df.has_jitter = frame_has_jitter;
+                df.jitter_x = frame_jx; df.jitter_y = frame_jy;
+                dlss_set_frame(&df);
+            } else {
+                FsrFrame ff;
+                memset(&ff, 0, sizeof ff);
+                ff.cb = cb;
+                ff.color = scene->image; ff.color_format = scene->format;
+                ff.color_w = scene->width; ff.color_h = scene->height;
+                ff.depth = mot_cap.depth->image; ff.depth_format = mot_cap.depth->format;
+                ff.depth_w = mot_cap.depth->width; ff.depth_h = mot_cap.depth->height;
+                ff.motion = mv->image; ff.motion_format = mv->format;
+                ff.motion_w = mv->width; ff.motion_h = mv->height;
+                ff.output = tfo->image; ff.output_format = tfo->format;
+                ff.output_w = ow; ff.output_h = oh;
+                ff.force_reset = !mot_ok;
+                ff.has_jitter = frame_has_jitter;
+                ff.jitter_x = frame_jx; ff.jitter_y = frame_jy;
+                double zn = 0.1, zf = 100.0, fov = 1.0;
+                fsr_camera_planes(mot_cap.vp, mot_cap.view, &zn, &zf, &fov);  // fallback: typical SS camera planes
+                ff.near_z = (float)zn; ff.far_z = (float)zf; ff.fov_y = (float)fov;
+                fsr_set_frame(&ff);
+            }
+            TemporalInputs ti;
+            if (temporal_chain_frame(&chain, cw, ch, ow, oh, false, false,
+                                     mot_cap.view, ms, &ti)) {
+                v = post_view(tfo);
+            } else {
+                // No context this frame: FSR 1 below keeps the image upscaled, so there is no black frame.
+                temporal_fsr = false;
+                fsr = upscale;
+            }
+        } else {
+            temporal_fsr = false;
+            fsr = upscale;
+        }
+    }
+    *upscaled = fsr || temporal_fsr;
     if (fsr) {
         float iw = (float)cw, ih = (float)ch;  // (EASU fetches texels of the contents: a larger texture needs no uv scale)
         TexBackend *e = post_image(3, ow, oh), *r = post_image(4, ow, oh);
@@ -7226,11 +7321,12 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     {
         static uint32_t piw, pih, pow_, poh;
         static int psm = -1, pfs = -1;
-        static int psh = -1;
-        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs || sharp != psh)
-            LOG("[post] %ux%u%s%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "",
-                sharp ? " rcas" : "", ow, oh);
-        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = sharp;
+        static int psh = -1, ptf = -1;
+        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs ||
+            sharp != psh || temporal_fsr != ptf)
+            LOG("[post] %ux%u%s%s%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "",
+                temporal_fsr ? " fsr-temporal" : "", sharp ? " rcas" : "", ow, oh);
+        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = sharp; ptf = temporal_fsr;
     }
     return v;
 }

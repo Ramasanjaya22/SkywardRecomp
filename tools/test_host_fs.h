@@ -44,14 +44,12 @@ const char *g_romfs_dir;
 int rt_romfs_files;
 uint64_t rt_romfs_bytes;
 int rt_romfs_missing;
-const char *rando_seed_dir(void) { return NULL; }
 bool romfs_layout(const char *p, RomfsLayout *l, char *why, size_t n) { abort(); }
-bool rando_romfs_override(const char *p, char *out, size_t n) { abort(); }
+const char *rt_data_root(void) { return "no-data-root"; }  // (no mods folder: the game's own files only)
+bool mods_name_disabled(const char *name) { return name && !strncmp(name, "off_", 4); }
 void romfs_file_read_hook(const char *p) { abort(); }
-void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
 void rt_fatal_msg(const char *fmt, ...) { abort(); }
 void rt_fatal_trace(void) { abort(); }
-void save_editor_file_read(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void pace_hitch(const char *why) {}  // (runtime/nvn/pace.c: a save commit is a stall)
 static int notices;  // save-failed warnings shown (fs.c tells the player once per run)
 void plat_notice(const char *text) { notices++; }

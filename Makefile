@@ -27,6 +27,23 @@ endif
 GENSIMD  := --simd $(if $(filter aarch64,$(ARCH)),asm,c)
 endif
 
+# Windows: same split as Linux. UCRT64 on x64 cross-builds ARM64 with --target=aarch64-windows-gnu; a clangarm64
+# shell builds natively. The generator and helpers stay on the host machine either way, so GENSIMD follows the target.
+ifeq ($(PLATFORM),windows)
+HOSTARCH := $(patsubst arm64,aarch64,$(shell uname -m))
+ARCH     ?= $(HOSTARCH)
+ifneq ($(ARCH),$(HOSTARCH))
+CROSS    := --target=$(ARCH)-windows-gnu $(if $(SYSROOT),--sysroot=$(SYSROOT))
+# MinGW-w64 sysroots have no libgcc; use compiler-rt and the clang builtin headers copied by setup_windows_arm64.sh.
+ifneq ($(filter aarch64,$(ARCH)),)
+CROSS    += --rtlib=compiler-rt $(if $(SYSROOT),-resource-dir=$(SYSROOT)/lib/clang/$(shell clang -dumpversion 2>/dev/null | cut -d. -f1))
+endif
+GEN      := generated-$(ARCH)
+B        ?= build/$(ARCH)
+endif
+GENSIMD  := --simd $(if $(filter aarch64,$(ARCH)),asm,c)
+endif
+
 # B: build dir. MACOS_MIN: oldest macOS to run on (default: this one). DEPS: prefix with SDL3 / FFmpeg instead of
 # Homebrew's (make deps). `make app` sets all three (build/mac15, 15.0, build/deps); plain `make` uses none.
 B         ?= build
@@ -53,9 +70,11 @@ GENFLAGS := -O2 -fwrapv -ffp-contract=off -fno-sanitize=undefined -fno-strict-al
 GEN_SRC  := $(strip $(wildcard $(GEN)/main/*.c) $(wildcard $(GEN)/sdk/*.c) $(wildcard $(GEN)/subsdk0/*.c) $(wildcard $(GEN)/subsdk1/*.c))  # SkywardRecomp: SS HD has four code modules (LAS had two)
 GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/obj/tools/gamelib_entry.o
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
-            $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c
-RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
-            $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) $(wildcard runtime/ui/*.h)
+            $(wildcard runtime/mods/*.c) $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) \
+            runtime/platform/$(PLATFORM).c
+RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/mods/*.h) \
+            $(wildcard runtime/nvn/*.h) $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
+            $(wildcard runtime/ui/*.h) runtime/hle/ss_cheats.h
 UI_SRC   := $(wildcard runtime/ui/*.mm)
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
@@ -64,9 +83,11 @@ IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.
 ifeq ($(PLATFORM),macos)
 SDL      := $(or $(DEPS),/opt/homebrew/opt/sdl3)
 FFMPEG   := $(or $(DEPS),/opt/homebrew/opt/ffmpeg)
+ARCHIVE  := $(or $(DEPS),/opt/homebrew/opt/libarchive)
 EXE      := $(B)/skywardrecomp
-DEPINC   := -I$(SDL)/include -I$(FFMPEG)/include
+DEPINC   := -I$(SDL)/include -I$(FFMPEG)/include -I$(ARCHIVE)/include
 LDFLAGS  := -L$(SDL)/lib -lSDL3 -Wl,-rpath,$(SDL)/lib -L$(FFMPEG)/lib -lavformat -lavcodec -lavutil -lswscale -Wl,-rpath,$(FFMPEG)/lib \
+            -L$(ARCHIVE)/lib -larchive -Wl,-rpath,$(ARCHIVE)/lib \
             -framework CoreFoundation -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore -framework AppKit -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers -lz
 BACKEND_SRC := $(wildcard runtime/nvn/*.m)
 BACKEND_OBJ := $(patsubst runtime/%.m,$(B)/rt/%.o,$(BACKEND_SRC))
@@ -88,7 +109,7 @@ OSFLAGS  := -Wno-format  # (%llx for uint64_t, which is unsigned long here: the 
 SHADERC  ?= $(shell pkg-config --libs shaderc 2>/dev/null || echo -lshaderc)
 # -rdynamic: crash backtraces name host functions (runtime/platform/linux.c)
 LDFLAGS  := -fuse-ld=lld -rdynamic $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
-            -lvulkan $(SHADERC) -lpthread -ldl -lm -lz
+            -lvulkan $(SHADERC) -lpthread -ldl -lm -lz -lcurl -larchive
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
@@ -101,14 +122,16 @@ EXE      := $(B)/skywardrecomp.exe
 DEPINC   := $(if $(DEPS),-I$(DEPS)/include)
 OSFLAGS  := -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
             $(if $(RELEASE),-DLARECOMP_ZIP_BUILD)  # (the log's [info] line: the release zip)
-GENARCH  ?= -march=x86-64-v3  # AVX2 + FMA for the lifted FP/SIMD code (simd.h); override for older CPUs
+GENARCH  ?= $(if $(filter aarch64,$(ARCH)),-mcpu=generic,-march=x86-64-v3)  # x64: AVX2 + FMA for the lifted FP/SIMD code (simd.h); ARM64: a valid clang CPU, never -march=x86-64-v3
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
-LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
-            -lvulkan-1 -lws2_32 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lz \
+LDFLAGS  := -fuse-ld=lld $(if $(filter aarch64,$(ARCH)),-stdlib=libc++) -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
+            -lvulkan-1 -lws2_32 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lz -larchive -lwinhttp \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows -Wl$(comma)--strip-debug)  # release: no console window (log -> skywardrecomp.log + skywardrecomp-backup-*.log), no debug info
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
-BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
+# The icon resource is skipped on ARM64: the x64 windres has no aarch64 COFF target, and skipping keeps cross and
+# native builds identical (the icon is cosmetic).
+BACKEND_OBJ += $(if $(filter aarch64,$(ARCH)),,$(B)/rt/platform/windows_rc.o)  # the .exe's icon (Explorer, taskbar)
 WINDRES  ?= windres
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
@@ -119,12 +142,24 @@ GAMELIB_LDFLAGS := -shared -fuse-ld=lld $(B)/skywardrecomp.dll.a
 GAMELIB_SHARED := -shared  # (+ the import library: runtime/gamebuild.c)
 endif
 
+# GENFLAGS_HOT: the profile-listed hot functions (`make gen` passes --hot build/hot_funcs.txt when it exists:
+# runtime/hotsample.c, tools/perf_sweep.py) are written to <name>_hot_NNN.c and built with it, the rest with GENFLAGS
+# as before. After the platform endif: GENFLAGS is final here. GENFLAGS is -O2 at every level today, so the subst is a
+# no-op now (it only matters if the base level becomes -O0 again); it goes into both ids below either way, so a flag
+# change never leaves a stale library. HOT_OBJ: $(filter) takes only one %, hence the foreach.
+# The ids hash DISTINCT effective flags, not two copies of the same list: at BASE GENFLAGS_HOT equals GENFLAGS, so
+# hashing both changes GAMELIB_BASE_ID and makes build_cache_open drop every object for no code change. Appending only
+# flags that differ keeps the old id (and its cached objects) now, and still invalidates when hot flags really differ.
+GENFLAGS_HOT := $(subst -O0,-O2,$(GENFLAGS))
+GENFLAGS_ID  := $(strip $(GENFLAGS) $(filter-out $(GENFLAGS),$(GENFLAGS_HOT)))
+HOT_OBJ      := $(foreach o,$(GEN_OBJ),$(if $(findstring _hot_,$(notdir $(o))),$(o)))
+
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is rebuilt by the start screen, never loaded.
 GAMELIB_SRCS := tools/game_addresses.py runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_v*.h) tools/gen.py tools/genopt.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
-                tools/simd_c.py tools/rando/patch_variants.json tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
+                tools/simd_c.py tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
-GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS_ID)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The library's own id adds the game's main build ID (what `make gen` generated from: $(GEN)/main/main_build_id.txt),
 # so game code for another game version is never loaded (runtime/gamelib.h gamelib_full_id)
 GAMELIB_BUILD := $(shell cut -c1-16 $(GEN)/main/main_build_id.txt 2>/dev/null)
@@ -133,14 +168,35 @@ GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)
 # base keeps the start screen's earlier build pieces: only the pieces whose generated C changed are compiled again
 # (runtime/gamebuild.c). Another base: everything is compiled again.
 GAMELIB_BASE_SRCS := runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/fetch_zig.sh
-GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GAMELIB_SHARED)') | \
+GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS_ID) $(GAMELIB_SHARED)') | \
                      (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 
 RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)))
 # no path of this machine in what ships: debug info and __FILE__ name the checkout as "." (Windows: its C:/ form too)
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(PATHMAP)
-CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP)
+# NVIDIA DLSS (SKY-28): export LARECOMP_NGX_SDK=<folder with include/ and lib/nvsdk_ngx_s.lib> to compile the engine
+# in and link NVIDIA's static loader (never committed: NVIDIA's license). Unset: dlss.c's stubs, nothing extra links.
+ifeq ($(PLATFORM),windows)
+NGX_SDK ?= $(LARECOMP_NGX_SDK)
+ifneq ($(NGX_SDK),)
+RTFLAGS += -DLARECOMP_NGX -I$(NGX_SDK)/include
+NGX_CXX := -DLARECOMP_NGX -I$(NGX_SDK)/include  # (ngx_msvc_rt.cpp: added to its rule below, after CXXFLAGS is set)
+# (NVIDIA's static loader was built with MSVC: its objects ask the linker for MSVC's CRT libs by default-lib
+# directives. The mingw CRT provides the symbols; the directives are suppressed.)
+LDFLAGS += $(NGX_SDK)/lib/nvsdk_ngx_s.lib -Wl,/NODEFAULTLIB:libLIBCMT.a -Wl,/NODEFAULTLIB:libOLDNAMES.a -Wl,/NODEFAULTLIB:liblibcpmt.a
+# The static loader's objects name MSVC's CRT archives in default-lib directives the GNU driver does not let us
+# suppress: empty archives by those names satisfy the lookup (the symbols come from MinGW's CRT and ngx_msvc_*).
+NGX_EXTRA_DEPS := $(B)/ngx/libLIBCMT.a $(B)/ngx/libOLDNAMES.a $(B)/ngx/liblibcpmt.a
+$(B)/ngx/lib%.a:
+	@mkdir -p $(dir $@)
+	ar rcs $@
+LDFLAGS += -L$(B)/ngx
+endif
+endif
+CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP) \
+            $(if $(and $(filter windows,$(PLATFORM)),$(filter aarch64,$(ARCH))),-stdlib=libc++)
+$(B)/rt/nvn/vulkan/ngx_msvc_rt.o: CXXFLAGS += $(NGX_CXX)  # (empty without LARECOMP_NGX_SDK)
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) tools-venv
 
@@ -165,6 +221,7 @@ tools-venv:
 	"$$v" -c 'import lz4, capstone, unicorn, cryptography' 2>/dev/null || \
 	    "$$v" -m pip install -q $(TOOLS_PKGS) || echo "tools-venv: pip install $(TOOLS_PKGS) failed (offline?)"
 
+$(HOT_OBJ): GENFLAGS := $(GENFLAGS_HOT)  # (only _hot_ objects match HOT_OBJ)
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@
@@ -217,7 +274,7 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(NGX_EXTRA_DEPS)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@
@@ -253,7 +310,7 @@ PY := $(firstword $(wildcard tools/venv/bin/python) $(wildcard tools/venv/Script
 
 gen:
 	cd tools && ../$(PY) gen.py sdk ../extracted/exefs/sdk 0x7040000000 ../$(GEN)/sdk --hle ../runtime/hle/hle_symbols.txt $(GENSIMD)
-	cd tools && ../$(PY) gen.py main ../extracted/exefs/main 0x7000000000 ../$(GEN)/main $(GENSIMD)
+	cd tools && ../$(PY) gen.py main ../extracted/exefs/main 0x7000000000 ../$(GEN)/main $(GENSIMD) $(if $(wildcard build/hot_funcs.txt),--hot ../build/hot_funcs.txt)
 
 gen-objs: $(GEN_OBJ)
 
@@ -267,8 +324,8 @@ $(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico ru
 VERSION  := $(shell sed -n 's/^\#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
 
 # macOS: build/SkywardRecomp.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
-# (`make deps`: SDL3, LGPL FFmpeg, keystone, Python, from pinned sources), the generator helper when built
-# (`make rando-helper` after `make deps`), packaged by tools/bundle_macos.sh. No game files or fonts.
+# (`make deps`: SDL3, LGPL FFmpeg, Python, from pinned sources), the generator helper when built
+# (`make gen-helper` after `make deps`), packaged by tools/bundle_macos.sh. No game files or fonts.
 APP_MIN  := 15.0
 APP_B    := build/mac15
 deps:
@@ -283,9 +340,9 @@ dmg: app
 	tools/make_dmg.sh
 
 # Windows: build/dist/SkywardRecomp-<version>-windows.zip, top folder "SkywardRecomp/": the exe, the game package
-# extractor (make extract-helper) and, when built, the inherited seed generator (make rando-helper), what the start
-# screen builds the game code with on the player's machine (make gen-helper,
-# tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the exe's import library)
+# extractor (make extract-helper) and what the start screen builds the game code with on the player's machine (make
+# gen-helper, tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the
+# exe's import library)
 # and the DLLs they load (runs without MSYS2). No game code. The exe is a release build in $(WIN_B):
 # linked against the LGPL FFmpeg from `make deps-windows` (MSYS2's is a GPLv3 build) and without a console window
 # (RELEASE=1: the log goes next to the exe - skywardrecomp.log is the latest run, plus up to five recent
@@ -293,19 +350,20 @@ dmg: app
 # with build/deps-win/bin first (the FFmpeg DLL names are the same as MSYS2's GPL ones). vulkan-1.dll is left
 # out: every Vulkan driver installs the loader in System32. Saves, seeds and game files go next to the exe at run time.
 # Needs: Windows 10+ x64, a Vulkan 1.3 driver, an AVX2 CPU (GENARCH x86-64-v3; checked at startup).
-DIST     := build/dist/SkywardRecomp
-WIN_B    := build/win-release
+DIST     := build/dist/SkywardRecomp$(if $(filter aarch64,$(ARCH)),-aarch64,)
+WIN_B    := build/win-release$(if $(filter aarch64,$(ARCH)),-aarch64,)
+DEPS_WIN := build/deps-win$(if $(filter aarch64,$(ARCH)),-aarch64,)
 deps-windows:
-	tools/build_deps_windows.sh
+	$(if $(filter aarch64,$(ARCH)),tools/build_deps_windows_arm64.sh,tools/build_deps_windows.sh)
 dist:
-	@[ -f build/deps-win/lib/libavcodec.dll.a ] || { echo "make deps-windows first (LGPL FFmpeg)"; exit 1; }
+	@[ -f $(DEPS_WIN)/lib/libavcodec.dll.a ] || { echo "make deps-windows first (LGPL FFmpeg, $(ARCH))"; exit 1; }
 	@[ -d build/helper/skywardgen ] || { echo "make gen-helper first (the game code generator)"; exit 1; }
-	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (the compiler)"; exit 1; }
-	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/build/deps-win RELEASE=1 $(WIN_B)/skywardrecomp.exe
+	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (ZIG_TARGET=$(ARCH)-windows)"; exit 1; }
+	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/$(DEPS_WIN) RELEASE=1 $(WIN_B)/skywardrecomp.exe
 	! nm $(WIN_B)/skywardrecomp.exe | grep ' f_70' >/dev/null  # (no game code inside)
 	rm -rf build/dist && mkdir -p "$(DIST)/gamelib-src"
 	cp $(WIN_B)/skywardrecomp.exe $(WIN_B)/skywardrecomp.dll.a "$(DIST)/"
-	tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
+	ZIG_MACHINE=$(if $(filter aarch64,$(ARCH)),arm64,i386:x86-64) tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
 	cp -R build/helper/skywardgen "$(DIST)/"
 	[ -d build/helper/skywardextract ] && cp -R build/helper/skywardextract "$(DIST)/" || :
 	cp -R build/zig-slim "$(DIST)/zig"
@@ -319,28 +377,34 @@ dist:
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
-	[ -d build/helper/rando-gen ] && cp -R build/helper/rando-gen "$(DIST)/" || :  # (Link's Awakening seeds: optional)
+	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.
+ifeq ($(filter aarch64,$(ARCH)),aarch64)
+	@for d in "$(DEPS_WIN)/bin" /c/msys64/clangarm64/bin; do \
+	    [ -d "$$d" ] || continue; \
+	    for f in "$$d"/*.dll; do \
+	        [ -f "$$f" ] || continue; \
+	        [ "$$(basename "$$f")" = vulkan-1.dll ] && continue; \
+	        cp -u "$$f" "$(DIST)/"; \
+	    done; \
+	done
+else
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/skywardrecomp.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
+endif
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
 	# (no path of this machine inside: build/deps-win, debug info, zig's runtime. Not on CI: its paths name no one)
 	if [ "$${CI:-}" != true ]; then \
 	    case "$$(basename "$$(cygpath -u "$$USERPROFILE")")" in runner|runneradmin) h= ;; *) h=$$(cygpath -m "$$USERPROFILE") ;; esac; \
 	    ! grep -rlaiF -e "$(CURDIR)" -e "$$(cygpath -m '$(CURDIR)')" -e "$$(cygpath -w '$(CURDIR)')" \
 	        $${h:+-e "$$h" -e "$$(cygpath -w "$$h")"} "$(DIST)"; fi
-	cd build/dist && if command -v zip >/dev/null; then zip -qr "SkywardRecomp-$(VERSION)-windows.zip" "SkywardRecomp"; \
-	    else /c/Windows/System32/tar.exe -a -cf "SkywardRecomp-$(VERSION)-windows.zip" "SkywardRecomp"; fi
-	@echo "build/dist/SkywardRecomp-$(VERSION)-windows.zip"
+	cd build/dist && if command -v zip >/dev/null; then zip -qr "SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip" "$(notdir $(DIST))"; \
+	    else /c/Windows/System32/tar.exe -a -cf "SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip" "$(notdir $(DIST))"; fi
+	@echo "build/dist/SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip"
 
-# Seed generator as a standalone helper, so players need no Python: build/helper/rando-gen/ (rando-gen[.exe] +
-# _internal/), frozen by PyInstaller from tools/rando/rando_gen.spec in its own venv (build/rando-venv). Ship the
-# rando-gen folder next to the exe (Windows) or as "SkywardRecomp.app"/Contents/Resources/rando-gen (runtime/ui/rando_tab.mm
-# generator_cmd). PyInstaller only builds for the OS it runs on.
-# macOS arm64: the relocatable Python 3.12 and keystone from `make deps` (macOS 11+ / 15+: the helper runs where the
-#   app does); without them Homebrew's python@3.12 and keystone (then only on the macOS they were built for). The
-#   keystone wheel has no dylib: KEYSTONE_LIB tells rando_gen.spec which one to take.
-# Windows x86-64 (untested): from the MSYS2 shell with a python.org CPython 3.12 (MSYS2's Python has no oead wheel),
-#   e.g. make rando-helper RANDO_PY="/c/Users/<you>/AppData/Local/Programs/Python/Python312/python.exe"
+# The frozen helpers (gen-helper, extract-helper) share one venv, build/rando-venv. PyInstaller only builds for the OS
+# it runs on. macOS arm64: the relocatable Python 3.12 from `make deps` (macOS 11+ / 15+: the helper runs where the
+# app does); without it Homebrew's python@3.12. Windows x86-64: from the MSYS2 shell with a python.org CPython 3.12,
+# e.g. make gen-helper RANDO_PY="/c/Users/<you>/AppData/Local/Programs/Python/Python312/python.exe"
 ifeq ($(PLATFORM),macos)
 RANDO_PY  ?= $(firstword $(wildcard build/deps/python/bin/python3.12) python3.12)
 export KEYSTONE_LIB ?= $(wildcard $(CURDIR)/build/deps/lib/libkeystone.dylib)
@@ -349,12 +413,6 @@ else
 RANDO_PY  ?= py -3.12
 RANDO_VPY := build/rando-venv/Scripts/python.exe
 endif
-
-rando-helper: build/rando-venv/.ok
-	$(if $(filter windows,$(PLATFORM)),USERPROFILE="$$(cygpath -w ~ 2>/dev/null || echo $$HOME)") \
-	$(RANDO_VPY) -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller \
-	    tools/rando/rando_gen.spec
-	@du -sh build/helper/rando-gen
 
 # The game code generator, the same way (tools/skywardgen.spec): build/helper/skywardgen/, shipped as skywardgen/ next to the exe or
 # in Contents/Resources. The start screen's setup runs it on the player's own game files (runtime/gamebuild.c).
@@ -400,10 +458,19 @@ appimages:
 smoketest:
 	tools/linux/smoketest.sh
 
-.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest test_texpack
+.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist appimage appimages smoketest test_texpack test_audio_downmix test_fatal_timeout
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c
+
+test_audio_downmix:
+	mkdir -p build
+	clang -O1 -std=gnu11 -Wall -I. -o build/test_audio_downmix tools/test_audio_downmix.c -lm
+	./build/test_audio_downmix
+
+# (the harness checks the kill was the watchdog's own and came within seconds, which make cannot see in an exit code)
+test_fatal_timeout:
+	python3 tools/test_fatal_timeout.py
 
 test_texpack:
 	mkdir -p build

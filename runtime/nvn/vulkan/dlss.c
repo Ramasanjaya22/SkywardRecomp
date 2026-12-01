@@ -1,0 +1,288 @@
+// SKY-28: the optional NVIDIA DLSS / DLAA engine on the shared temporal chain. Ported from Longshot's vk_dlss.cpp
+// (the owner's code, MIT here), reduced to this chain's inputs. NVIDIA's NGX SDK is not in this repo (its license):
+// a build with LARECOMP_NGX_SDK compiles the engine in; without it only the stubs at the end are here. The DLSS
+// runtime (nvngx_dlss.dll) is looked for in LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder; it
+// is never bundled. NGX's core (_nvngx.dll) comes with NVIDIA's driver and must never sit beside the game.
+#include "dlss.h"
+
+#include "../../rt.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#ifdef LARECOMP_NGX
+
+#include <nvsdk_ngx_helpers.h>
+#include <nvsdk_ngx_helpers_vk.h>
+#include <nvsdk_ngx_vk.h>
+
+static const char *const kProjectId = "5a2c9f4e-3b1d-4c7a-9e2f-6d8b0c1a4f37";
+
+typedef struct {
+    VkInstance inst;
+    VkDevice dev;
+    VkPhysicalDevice phys;
+    NVSDK_NGX_Parameter *caps, *params;
+    NVSDK_NGX_Handle *feature;
+    uint32_t f_ow, f_oh;   // the output the feature was made for
+    int f_mode;
+    bool tried, ngx;
+    DlssWhy why;
+    wchar_t wdirs[2][1024];
+    const wchar_t *wpaths[2];
+    int npaths;
+} DlssLib;
+
+static DlssLib g;
+static DlssFrame g_frame;
+
+static void log_why_once(void)
+{
+    if (g.why != DLSS_OK) LOG("[temporal] dlss: unavailable: %s\n", dlss_why_text(g.why));
+    else LOG("[temporal] dlss%s\n", g.f_mode == NVSDK_NGX_PerfQuality_Value_DLAA ? " (DLAA)" : "");
+}
+
+static bool dir_from_env_or_exe(char *out, size_t n, const char *sub)
+{
+#ifdef _WIN32
+    const char *e = getenv("LARECOMP_VK_DLSS_DIR");
+    if (e && *e) { snprintf(out, n, "%s", e); return true; }
+    char exe[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
+    if (!len || len >= MAX_PATH) return false;
+    char *slash = strrchr(exe, '\\');
+    if (slash) *slash = 0;
+    if (sub) snprintf(out, n, "%s\\%s", exe, sub);
+    else snprintf(out, n, "%s", exe);
+    return true;
+#else
+    (void)out, (void)n, (void)sub;
+    return false;
+#endif
+}
+
+static bool runtime_present(const char *dir)
+{
+    char p[1200];
+    snprintf(p, sizeof p, "%s/%s", dir, dlss_runtime_name());
+    FILE *f = fopen(p, "rb");
+    if (f) { fclose(f); return true; }
+#ifdef _WIN32
+    snprintf(p, sizeof p, "%s\\%s", dir, dlss_runtime_name());
+    f = fopen(p, "rb");
+    if (f) { fclose(f); return true; }
+#endif
+    return false;
+}
+
+static DlssWhy probe(void)
+{
+    if (g.tried) return g.why;
+    g.tried = true;
+    const char *e = getenv("LARECOMP_VK_DLSS");
+    if (e && *e && !atoi(e)) { g.why = DLSS_SWITCH_OFF; return g.why; }
+#ifdef _WIN32
+    // Not NVIDIA, or no NGX from the driver: NVIDIA's static loader crashes when _nvngx.dll is absent (seen on AMD),
+    // so the GPU and the driver's core are checked before NGX is touched.
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(g.phys, &props);
+    if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
+    wchar_t sysdir[MAX_PATH];
+    UINT syslen = GetSystemDirectoryW(sysdir, MAX_PATH);
+    if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    wchar_t core[MAX_PATH + 32];
+    swprintf(core, MAX_PATH + 32, L"%s\\_nvngx.dll", sysdir);
+    if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    char dirs[2][1024];
+    int nd = 0;
+    if (dir_from_env_or_exe(dirs[nd], sizeof dirs[0], NULL)) nd++;
+    char ngx[1100];
+    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx")) snprintf(dirs[nd++], sizeof dirs[0], "%s", ngx);
+    g.npaths = 0;
+    for (int i = 0; i < nd; i++) {
+        if (!runtime_present(dirs[i])) continue;
+        MultiByteToWideChar(CP_UTF8, 0, dirs[i], -1, g.wdirs[g.npaths], 1024);
+        g.wpaths[g.npaths] = g.wdirs[g.npaths];
+        g.npaths++;
+    }
+    wchar_t appdata[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, appdata, MAX_PATH);
+    if (!n || n >= MAX_PATH) { g.why = DLSS_NO_RUNTIME; return g.why; }
+    wchar_t *slash = wcsrchr(appdata, L'\\');
+    if (slash) *slash = 0;
+    NVSDK_NGX_FeatureCommonInfo info;
+    memset(&info, 0, sizeof info);
+    info.PathListInfo.Path = g.wpaths;
+    info.PathListInfo.Length = (unsigned)g.npaths;
+    if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_Init_with_ProjectID(
+            kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", appdata, g.inst, g.phys, g.dev, vkGetInstanceProcAddr,
+            vkGetDeviceProcAddr, &info, NVSDK_NGX_Version_API))) {
+        g.why = DLSS_NEEDS_RTX;  // (no NGX from the driver: not an NVIDIA GPU, or an old driver)
+        return g.why;
+    }
+    if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&g.caps)) || !g.caps) {
+        g.why = DLSS_NEEDS_RTX;
+        return g.why;
+    }
+    int available = 0, needs_driver = 0;
+    unsigned major = 0, minor = 0;
+    NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+    NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
+    NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &major);
+    NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minor);
+    if (needs_driver) g.why = DLSS_NEEDS_DRIVER;
+    else if (!available) g.why = DLSS_NEEDS_RTX;
+    else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
+    else g.why = DLSS_OK, g.ngx = true;
+    if (g.why == DLSS_NEEDS_DRIVER) LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer\n", major, minor);
+#else
+    g.why = DLSS_NO_RUNTIME;
+#endif
+    return g.why;
+}
+
+// The quality mode whose recommended render size best matches ours (Longshot's mode_for, reduced).
+static NVSDK_NGX_PerfQuality_Value pick_mode(uint32_t ow, uint32_t oh, uint32_t rw, uint32_t rh)
+{
+    static const NVSDK_NGX_PerfQuality_Value scaled[] = {NVSDK_NGX_PerfQuality_Value_MaxQuality,
+                                                         NVSDK_NGX_PerfQuality_Value_Balanced,
+                                                         NVSDK_NGX_PerfQuality_Value_MaxPerf,
+                                                         NVSDK_NGX_PerfQuality_Value_UltraPerformance};
+    NVSDK_NGX_PerfQuality_Value best = NVSDK_NGX_PerfQuality_Value_MaxQuality;
+    double best_miss = 1e9;
+    for (int i = 0; i < 4; i++) {
+        unsigned w = 0, h = 0, xw = 0, xh = 0, nw = 0, nh = 0;
+        float sharp = 0;
+        if (NVSDK_NGX_FAILED(NGX_DLSS_GET_OPTIMAL_SETTINGS(g.caps, ow, oh, scaled[i], &w, &h, &xw, &xh, &nw, &nh, &sharp)))
+            continue;
+        if (!w) continue;
+        double miss = (double)(w > rw ? w - rw : rw - w) / (double)w + (double)(h > rh ? h - rh : rh - h) / (double)h;
+        if (miss < best_miss) best_miss = miss, best = scaled[i];
+    }
+    return best;
+}
+
+static bool make_feature(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh)
+{
+    bool dlaa = rw == ow && rh == oh;
+    NVSDK_NGX_PerfQuality_Value mode = dlaa ? NVSDK_NGX_PerfQuality_Value_DLAA : pick_mode(ow, oh, rw, rh);
+    if (g.feature && g.f_ow == ow && g.f_oh == oh && g.f_mode == (int)mode) return true;
+    if (g.feature) { NVSDK_NGX_VULKAN_ReleaseFeature(g.feature); g.feature = NULL; }
+    NVSDK_NGX_DLSS_Create_Params cp;
+    memset(&cp, 0, sizeof cp);
+    uint32_t cw = dlaa ? ow : rw, ch = dlaa ? oh : rh;
+    cp.Feature.InWidth = cw, cp.Feature.InHeight = ch;
+    cp.Feature.InTargetWidth = ow, cp.Feature.InTargetHeight = oh;
+    cp.Feature.InPerfQualityValue = mode;
+    cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(g_frame.cb, 1, 1, &g.feature, g.params, &cp);
+    if (NVSDK_NGX_FAILED(r) || !g.feature) {
+        LOG("[temporal] dlss: its feature was not made (%#x) for %ux%u -> %ux%u\n", (unsigned)r, rw, rh, ow, oh);
+        g.feature = NULL;
+        return false;
+    }
+    g.f_ow = ow, g.f_oh = oh, g.f_mode = (int)mode;
+    LOG("[temporal] dlss: feature %ux%u -> %ux%u, mode %d\n", cw, ch, ow, oh, (int)mode);
+    return true;
+}
+
+static NVSDK_NGX_Resource_VK res_view(VkImageView view, VkImage img, VkFormat fmt, uint32_t w, uint32_t h,
+                                      VkImageAspectFlags aspect, bool write)
+{
+    VkImageSubresourceRange r = {aspect, 0, 1, 0, 1};
+    return NVSDK_NGX_Create_ImageView_Resource_VK(view, img, r, fmt, w, h, write);
+}
+
+static bool dlss_start(void *ctx, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool hdr)
+{
+    (void)ctx, (void)hdr;
+    if (probe() != DLSS_OK) return false;
+    return make_feature(rw, rh, ow, oh);
+}
+
+static bool dlss_prepare(void *ctx, const TemporalInputs *in)
+{
+    (void)ctx;
+    if (!in) return false;
+    return make_feature(in->render_w, in->render_h, in->display_w, in->display_h);
+}
+
+static bool dlss_evaluate(void *ctx, const TemporalInputs *in)
+{
+    (void)ctx;
+    if (!g.ngx || !g.feature || !g_frame.cb) return false;
+    if (!g_frame.has_jitter) return false;
+    NVSDK_NGX_Resource_VK color = res_view(g_frame.color_view, g_frame.color, g_frame.color_format, g_frame.color_w,
+                                           g_frame.color_h, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    bool d32 = g_frame.depth_format == VK_FORMAT_D32_SFLOAT || g_frame.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+    NVSDK_NGX_Resource_VK depth = res_view(g_frame.depth_view, g_frame.depth, g_frame.depth_format, g_frame.depth_w,
+                                           g_frame.depth_h, d32 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                                           false);
+    NVSDK_NGX_Resource_VK mv = res_view(g_frame.motion_view, g_frame.motion, g_frame.motion_format, g_frame.motion_w,
+                                        g_frame.motion_h, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NVSDK_NGX_Resource_VK output = res_view(g_frame.output_view, g_frame.output, g_frame.output_format,
+                                            g_frame.output_w, g_frame.output_h, VK_IMAGE_ASPECT_COLOR_BIT, true);
+    NVSDK_NGX_VK_DLSS_Eval_Params ep;
+    memset(&ep, 0, sizeof ep);
+    ep.Feature.pInColor = &color;
+    ep.Feature.pInOutput = &output;
+    ep.pInDepth = &depth;
+    ep.pInMotionVectors = &mv;
+    ep.InJitterOffsetX = g_frame.jitter_x;
+    ep.InJitterOffsetY = g_frame.jitter_y;
+    ep.InRenderSubrectDimensions.Width = g_frame.color_w;
+    ep.InRenderSubrectDimensions.Height = g_frame.color_h;
+    ep.InReset = (in && in->reset) || g_frame.force_reset ? 1 : 0;
+    ep.InMVScaleX = 1.0f;
+    ep.InMVScaleY = 1.0f;
+    NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(g_frame.cb, g.feature, g.params, &ep);
+    return !NVSDK_NGX_FAILED(r);
+}
+
+static void dlss_release(void *ctx)
+{
+    (void)ctx;
+    if (g.feature) NVSDK_NGX_VULKAN_ReleaseFeature(g.feature);
+    g.feature = NULL;
+    g.f_ow = g.f_oh = 0;
+}
+
+static const TemporalEngine g_engine = {"dlss", dlss_start, dlss_prepare, dlss_evaluate, dlss_release, NULL};
+
+void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys)
+{
+    if (g.tried) return;
+    g.inst = instance, g.dev = dev, g.phys = phys;
+    probe();
+    log_why_once();
+}
+
+void dlss_shutdown(void)
+{
+    dlss_release(NULL);
+    if (g.ngx) NVSDK_NGX_VULKAN_Shutdown1(g.dev);
+    g.ngx = false;
+}
+
+DlssWhy dlss_why(void) { return probe(); }
+bool dlss_available(void) { return probe() == DLSS_OK; }
+const TemporalEngine *dlss_engine(void) { return dlss_available() ? &g_engine : NULL; }
+const TemporalEngine *dlaa_engine(void) { return dlss_available() ? &g_engine : NULL; }
+void dlss_set_frame(const DlssFrame *frame) { if (frame) g_frame = *frame; }
+
+#else  // no NGX SDK in this build
+
+void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys) { (void)instance, (void)dev, (void)phys; }
+void dlss_shutdown(void) {}
+DlssWhy dlss_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss: unavailable: %s\n", dlss_why_text(DLSS_NO_SDK)); } return DLSS_NO_SDK; }
+bool dlss_available(void) { return false; }
+const TemporalEngine *dlss_engine(void) { return NULL; }
+const TemporalEngine *dlaa_engine(void) { return NULL; }
+void dlss_set_frame(const DlssFrame *frame) { (void)frame; }
+
+#endif

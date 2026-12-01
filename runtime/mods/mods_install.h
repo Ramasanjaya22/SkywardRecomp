@@ -1,0 +1,59 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { MODS_TYPE_ROMFS = 1, MODS_TYPE_TEXTURES = 2 };
+enum { MODS_CONFLICT_MAX_MODS = 64 };
+
+typedef struct {
+    char name[128];
+    int wins, loses;
+} ModsConflictCount;
+
+typedef struct {
+    char path[192];
+    char winner[128];
+    char loser[128];
+} ModsConflictPath;
+
+typedef struct {
+    int mods_n, paths_n;
+    ModsConflictCount mods[MODS_CONFLICT_MAX_MODS];
+    ModsConflictPath paths[64];
+} ModsConflicts;
+
+bool mods_name_disabled(const char *name);
+
+typedef struct {
+    char name[128];    // folder-safe unique key (source id + title)
+    char title[160];
+    int source_id, file_id;
+    int type;          // MODS_TYPE_*
+    bool enabled;
+    char files[16384];  // texture packs only: basenames separated by ';'
+} ModsInstalled;
+
+typedef struct {
+    ModsInstalled *items;
+    int n, cap;
+} ModsInstalledList;
+
+void mods_installed_free(ModsInstalledList *list);
+bool mods_installed_load(const char *root, ModsInstalledList *out);
+void mods_installed_dir(const char *root, const char *name, char *out, size_t n);
+
+bool mods_install_from_staging(const char *root, const char *staging, const char *title, int source_id, int file_id,
+                               char *err, size_t err_size);
+bool mods_install_set_enabled(const char *root, const char *name, bool enabled, char *err, size_t err_size);
+bool mods_install_remove(const char *root, const char *name, char *err, size_t err_size);
+
+bool mods_conflicts(const char *root, ModsConflicts *out);
+bool mods_order_move(const char *root, const char *name, int dir);
+
+#ifdef __cplusplus
+}
+#endif

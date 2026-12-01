@@ -62,6 +62,18 @@ int main(int argc, char **argv) {
         settings_save();  // rewrite for the test to check
         return 0;
     }
+    if (argc == 6 && !strcmp(argv[1], "stick")) {  // stick deadzones, outer range and calibrated centre
+        settings_load();
+        assert(fabsf(g_settings.lstick_deadzone - (float)atof(argv[2])) < 0.005f);
+        assert(fabsf(g_settings.rstick_deadzone - (float)atof(argv[3])) < 0.005f);
+        assert(fabsf(g_settings.stick_outer_range - (float)atof(argv[4])) < 0.005f);
+        char b[64];
+        snprintf(b, sizeof b, "%d,%d,%d,%d", g_settings.stick_center[0], g_settings.stick_center[1],
+                 g_settings.stick_center[2], g_settings.stick_center[3]);
+        assert(!strcmp(b, argv[5]));
+        settings_save();  // rewrite for the test to check
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "fps")) {  // the frame rate setting (FPS_*)
         settings_load();
         assert(g_settings.fps_target == atoi(argv[2]));
@@ -89,10 +101,12 @@ int main(int argc, char **argv) {
         settings_save();  // rewrite for the test to check
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "rando-options")) {  // the New seed options (an opaque seed ID), kept as saved
+    if (argc == 5 && !strcmp(argv[1], "mouse-combat")) {  // mouse combat deadzone, diagonal snap, and RMB shield bash
         settings_load();
-        assert(!strcmp(g_settings.rando_options, argv[2]));
-        settings_save();
+        assert(fabsf(g_settings.mouse_deadzone - (float)atof(argv[2])) < 0.05f);
+        assert(fabsf(g_settings.mouse_diag_snap - (float)atof(argv[3])) < 0.005f);
+        assert(g_settings.mouse_rmb_bash == (atoi(argv[4]) != 0));
+        settings_save();  // rewrite for the test to check
         return 0;
     }
     if (argc == 3 && strcmp(argv[1], "skip-launcher") == 0) { // saved skip-start-screen bool
@@ -101,11 +115,44 @@ int main(int argc, char **argv) {
         settings_save(); // rewrite for the Python check
         return 0;
     }
-    assert(argc == 3);
+    if (argc == 2 && !strcmp(argv[1], "resets")) {  // the menu's "Reset this page": the page's rows only
+        settings_load();
+        g_settings.volume = 0.5f, g_settings.reverb = false, g_settings.vsync = true, g_settings.anisotropy = 4;
+        g_settings.lod_bias = -1.0f, g_settings.res_mode = 3, g_settings.res_auto = false, g_settings.fullscreen = true;
+        g_settings.mouse_sens = 2.0f, g_settings.mouse_combat = true, g_settings.rumble = false, g_settings.motion_sens = 200;
+        g_settings.stick_center[0] = 123, g_settings.motion_bias[1] = 0.5f;
+        g_settings.cheat_hearts = true, g_settings.cheat_stamina = true, g_settings.cheat_invincible = true;
+        g_settings.cheat_move_speed = 2.0f, g_settings.cheat_run_speed = 1.75f, g_settings.cheat_game_speed = 1.5f;
+        settings_reset_cheats();
+        assert(!g_settings.cheat_hearts && !g_settings.cheat_stamina && !g_settings.cheat_invincible);
+        assert(g_settings.cheat_move_speed == 1.0f && g_settings.cheat_run_speed == 1.0f && g_settings.cheat_game_speed == 1.0f);
+        assert(g_settings.volume == 0.5f && g_settings.vsync && g_settings.mouse_sens == 2.0f);  // (cheats left the other pages alone)
+        settings_reset_audio();
+        assert(g_settings.volume == 1.0f && g_settings.reverb && g_settings.movie_audio);
+        assert(g_settings.vsync && g_settings.anisotropy == 4);  // (audio left the video rows alone)
+        settings_reset_video();
+        assert(!g_settings.vsync && g_settings.anisotropy == 16 && g_settings.lod_bias == 0.0f);
+        assert(g_settings.res_auto && g_settings.upscaler_auto);
+        assert(g_settings.fullscreen);  // (the window's own state stays)
+        assert(g_settings.mouse_combat && g_settings.mouse_sens == 2.0f);  // (video left the controls alone)
+        settings_reset_controls();
+        assert(!g_settings.mouse_combat && g_settings.mouse_sens == 1.0f && g_settings.rumble && g_settings.motion_sens == 100);
+        assert(g_settings.stick_center[0] == 123 && g_settings.motion_bias[1] == 0.5f);  // (what the player measured stays)
+        return 0;
+    }
+    if (argc == 6 && !strcmp(argv[1], "ss-cheats")) {  // the SS HD cheats: toggles round-trip, speeds clamp to 1.0x..2.0x
+        settings_load();
+        assert(g_settings.cheat_stamina == (atoi(argv[2]) != 0));
+        assert(fabsf(g_settings.cheat_move_speed - (float)atof(argv[3])) < 0.005f);
+        assert(fabsf(g_settings.cheat_run_speed - (float)atof(argv[4])) < 0.005f);
+        assert(fabsf(g_settings.cheat_game_speed - (float)atof(argv[5])) < 0.005f);
+        settings_save();
+        return 0;
+    }
+    assert(argc == 2);
     settings_load();
     assert(!g_settings.upscaler_auto);
     assert(!strcmp(settings_language(), argv[1]));
-    assert(!strcmp(g_settings.rando_seed, argv[2]));
     assert(g_settings.aspect == ASPECT_ORIGINAL);
     assert(g_settings.upscaler == UPSCALE_BILINEAR);
     assert(g_settings.prompts == PROMPTS_XBOX);

@@ -6,7 +6,11 @@
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12 };
 // (11 was 67% of the display: skywardrecomp.ini "67%" now loads as RES_Q75)
-enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */ };
+// New values go at the end: saved settings must not change meaning (SKY-24).
+enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */,
+       UPSCALE_FSR = 3 /* Vulkan: AMD FSR 3.1 / 4, only when the DLLs are present */,
+       UPSCALE_DLSS = 4 /* Vulkan: NVIDIA DLSS, only on an RTX GPU with the NGX runtime */,
+       UPSCALE_DLAA = 5 /* Vulkan: NVIDIA DLAA, the same network without scaling */ };
 #ifdef __APPLE__
 #define UPSCALE_SHARP UPSCALE_METALFX  // each OS's non-bilinear upscaler (the default)
 #else
@@ -32,7 +36,8 @@ extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto"
 typedef struct {
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
     bool fullscreen;
-    int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
+    int res_mode;        // RES_MATCH, 1..2 (N x the Switch's 1080p; 3x/4x hidden in 0.8.5, clamped to 2), RES_DYNAMIC,
+                         // RES_Q75/50/25 (share of the display)
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
@@ -46,6 +51,9 @@ typedef struct {
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
+    bool vsync;              // Vulkan: FIFO present (waits for the display). Off: mailbox/immediate (SDL menu row, next launch)
+    int fullscreen_monitor;  // 0 Auto: the window's current display; else the 1-based SDL display order
+    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch)
     int fps_target;      // FPS_*: the frame rate (Auto: the game's own choice)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool free_cam;       // free camera without holding L
@@ -54,6 +62,16 @@ typedef struct {
     bool mouse_camera;   // the mouse turns the camera (runtime/hle/mouse_sword.h)
     bool mouse_combat;   // the mouse swings / aims the sword
     float mouse_sens;    // mouse sensitivity, 0.25..4.0
+    float mouse_deadzone;  // slash direction deadzone in px (MS_DEFAULT_DEADZONE 4.0, MS_MIN..MAX 2..32)
+    float mouse_diag_snap; // diagonal snap ratio (MS_DEFAULT_DIAG_SNAP 0.4142, 0.25..0.80; higher = stricter diagonals)
+    bool mouse_rmb_bash;   // RMB press triggers timed shield bash / parry pulse (LS click)
+    float lstick_deadzone; // left pad stick: radial deadzone as a share of the range (0..0.5, runtime/stick.h)
+    float rstick_deadzone; // right pad stick: the same
+    float stick_outer_range;  // radius mapped to full stick output (0.7..1.0; a worn stick saturates sooner)
+    int32_t stick_center[4];  // resting values of the sticks (lx, ly, rx, ry; game sign: up = +y), from "Calibrate sticks"
+    bool motion_controls;  // gyro swings the sword (runtime/motion.h; a controller with sensors)
+    int motion_sens;       // swing threshold: percent of 150 deg/s (50..300)
+    float motion_bias[3];  // the gyro's resting values (gravity-free rotation bias), from "Calibrate motion"
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
@@ -71,12 +89,23 @@ typedef struct {
     int tracker_filters; // its filter bar (runtime/ui/tracker_overlay.mm bits), -1 = the defaults; no menu row
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
+    bool look_asked;     // the start screen's one-time "original or Vivid?" question was answered (also applies the recommended video settings)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
-    // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
-    bool cheat_hearts;   // health kept full
-    bool cheat_ammo;     // bombs / arrows / magic powder kept full (for the bags Link owns)
-    bool cheat_rupees;   // rupees kept at 9999
+    // cheats (runtime/ui/cheats.mm), applied every presented frame (SS has no in-play signal yet: hle/warp.c)
+    bool cheat_hearts;   // health kept at 20 hearts (RAM)
+    bool cheat_ammo;     // kept for saved files: the community catalog has no ammo code (no row)
+    bool cheat_rupees;   // rupees kept at 9999 (RAM)
+    bool cheat_stamina;        // stamina kept full (RAM)
+    bool cheat_invincible;     // the damage function is skipped (code patch)
+    bool cheat_skyward_strike; // the Skyward Strike stays charged (RAM)
+    bool cheat_hit_range;      // sword reach (no verified site yet: the row is greyed)
+    bool cheat_moonjump;       // hold L + A to float up (RAM)
+    bool cheat_loftwing;       // Loftwing charges stay at 3 (RAM)
+    bool cheat_beetle;         // Beetle flight timer stays full (code patch)
+    float cheat_move_speed;    // walk speed, 1.0x..2.0x (code patch)
+    float cheat_run_speed;     // sprint speed, 1.0x..2.0x (code patch)
+    float cheat_game_speed;    // game speed, 1.0x..2.0x (frame timestep)
     bool cheat_hookshot; // hookshot latches onto any surface (Gameplay tab; runtime/hle/hookshot.c; seeds made with it: always)
     bool no_buff_drops;  // no Guardian Acorns / Pieces of Power (Gameplay tab; runtime/hle/qol.c; seeds made with it: always)
     // difficulty (runtime/ui/difficulty.mm)
@@ -93,18 +122,16 @@ typedef struct {
     CosColour leaves, grass;  // the overworld's foliage, runtime/nvn/recolour_seasons.c
     CosColour sand;           // the beaches, the desert, the sandy south (recolour_seasons.c)
     int enemy_colours;        // 0 Off, 1 Random per seed, 2 Random every load (runtime/nvn/recolour_enemies.c)
-    int screen_filter;        // 0 Off, 1 Game Boy, 2 Game Boy Color, 3 Grayscale, 4 Vivid (runtime/nvn/screen_filter.h)
+    int screen_filter;        // 0 Off, 1 Grayscale, 2 Vivid, 3 4K Mod (runtime/nvn/screen_filter.h)
     // speedrun (Gameplay tab; runtime/hle/run_timer.c, runtime/livesplit.c)
     bool timer;            // the in-game run timer in the corner (game time: level loads don't count)
     int timer_pos;         // TIMER_POS_*: which bottom corner it sits in
     bool livesplit;        // drive LiveSplit (its Server component) over TCP: start, splits, game time
     char livesplit_host[64];  // host:port of the LiveSplit Server ("localhost:16834")
-    char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
-    char rando_options[48];  // the Randomizer tab's New seed options: a seed ID without its random part (empty = defaults)
 } Settings;
 
 
-enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 5 };
+enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
 
@@ -112,12 +139,25 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// "Reset this page" in the menu: the page's settings back to the build's defaults (after settings_load)
+void settings_reset_video(void);
+void settings_reset_audio(void);
+void settings_reset_controls(void);
+void settings_reset_cheats(void);
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match
 // display. A player's own choice is kept. Anti-aliasing is off by default everywhere. LARECOMP_INTEGRATED=0/1 (test):
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
+// The GPU's class for the "Recommended" video settings: from integrated / dedicated memory (GPU_TIER_*). Unknown: mid.
+enum { GPU_TIER_LOW = 0, GPU_TIER_MID = 1, GPU_TIER_HIGH = 2 };
+void settings_set_gpu(const char *name, bool integrated, unsigned long long vram_mb);
+extern int g_gpu_tier;
+extern const char *const g_gpu_tier_names[3];  // "Low", "Mid", "High"
+// Puts the video rows that cost GPU time (anti-aliasing, shadows, ambient occlusion, anisotropy, resolution, upscaler)
+// at what this GPU's tier handles; the screen filter and the window's own state stay as they are.
+void settings_apply_recommended(int tier);  // GPU_TIER_*
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

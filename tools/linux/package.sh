@@ -4,7 +4,7 @@
 # against build/linux/<arch>/deps and the seed generator helper (tools/linux/rando_helper.sh) put together
 # as an AppDir and packed by appimagetool: build/dist/SkywardRecomp-<version>-linux-<arch>.AppImage
 # (named like the macOS / Windows releases: SkywardRecomp-<version>-linux-<arch>.AppImage).
-# Shipped next to the executable (usr/bin, where runtime/paths.c rt_resource looks): rando-gen/, what the start screen
+# Shipped next to the executable (usr/bin, where runtime/paths.c rt_resource looks): what the start screen
 # builds the game code with on the player's machine (runtime/gamebuild.c: skywardgen/, zig/ from tools/fetch_zig.sh,
 # gamelib-src/), the window icon, the start screen font. No game code: that's built from the player's own files. usr/lib: the libraries from deps/ only - glibc, libstdc++, the Vulkan loader and the
 # GPU drivers are the system's (a bundled loader would not find the user's drivers). No game files or fonts.
@@ -47,7 +47,6 @@ cp third_party/fonts/BIZUDPGothic/OFL.txt "$APPDIR/usr/bin/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$APPDIR/usr/bin/"  # (last-resort fonts, free license)
 cp third_party/fonts/DejaVu/LICENSE "$APPDIR/usr/bin/DejaVu-LICENSE.txt"
 cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
-[ -d "$L/helper/rando-gen" ] && cp -R "$L/helper/rando-gen" "$APPDIR/usr/bin/"  # (Link's Awakening seeds: optional, as on Windows)
 [ -d "$L/helper/skywardextract" ] || { echo "no .nsp extractor helper: tools/linux/rando_helper.sh $ARCH first"; exit 1; }
 cp -R "$L/helper/skywardextract" "$APPDIR/usr/bin/"
 [ -d "$L/helper/skywardgen" ] || { echo "no game code generator helper: tools/linux/rando_helper.sh $ARCH first"; exit 1; }

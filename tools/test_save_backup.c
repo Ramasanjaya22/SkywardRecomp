@@ -40,6 +40,10 @@ int main(int argc, char **argv) {
         int n = save_backup_list(root, b, 64);
         for (int i = 0; i < n; i++) printf("BACKUP %s %lld %llu\n", b[i].name, b[i].when, b[i].bytes);
         printf("COUNT %d\n", n);
+    } else if (!strcmp(cmd, "delete") && argc > 3) {
+        bool ok = save_backup_delete(root, argv[3], why, sizeof why);
+        printf("%s", ok ? "DELETE_OK" : why);
+        return ok ? 0 : 1;
     } else if (!strcmp(cmd, "restore") && argc > 3) {
         bool ok = save_backup_restore(root, argv[3], why, sizeof why);
         printf("RESTORE %d|%s\n", ok, why);

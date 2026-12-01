@@ -15,6 +15,7 @@
 #include "../rqueue.h"
 #include "pcache_policy.h"
 #include "vk.h"
+#include "fsr.h"
 #include "record.h"
 #include "../output_scale.h"
 #include "../renderer.h"
@@ -238,6 +239,16 @@ static void pick_device(void) {
     if (g_vk.qfam == UINT32_MAX) FATAL("no graphics+present queue\n");
     LOG("[vk] using %s\n", g_vk.props.deviceName);
     settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    {   // the GPU's class for the recommended video settings: its largest device-local memory heap
+        VkPhysicalDeviceMemoryProperties mp;
+        vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+        unsigned long long best_heap = 0;
+        for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+            if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > best_heap)
+                best_heap = mp.memoryHeaps[i].size;
+        settings_set_gpu(g_vk.props.deviceName, g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                         best_heap >> 20);
+    }
     // On by default on integrated GPUs only: lean usage and the SMAA stencil measured faster on an Intel UHD 770 and
     // slightly slower on an RTX 3080 Ti; skipping the per-frame target clears saved 3.7 ms on the UHD 770 (2x) with
     // identical images. LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL / LARECOMP_NO_FRAME_CLEAR =0 / =1 override.
@@ -330,7 +341,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[16];
+    const char *ext[24];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -344,11 +355,20 @@ static void create_device(void) {
     g_fault_ext = fault;
     bool budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (real per-heap budgets: vk_log_memory)
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    // Tear-free presents above the display's refresh where MAILBOX is missing (Windows AMD lists none): the surface
+    // offers FIFO_LATEST_READY, which shows only the latest ready image at each vblank. 0: no extension, 1: KHR, 2: EXT.
+    int fifo_latest_ext = has_ext(ep, ne, VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) ? 1
+                         : has_ext(ep, ne, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) ? 2 : 0;
+#else
+    int fifo_latest_ext = 0;  // (headers older than the extension: mailbox / immediate as before)
+#endif
     bool has_antilag = false;
 #ifdef VK_AMD_anti_lag
-    // Anti-Lag 2: AMD only, on by default (LARECOMP_VK_ANTILAG=0 off). Cuts the render queue just before present.
+    // Anti-Lag 2: AMD only, on by default (Antilag row in the menu, LARECOMP_VK_ANTILAG=0 off). Cuts the render
+    // queue just before present.
     const char *antilag_e = getenv("LARECOMP_VK_ANTILAG");
-    has_antilag = g_vk.props.vendorID == 0x1002 && has_ext(ep, ne, VK_AMD_ANTI_LAG_EXTENSION_NAME) &&
+    has_antilag = g_vk.props.vendorID == 0x1002 && has_ext(ep, ne, VK_AMD_ANTI_LAG_EXTENSION_NAME) && g_settings.anti_lag &&
                   !(antilag_e && *antilag_e && !atoi(antilag_e));
     if (has_antilag) ext[n_ext++] = VK_AMD_ANTI_LAG_EXTENSION_NAME;
     g_vk.antilag = has_antilag;
@@ -363,6 +383,10 @@ static void create_device(void) {
 #endif
 #ifdef VK_EXT_extended_dynamic_state3
     bool eds3_ext = has_ext(ep, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+#endif
+#ifdef VK_KHR_cooperative_matrix
+    bool coop_ext = has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+    if (coop_ext) ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
 #endif
 #ifdef __linux__
     // the guest heap as driver memory mapped at HEAP_BASE (exec.c backend_guest_heap_prepare)
@@ -381,11 +405,23 @@ static void create_device(void) {
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
-    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
+    VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &have13};
+    VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &have12};
+    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have11};
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT have_placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
-    if (placed_ext) have12.pNext = &have_placed;
+    if (placed_ext) have13.pNext = &have_placed;
+#endif
+#ifdef VK_KHR_cooperative_matrix
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR have_coop = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    if (coop_ext) have_coop.pNext = have.pNext, have.pNext = &have_coop;
+#endif
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR have_fifo = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR};
+    if (fifo_latest_ext) have_fifo.pNext = have.pNext, have.pNext = &have_fifo;
 #endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT have_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
@@ -401,6 +437,12 @@ static void create_device(void) {
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    g_vk.fifo_latest = fifo_latest_ext && have_fifo.presentModeFifoLatestReady;
+    if (g_vk.fifo_latest)
+        ext[n_ext++] = fifo_latest_ext == 1 ? VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+                                            : VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME;
+#endif
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -466,7 +508,7 @@ static void create_device(void) {
     if (getenv("LARECOMP_VK_GPL_PROBE") && atoi(getenv("LARECOMP_VK_GPL_PROBE"))) LOG("[gpl] probe: this build's Vulkan headers have no graphics pipeline library; skipped\n");
 #endif
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
-    have12.pNext = NULL;
+    have13.pNext = NULL;
     g_vk.map_placed = placed_ext && have_placed.memoryMapPlaced;
     g_vk.unmap_reserve = g_vk.map_placed && have_placed.memoryUnmapReserve;
     if (g_vk.map_placed) {
@@ -487,18 +529,24 @@ static void create_device(void) {
     VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                                             .dynamicRendering = VK_TRUE, .synchronization2 = VK_TRUE,
                                             .shaderDemoteToHelperInvocation = VK_TRUE, .shaderTerminateInvocation = VK_TRUE,
+                                            .subgroupSizeControl = have13.subgroupSizeControl,
+                                            .computeFullSubgroups = have13.computeFullSubgroups,
                                             .maintenance4 = VK_TRUE,
                                             .pNext = g_vk.custom_border ? (void *)&cbc : g_vk.divisor ? (void *)&div : NULL};
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .timelineSemaphore = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
                                             // no shader uses 8-bit types: ask only for what the driver has (Turnip on
                                             // Adreno 830 lacks uniformAndStorageBuffer8BitAccess, #18)
+                                            .shaderFloat16 = have12.shaderFloat16,
                                             .shaderInt8 = have12.shaderInt8,
+                                            .shaderSubgroupExtendedTypes = have12.shaderSubgroupExtendedTypes,
                                             .uniformAndStorageBuffer8BitAccess = have12.uniformAndStorageBuffer8BitAccess,
                                             .storageBuffer8BitAccess = have12.storageBuffer8BitAccess,
                                             .scalarBlockLayout = VK_TRUE, .bufferDeviceAddress = g_vk.bda, .pNext = &f13};
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                            .storageBuffer16BitAccess = VK_TRUE, .pNext = &f12};
+                                            .storageBuffer16BitAccess = VK_TRUE,
+                                            .uniformAndStorageBuffer16BitAccess = have11.uniformAndStorageBuffer16BitAccess,
+                                            .pNext = &f12};
     VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
                                            .pNext = &f11};
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fault ? (void *)&ff : (void *)&f11};
@@ -507,6 +555,12 @@ static void create_device(void) {
                                                          .memoryMapPlaced = VK_TRUE, .memoryUnmapReserve = g_vk.unmap_reserve,
                                                          .pNext = f.pNext};
     if (g_vk.map_placed) f.pNext = &placed;
+#endif
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR en_fifo = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
+        .presentModeFifoLatestReady = VK_TRUE};
+    if (g_vk.fifo_latest) en_fifo.pNext = f.pNext, f.pNext = &en_fifo;
 #endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT en_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE};
@@ -521,6 +575,12 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
     if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
+#ifdef VK_KHR_cooperative_matrix
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR en_coop = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+        .cooperativeMatrix = have_coop.cooperativeMatrix};
+    if (coop_ext && have_coop.cooperativeMatrix) en_coop.pNext = f.pNext, f.pNext = &en_coop;
+#endif
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
     b->independentBlend = h->independentBlend;
     b->dualSrcBlend = h->dualSrcBlend;
@@ -529,6 +589,9 @@ static void create_device(void) {
     b->textureCompressionBC = h->textureCompressionBC;
     b->logicOp = h->logicOp;
     b->shaderInt64 = h->shaderInt64;
+    b->shaderInt16 = h->shaderInt16;
+    b->shaderStorageImageReadWithoutFormat = h->shaderStorageImageReadWithoutFormat;
+    b->shaderStorageImageWriteWithoutFormat = h->shaderStorageImageWriteWithoutFormat;
     b->depthBiasClamp = h->depthBiasClamp;
     b->depthClamp = h->depthClamp;
     b->largePoints = h->largePoints;
@@ -641,10 +704,15 @@ static VkPresentModeKHR present_mode(void) {
     // MAILBOX by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
     // queued behind the one waiting for a window image, so the game's fence waits followed the presentation engine:
     // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
-    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
+    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox|fifo-latest to choose.
     const char *e = getenv("LARECOMP_VK_PRESENT");
-    VkPresentModeKHR want = !e || !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR want = e ? (!strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+                           : !strcmp(e, "fifo-latest") ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR
+#endif
+                           : VK_PRESENT_MODE_FIFO_KHR)
+                             : g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
@@ -652,6 +720,12 @@ static VkPresentModeKHR present_mode(void) {
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
     sc_fast = frames_fast();
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    // No MAILBOX and frames above the refresh (Unlocked at 3x/4x): FIFO_LATEST_READY keeps the picture whole, and its
+    // presents don't wait a vsync each - IMMEDIATE tore the image there (the tear sits still near 60 fps).
+    if (sc_fast && !e && g_vk.fifo_latest)
+        for (uint32_t i = 0; i < n; i++) if (m[i] == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR) return m[i];
+#endif
     for (uint32_t i = 0; i < n && sc_fast && !e; i++) if (m[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) return m[i];  // (no mailbox)
     return VK_PRESENT_MODE_FIFO_KHR;
 }
@@ -685,8 +759,11 @@ static void create_swapchain(void) {
         .oldSwapchain = old};
     VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
-    LOG("[vk] swapchain %ux%u, %u images, %s\n", ext.width, ext.height, count,
-        ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode");
+    const char *mode = ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode";
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    if (ci.presentMode == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR) mode = "fifo-latest-ready";
+#endif
+    LOG("[vk] swapchain %ux%u, %u images, %s\n", ext.width, ext.height, count, mode);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.sc_format = sf.format;
@@ -1054,8 +1131,6 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     }
     if (have) {
         double dw = g_vk.sc_extent.width, dh = g_vk.sc_extent.height;
-        extern void widescreen_frame_end(uint64_t frame);
-        widescreen_frame_end(frame);
         extern void widescreen_set_factor(float f);
         extern bool widescreen_allowed(void);
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution");
@@ -1206,8 +1281,8 @@ static void present_hooks(void) {
     fnprof_frame(total_frames);
     extern void reboot_test_frame(uint64_t frame);  // runtime/main.c (LARECOMP_REBOOT_AT)
     reboot_test_frame(total_frames);
-    extern void save_editor_frame(uint64_t frame);
-    save_editor_frame(total_frames);
+    extern void cheats_frame(uint64_t frame);
+    cheats_frame(total_frames);
     extern void vk_level_change_check(void);
     vk_level_change_check();
     static long debug_at = -1;
@@ -1292,6 +1367,7 @@ void backend_quit(void) {
     if (!g_vk.dev) return;
     if (trace) LOG("[vk] quit: waiting for the GPU\n");
     vkDeviceWaitIdle(g_vk.dev);
+    fsr_shutdown();  // save FSR's own pipeline cache and unload AMD's DLLs
     if (trace) LOG("[vk] quit: saving the pipeline cache\n");
     vk_pipeline_cache_save();
 }
@@ -1322,7 +1398,7 @@ void ui_window_init(void) {
     {   // scripted test runs (user input ignored: runtime/hle/input.c input_user_blocked) open without taking the
         // keyboard focus from whatever the player is doing
         const char *v = getenv("LARECOMP_NO_USER_INPUT");
-        bool scripted = v ? atoi(v) != 0 : (getenv("LARECOMP_INPUT") || getenv("LARECOMP_DOORJUMP_TEST") || getenv("LARECOMP_PLACE") ||
+        bool scripted = v ? atoi(v) != 0 : (getenv("LARECOMP_INPUT") ||
                                             getenv("LARECOMP_HOST_INPUT") || getenv("LARECOMP_BIND_TEST"));
         if (scripted) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     }
@@ -1370,17 +1446,24 @@ void backend_clear_window(void) {
     if (g_vk.dev && vk_frame_begin(black)) vk_frame_end(NULL);
 }
 
+static bool rel;
 static void mouse_mode_sync(void) {  // relative mouse mode while the mouse steers the game (runtime/hle/input.c)
-    static bool rel;
     bool want = input_mouse_captured();
     if (want != rel && SDL_SetWindowRelativeMouseMode(window, want)) rel = want;  // (a failed call retries next poll)
+}
+
+// The game is going down (reboot / back to the start screen): the start screen needs a free, visible pointer, but the
+// game may have left the mouse captured (relative mode) and the cursor hidden (pad / key play).
+static void mouse_release(void) {
+    if (rel && SDL_SetWindowRelativeMouseMode(window, false)) rel = false;
+    input_cursor_show();
 }
 
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
     for (;;) {
-        if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        if (rt_reboot_requested()) { mouse_release(); return rt_reboot_requested(); }  // (runtime/main.c tears the game down)
         SDL_Event e;
         while (SDL_WaitEventTimeout(&e, 16)) {
             mouse_mode_sync();  // (also here: a steady stream of mouse motion keeps the loop out of the timeout)

@@ -43,11 +43,21 @@ with tempfile.TemporaryDirectory() as t:
     assert 'No game files found' in out, out  # (the headline; its hint says 'in that folder')
     outs = [out]
 
-    # a package that isn't a base .nsp, given as a separate argument (not taken as the game folder argument)
+    # a damaged .xci (no gamecard header): refused as a package, with the reason
     xci = t/'game.xci'
     xci.write_bytes(b'\0' * 64)
     rc, out = prepare(data, '--game', str(xci), '--keys', str(t/'missing.keys'))
-    assert rc == 1 and 'Game files are packaged' in out, (rc, out)
+    assert rc == 1 and 'No game files found' in out, (rc, out)
+    outs.append(out)
+
+    # a cartridge image with a gamecard header: a package now, so it reaches the extractor, which rejects this tiny
+    # synthetic one in its own .xci parsing (no real game data anywhere)
+    cart = t/'cartridge.xci'
+    cart.write_bytes(b'\0' * 0x1100 + b'HEAD')
+    keys = t/'prod.keys'
+    keys.write_text('header_key = ' + '00' * 32 + '\n')
+    rc, out = prepare(data, '--game', str(cart), '--keys', str(keys))
+    assert rc == 1 and 'cartridge image' in out, (rc, out)
     outs.append(out)
 
     # every progress line has the launcher's shape
@@ -56,4 +66,4 @@ with tempfile.TemporaryDirectory() as t:
             assert re.fullmatch(r'progress (0|1)(\.\d+)? .+', line), line
     assert not (data/'extracted').exists(), 'a failed setup left game files'
 
-print('PASS: --prepare without a copy (exit 2), an empty folder and an .xci (exit 1), their reasons on stdout')
+print('PASS: --prepare without a copy (exit 2), an empty folder, a damaged and a synthetic .xci (exit 1), their reasons on stdout')

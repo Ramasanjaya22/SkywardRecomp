@@ -6,15 +6,14 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <atomic>
-#include <string>
 
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "palette.h"
 
 static struct {
     int open;                        // a field's keyboard is up
@@ -28,64 +27,12 @@ static struct {
     int done, done_frame;            // 1 OK, -1 cancelled; when (a field gone by then never hears of it)
 } s;
 static std::atomic<bool> s_cancel_req{false};
-static bool s_cancelled_now;
 
-bool osk_is_open(void) { return s.open != 0; }
 void osk_cancel(void) { s_cancel_req = true; }
 
 bool ui_text_busy(void) {
     ImGuiContext *g = ImGui::GetCurrentContext();
     return s.open || (g && (g->IO.WantTextInput || g->WantTextInputNextFrame == 1));
-}
-
-bool ui_input_text_cancelled(void) { return s_cancelled_now; }
-
-// (test) LARECOMP_FIELD_FOCUS=<label>:<n>[:edit]: the n-th time field <label> is drawn it gets the nav cursor (a
-// controller's A - LARECOMP_HOST_INPUT sdlpad:east - then opens the keyboard); :edit starts typing in it instead.
-static int test_focus(const char *label) {
-    static const char *spec = getenv("LARECOMP_FIELD_FOCUS");
-    static int count;
-    if (!spec) return 0;
-    const char *c = strchr(spec, ':');
-    if (!c || strncmp(spec, label, (size_t)(c - spec)) || label[c - spec]) return 0;
-    if (++count != atoi(c + 1)) return 0;
-    return strstr(c + 1, ":edit") ? 2 : 1;
-}
-
-bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlags flags, const char *hint, const char *title) {
-    ImGuiContext &g = *GImGui;
-    int test = test_focus(label);
-    if (test == 2) ImGui::SetKeyboardFocusHere();
-    bool r = hint ? ImGui::InputTextWithHint(label, hint, buf, size, flags) : ImGui::InputText(label, buf, size, flags);
-    ImGuiID id = ImGui::GetItemID();
-    if (test == 1) { ImGui::FocusItem(); ImGui::SetNavCursorVisible(true); }
-    // (and in view for the screenshots for a few frames: the focus' own scroll misses on a NavFlattened page)
-    static ImGuiID in_view_id;
-    static int in_view;
-    if (test) in_view_id = id, in_view = 10;
-    if (in_view_id == id && in_view > 0 && in_view--) ImGui::SetScrollHereY(0.5f);
-    if (test) fprintf(stderr, "[osk] test: %s field %s\n", test == 2 ? "typing in" : "cursor on", label);
-    static std::string last;  // (test runs: what the field holds, as it changes)
-    const char *tf = getenv("LARECOMP_FIELD_FOCUS");
-    if (tf && !strncmp(tf, label, strlen(label)) && tf[strlen(label)] == ':' && last != buf) { last = buf; fprintf(stderr, "[osk] test: %s = \"%s\"%s\n", label, buf, g.ActiveId == id ? " (typing)" : ""); }
-    s_cancelled_now = false;
-    if (s.done && s.done_field == id && ImGui::GetFrameCount() - s.done_frame <= 1) {
-        if (s.done > 0) r = true;
-        else s_cancelled_now = true;
-        s.done = 0, s.done_field = 0;
-    }
-    // activated from the controller: A (ImGui's "activate", which leaves a text field alone), Y (its "input"), or a
-    // focus request (SetKeyboardFocusHere) while the controller drives the menu. A mouse click types directly.
-    bool by_nav = g.NavActivateId == id || (ImGui::IsItemActivated() && g.ActiveIdSource != ImGuiInputSource_Mouse);
-    if (by_nav && g.NavInputSource == ImGuiInputSource_Gamepad && !s.open && !(flags & ImGuiInputTextFlags_ReadOnly)) {
-        if (g.ActiveId == id) ImGui::ClearActiveID();
-        s.open = 1, s.appearing = true, s.done = 0;
-        s.field = id, s.buf = buf, s.size = size, s.flags = flags;
-        snprintf(s.text, sizeof s.text, "%s", buf);
-        snprintf(s.title, sizeof s.title, "%s", title ? title : hint ? hint : "Enter text");
-        r = false;
-    }
-    return r;
 }
 
 int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale, ImFont *big, bool upper_first) {
@@ -118,7 +65,10 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
     static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
     const char **rows = upper ? rows_u : rows_l;
-    float k = 70 * scale;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, PAL_HAIRLINE);
+    float k = 40 * scale;
     for (int row = 0; row < 4; row++) {
         for (int i = 0; rows[row][i]; i++) {
             if (i) ImGui::SameLine();
@@ -139,6 +89,8 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     if (ImGui::Button("Cancel", ImVec2(k * 2, k))) r = -1;
     ImGui::SameLine();
     if (ImGui::Button("OK", ImVec2(k * 2, k))) r = 1;
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
     ImGui::TextDisabled("%s  type      %s  delete      %s  OK      (%d / %d)", ui_pad_confirm_label(), ui_pad_back_label(),
                         ui_pad_start_label(), len, max_chars);
     return r;
@@ -178,7 +130,7 @@ void osk_draw(ImFont *big, float scale) {
         return;
     }
     ImGui::PushFont(big);
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", s.title);
+    ImGui::TextColored(PAL_TEXT_V4, "%s", s.title);
     ImGui::PopFont();
     int max = (int)(s.size < sizeof s.text ? s.size : sizeof s.text) - 1;
     int r = cancel ? -1 : osk_keys(s.text, sizeof s.text, max, s.appearing, scale, big);

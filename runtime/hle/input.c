@@ -14,6 +14,8 @@
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
 #include "../settings.h"
+#include "../stick.h"
+#include "../motion.h"
 #include "../input_bind.h"
 #include "zr_tap.h"
 #include "mouse_sword.h"
@@ -28,8 +30,10 @@ enum {
 
 _Static_assert(BTN_DOWN == BIND_DOWN && BTN_ZL == BIND_ZL, "bindings follow the button bits");
 
+char g_window_shot_request[256];  // the input script's shot step: the next frame is saved there (runtime/nvn/metal.m)
 static _Atomic uint64_t key_buttons, pad_buttons;
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
+static void gyro_poll(void);  // (SKY-64, defined below recompute_pad)
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
@@ -50,13 +54,13 @@ static void mouse_clear(void) {
 }
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm
 // Scripted test runs ignore the user's own input (a key or stick touched while a test drives Link spoils it):
-// LARECOMP_NO_USER_INPUT=1, on by default whenever LARECOMP_INPUT / LARECOMP_DOORJUMP_TEST / LARECOMP_PLACE is set
+// LARECOMP_NO_USER_INPUT=1, on by default whenever LARECOMP_INPUT is set
 // (or LARECOMP_HOST_INPUT / LARECOMP_BIND_TEST; LARECOMP_NO_USER_INPUT=0 lets it through again).
 static bool scripted_run(void) {
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("LARECOMP_NO_USER_INPUT");
-        on = v ? atoi(v) != 0 : (getenv("LARECOMP_INPUT") || getenv("LARECOMP_DOORJUMP_TEST") || getenv("LARECOMP_PLACE") ||
+        on = v ? atoi(v) != 0 : (getenv("LARECOMP_INPUT") ||
                                  getenv("LARECOMP_HOST_INPUT") || getenv("LARECOMP_BIND_TEST"));
         if (on) LOG("[input] scripted run: keyboard, mouse and controllers ignored\n");
     }
@@ -153,7 +157,6 @@ RT_ON_RESET(input_rumble_reset) {
 // While the option is off (or nothing is in play) SDL_SetGamepadLED is never called: the one call that hands the
 // light back is made when we stop owning it.
 int game_in_play(void);                // hle/warp.c
-int cheats_link_health(int *max);      // ui/cheats.mm
 static SDL_JoystickID led_pad_id;      // the pad the state below is about
 static bool led_capable, led_lit;      // it has an RGB light / we set its colour
 static LedColor led_last;
@@ -184,7 +187,7 @@ void input_led_poll(void) {
     }
     if (!led_capable) return;
     if (!g_settings.controller_light) { led_restore("off"); return; }
-    int max = 0, hp = game_in_play() ? cheats_link_health(&max) : -1;
+    int max = 0, hp = -1;  // (no Link's health source for SS yet: the light stays off; the old read was LA's save)
     if (hp < 0 || max <= 0) { led_restore("not in play"); return; }
     uint64_t now = SDL_GetTicks();
     if (led_prev_hp >= 0 && hp < led_prev_hp && max == led_prev_max) led_hurt_ms = now;
@@ -240,10 +243,92 @@ static void recompute_pad(void) {
         if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;
     pad_buttons = b;
     if (!pad || host_test) { pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0; return; }
-    pad_lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-    pad_ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-    pad_rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-    pad_ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    int32_t lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+    int32_t ly = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    int32_t rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+    int32_t ry = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    // "Stick deadzone" / "Calibrate sticks" (#25, runtime/stick.h): the resting centre first, then each stick's radial
+    // deadzone and its own outer range
+    StickCfg lc = {g_settings.lstick_deadzone, g_settings.stick_outer_range, g_settings.stick_center[0],
+                   g_settings.stick_center[1]};
+    StickCfg rc = {g_settings.rstick_deadzone, g_settings.stick_outer_range, g_settings.stick_center[2],
+                   g_settings.stick_center[3]};
+    stick_apply(&lx, &ly, lc);
+    stick_apply(&rx, &ry, rc);
+    pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
+    gyro_poll();  // (SKY-64) a swing becomes a right-stick flick, read in fill_state
+}
+
+// Motion controls (SKY-64, runtime/motion.h): the pad's gyro read in recompute_pad; a swing becomes a short right-stick
+// flick, the same output the mouse's flick gives the game. UI thread writes, game thread reads (fill_state).
+static struct { bool sensor; } gyro;
+static _Atomic uint64_t gyro_flick_until;
+static _Atomic int32_t gyro_fx, gyro_fy;
+static void gyro_poll(void) {
+    bool want = g_settings.motion_controls && pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
+    if (want != gyro.sensor) {
+        if (pad) SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, want);
+        gyro.sensor = want;
+        if (!want) atomic_store(&gyro_flick_until, 0);
+    }
+    if (!want) return;
+    float g[3];
+    if (!SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3)) return;
+    const double rad2deg = 57.29577951308232;
+    double pitch = (g[0] - g_settings.motion_bias[0]) * rad2deg;
+    double yaw = (g[1] - g_settings.motion_bias[1]) * rad2deg;
+    int dir = motion_swing_dir(pitch, yaw, 150.0 * g_settings.motion_sens / 100.0);
+    if (!dir) return;
+    int32_t fx, fy;
+    motion_dir_vec(dir, &fx, &fy);
+    atomic_store(&gyro_fx, fx);
+    atomic_store(&gyro_fy, fy);
+    atomic_store(&gyro_flick_until, SDL_GetTicks() + MS_FLICK_MS);
+}
+
+// "Calibrate motion": the gyro's resting values, averaged over ~0.25 s of samples (SDL's rad/s, the unit the bias is
+// stored in). False: no pad with a gyro, or it returned nothing.
+bool input_capture_motion_bias(float out[3]) {
+    if (!pad || !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)) return false;
+    SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+    enum { N = 32 };
+    float s[N * 3];
+    int n = 0;
+    for (int i = 0; i < N; i++) {
+        if (SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, s + n * 3, 3)) n++;
+        SDL_Delay(8);
+    }
+    if (!n) return false;
+    motion_bias(s, n, out);
+    return true;
+}
+
+// Live stick positions for the calibration preview: the raw axes and what the deadzone makes of them, read now (the
+// menu can hold the game's own poll). False: no controller connected.
+bool input_raw_sticks(int32_t raw[4], int32_t out[4]) {
+    if (!pad) {
+        for (int i = 0; i < 4; i++) raw[i] = out[i] = 0;
+        return false;
+    }
+    raw[0] = out[0] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+    raw[1] = out[1] = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    raw[2] = out[2] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+    raw[3] = out[3] = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    stick_apply(&out[0], &out[1], (StickCfg){g_settings.lstick_deadzone, g_settings.stick_outer_range,
+                                             g_settings.stick_center[0], g_settings.stick_center[1]});
+    stick_apply(&out[2], &out[3], (StickCfg){g_settings.rstick_deadzone, g_settings.stick_outer_range,
+                                             g_settings.stick_center[2], g_settings.stick_center[3]});
+    return true;
+}
+
+// "Calibrate sticks": the pad's resting values as the game takes them (up = +y). 0: no controller; 2: a stick is held
+// too far from rest to call it a centre (the menu asks for it to be released).
+int input_capture_stick_center(int32_t out[4]) {
+    int32_t raw[4], filtered[4];
+    if (!input_raw_sticks(raw, filtered)) return 0;
+    if (!stick_can_capture(raw[0], raw[1]) || !stick_can_capture(raw[2], raw[3])) return 2;
+    memcpy(out, raw, sizeof raw);
+    return 1;
 }
 
 // Every press reaches the game, however short. recompute_pad reads the pad as it is now, so a quick tap whose press
@@ -364,11 +449,22 @@ void input_cursor_event(const SDL_Event *e) {
     }
 }
 
+// The overlay menu / name entry just opened: show the cursor at once. During play it is hidden (the mouse is the
+// sword), and input_cursor_event only brings it back on the next mouse motion, so the first click in the menu had
+// nothing on screen to aim by. Main thread, like input_cursor_event.
+void input_cursor_show(void) {
+    if (!cursor_hidden) return;
+    SDL_ShowCursor();
+    cursor_hidden = false;
+    LOG("[cursor] shown (menu)\n");
+}
+
 // "Allow background inputs" (Controls tab, off by default): controllers keep working while the window isn't in front.
 // SDL drops controller events without keyboard focus unless this hint is set; it reads the hint live. (On macOS the
 // hint makes the system ask for Input Monitoring - reading HID input for a background app - so it was taken out as a
 // default there; the player opts in here.)
 SDL_JoystickID input_active_pad(void) { return pad ? SDL_GetGamepadID(pad) : 0; }
+bool input_pad_has_gyro(void) { return pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO); }  // (Controls tab: Motion controls)
 void input_apply_background(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, g_settings.bg_input ? "1" : "0");
 }
@@ -410,6 +506,9 @@ int input_pad_family(void) {
     }
     return env >= 0 ? env : pad_family;
 }
+
+// The game buttons held right now (the cheats' moonjump chord), from the last input poll.
+uint64_t input_buttons(void) { return atomic_load(&key_buttons) | atomic_load(&pad_buttons); }
 
 // Our menus' face buttons: the family whose button names they show, and (Confirm button = Controller convention, #172)
 // whose layout they use - Nintendo (0): the right button confirms, the bottom one goes back; Xbox / PlayStation
@@ -585,7 +684,6 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
         return;
     }
     if (!strcmp(dev, "shot")) {
-        extern char g_window_shot_request[256];  // runtime/hle/hookshot.c
         if (frame == start) snprintf(g_window_shot_request, sizeof g_window_shot_request, "build/%s.png", arg);
         return;
     }
@@ -766,13 +864,6 @@ void input_frame(uint64_t frame) {
         }
         for (int i = 0; i < 16; i++) if (!strcmp(name, names[i])) b |= 1ull << i;
     }
-    {  // test hooks steering the stick (runtime/hle/doorjump.c LARECOMP_DOORJUMP_TEST)
-        extern int32_t g_test_lx, g_test_ly;
-        extern uint64_t g_test_stick_until;
-        if (frame < g_test_stick_until) { lx = g_test_lx; ly = g_test_ly; }
-        extern uint64_t g_test_buttons, g_test_buttons_until;  // (LARECOMP_PLACE action script)
-        if (frame < g_test_buttons_until) b |= g_test_buttons;
-    }
     script_buttons = b;
     script_lx = lx;
     script_ly = ly;
@@ -835,22 +926,25 @@ static void fill_state(Cpu *c) {
         MouseBtns mb = mouse_btns;
         mb.lmb |= mouse_lmb_latch, mb.mmb |= mouse_mmb_latch;
         mouse_lmb_latch = mouse_mmb_latch = false;
-        MouseCfg mc = {g_settings.mouse_camera, g_settings.mouse_combat, g_settings.mouse_sens};
+        MouseCfg mc = {g_settings.mouse_camera, g_settings.mouse_combat, g_settings.mouse_sens,
+                       g_settings.mouse_deadzone, g_settings.mouse_diag_snap, g_settings.mouse_rmb_bash};
         uint64_t now = SDL_GetTicks();
         mo = mouse_sword_step(&mouse, mb, mc, now);
-        static bool thrust_was;
+        static bool thrust_was, bash_was;
         static uint64_t flick_seen;
         if (getenv("LARECOMP_INPUT")) {
             if (mo.rstick_click && !thrust_was) LOG("[mouse] thrust\n");
+            if (mo.lstick_click && !bash_was) LOG("[mouse] shield bash\n");
             if (mouse.flick_until != flick_seen && now < mouse.flick_until) LOG("[mouse] slash dir=(%d,%d)\n", (int)mouse.flick_x, (int)mouse.flick_y);
         }
-        thrust_was = mo.rstick_click, flick_seen = mouse.flick_until;
+        thrust_was = mo.rstick_click, bash_was = mo.lstick_click, flick_seen = mouse.flick_until;
         if (mc.combat && mb.aim) mo.zl = true;  // (aiming is assumed to need ZL: unverified, Task 7)
         pthread_mutex_unlock(&mouse_lock);
     }
     uint64_t b = menu ? script_buttons : held | tap | script_buttons;
     if (mo.zl) b |= 1ull << BTN_ZL;
     if (mo.r) b |= 1ull << BTN_R;
+    if (mo.lstick_click) b |= 1ull << BTN_LSTICK;
     if (mo.rstick_click) b |= 1ull << BTN_RSTICK;
     if (mo.use_item) b |= 1ull << BTN_Y;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
@@ -865,6 +959,10 @@ static void fill_state(Cpu *c) {
     const int32_t mcam_x = mo.no_cam ? 0 : mo.rx, mcam_y = mo.no_cam ? 0 : mo.ry;
     const int32_t msword_x = mo.no_cam ? mo.rx : 0, msword_y = mo.no_cam ? mo.ry : 0;
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx + msword_x), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry + msword_y);
+    if (!menu && g_settings.motion_controls && SDL_GetTicks() < atomic_load(&gyro_flick_until)) {
+        rx = clamp_axis(rx + atomic_load(&gyro_fx));
+        ry = clamp_axis(ry + atomic_load(&gyro_fy));
+    }
     extern bool mirror_input(void);  // mirror mode, the world on screen (runtime/hle/mirror.c): left and right swap
     bool mirrored = !menu && mirror_input();
     if (mirrored) {
@@ -882,16 +980,6 @@ static void fill_state(Cpu *c) {
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;
     }
-    {   // door jumps stop Link for a moment before moving him (runtime/hle/doorjump.c): stick + d-pad released
-        extern int32_t g_stick_lx, g_stick_ly;  // (what the player holds, before that: doorjump.c reads it)
-        g_stick_lx = lx, g_stick_ly = ly;
-        extern uint64_t g_stick_freeze_until;
-        extern uint64_t renderer_present_count(void);
-        if (renderer_present_count() < g_stick_freeze_until) {
-            lx = ly = 0;
-            b &= ~(0xfull << 12);
-        }
-    }
     // stick directions also appear as buttons (bits 16-23)
     if (lx < -16000) b |= 1ull << 16;
     if (ly > 16000) b |= 1ull << 17;
@@ -901,16 +989,6 @@ static void fill_state(Cpu *c) {
     if (ry > 16000) b |= 1ull << 21;
     if (rx > 16000) b |= 1ull << 22;
     if (ry < -16000) b |= 1ull << 23;
-    {   // the pause menu's companion slot (runtime/hle/pets.c) takes the d-pad / sticks / A while the cursor is on it
-        extern uint64_t pets_menu_input(uint64_t b, int32_t st[4]);
-        int32_t st[4] = {lx, ly, rx, ry};
-        b = pets_menu_input(b, st);
-        // the check tracker drives the Map page in randomizer seeds (runtime/ui/tracker_overlay.mm): its cursor takes
-        // the d-pad / left stick / A / Y (and B while one of its panels is open)
-        extern uint64_t tracker_map_input(uint64_t b, int32_t st[4]);
-        b = tracker_map_input(b, st);
-        lx = st[0], ly = st[1], rx = st[2], ry = st[3];
-    }
     // ZR tap -> the game's own jab (right-stick click). In the button-only scheme ZR is the item wheel, so a
     // tap of it is free; a hold still opens the wheel, and R / ZL keep their own action.
     if (g_settings.zr_attack) {
@@ -922,7 +1000,6 @@ static void fill_state(Cpu *c) {
     static uint64_t last_b;
     if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;
-    const int32_t rstick_note_ry = ry;  // raw stick for other features, before free-camera scaling
     // Free camera: right-stick motion implies L, so the camera turns without holding L. A short L press toggles
     // the session (setting unchanged); holding L while it is on withholds L and suspends the camera so the stick
     // swings the sword. ZR/ZL/R held keep it off; free_cam_sens scales the camera stick only.
@@ -962,7 +1039,6 @@ static void fill_state(Cpu *c) {
     *(uint64_t *)(s + 8) = b;  // (stored once above; re-stored here with the blocks' own changes)
     *(int32_t *)(s + 16) = lx;
     *(int32_t *)(s + 20) = ly;
-    { extern void input_note_rstick(int32_t ry); input_note_rstick(rstick_note_ry); }
     *(int32_t *)(s + 24) = rx;
     *(int32_t *)(s + 28) = ry;
     *(uint32_t *)(s + 32) = 1;  // IsConnected

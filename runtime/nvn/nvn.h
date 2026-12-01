@@ -36,6 +36,7 @@ typedef struct NvnTexture {
     int present_crop[4]; // its window's crop (nvnWindowSetCrop: x, y, w, h in texels) when it was last presented
     char label[64];
 } NvnTexture;
+bool nvn_texture_known(const void *p);  // a live host NvnTexture (objects.c): validates guest-held texture handles
 
 typedef struct {
     uint32_t min_filter, mag_filter, wrap[3], compare_mode, compare_func, reduction;

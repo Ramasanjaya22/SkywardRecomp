@@ -1,6 +1,6 @@
 // Mods page: one state shared by the launcher's Mods entry and the in-game menu's Mods tab.
-// The HTTP/download layer (SKY-45) and the install mapper (SKY-48) fill this in later; until then available is false
-// and both UIs say so plainly instead of listing invented mods. No game file or key is read by the UI.
+// The page fetches the public GameBanana list and installs romfs mods / texture packs through runtime/mods;
+// downloaded archives are only unpacked into the data folder, never executed. No game file or key is read by the UI.
 #pragma once
 #include <stdbool.h>
 
@@ -11,7 +11,9 @@ extern "C" {
 typedef struct { bool available; } ModsSource;
 extern ModsSource g_mods_source;
 const char *mods_not_available(void);
-// Browse-tab body (search, list, thumbnail placeholder, author, description, Install). The caller owns the frame.
+// An install finished and the player hasn't been told yet (in-game toast / launcher banner).
+bool mods_note_pending(void);
+// Browse + Installed body (tables, category filter, active installs, notifications). The caller owns the frame.
 void mods_tab_draw(float scale);
 
 #ifdef __cplusplus

@@ -7,7 +7,9 @@
 #include <math.h>
 
 #include "hle.h"
+#include "hle/mouse_sword.h"  // MS_*: one range and one default for the mouse combat settings (settings, menu, step)
 #include "input_bind.h"
+#include "stick.h"  // STICK_*: the stick deadzone's range and defaults (runtime/stick.h and its tests)
 
 #define SETTINGS_FILE settings_file()
 
@@ -20,9 +22,9 @@ static const char *settings_file(void) {
 const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES] = {"Off", "Random per seed", "Random every load"};
 // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
 static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "seed", "load"};  // (skywardrecomp.ini)
-const char *const g_screen_filters[N_SCREEN_FILTERS] = {"Off", "Game Boy", "Game Boy Color", "Grayscale", "Vivid"};
+const char *const g_screen_filters[N_SCREEN_FILTERS] = {"Off", "Grayscale", "Vivid", "4K Mod (Civer)"};
 // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
-static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameboy", "gameboy_color", "grayscale", "vivid"};  // (else: off)
+static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "grayscale", "vivid", "civer"};  // (else: off)
 
 Settings g_settings = {
     .aspect = ASPECT_UNLOCKED,
@@ -30,6 +32,15 @@ Settings g_settings = {
     .volume = 1.0f,
     .free_cam_sens = 1.0f,
     .mouse_sens = 1.0f,
+    .mouse_deadzone = MS_DEFAULT_DEADZONE,   // (vanilla: the slice's old fixed thresholds)
+    .mouse_diag_snap = MS_DEFAULT_DIAG_SNAP,
+    .lstick_deadzone = STICK_DZ_DEFAULT,      // (runtime/stick.h; "Stick deadzone" in the menu)
+    .rstick_deadzone = STICK_DZ_DEFAULT,
+    .stick_outer_range = STICK_OUTER_DEFAULT,
+    .stick_center = {0, 0, 0, 0},
+    .motion_controls = false,
+    .motion_sens = 100,
+    .motion_bias = {0, 0, 0},
     .reverb = true,
     .movie_audio = true,
     .rumble = true,
@@ -38,6 +49,9 @@ Settings g_settings = {
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
+    .vsync = false,
+    .fullscreen_monitor = 0,
+    .anti_lag = true,
     .anisotropy = 16,
     .inv_keys = true,
     .tracker = true,
@@ -46,6 +60,7 @@ Settings g_settings = {
     .diff_damage = 1.0f,
     .walk_speed = 1.0f,
     .walk_speed_dungeons = false,
+    .cheat_move_speed = 1.0f, .cheat_run_speed = 1.0f, .cheat_game_speed = 1.0f,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
     .sharpen = false,
@@ -133,15 +148,74 @@ void settings_resolve_defaults(bool integrated) {
     if (g_settings.upscaler_auto) g_settings.upscaler = g_default_upscaler;
     if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
     LOG("[settings] %s GPU: upscaler %s (%s), resolution %s (%s), anti-aliasing %s\n", integrated ? "integrated" : "discrete / other",
-        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "metalfx",
+        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" : "metalfx",
         g_settings.upscaler_auto ? "default" : "chosen", res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
+}
+
+int g_gpu_tier = GPU_TIER_MID;
+const char *const g_gpu_tier_names[3] = {"Low", "Mid", "High"};
+
+// shortcut: tiers come from memory size alone (<4 GB or integrated: low, <8 GB: mid), not from a GPU database; upgrade
+// if a 6 GB card is found to be too slow for High.
+void settings_set_gpu(const char *name, bool integrated, unsigned long long vram_mb) {
+    g_gpu_tier = integrated || vram_mb < 4096 ? GPU_TIER_LOW : vram_mb < 8192 ? GPU_TIER_MID : GPU_TIER_HIGH;
+    LOG("[settings] gpu %s: %llu MB, tier %s\n", name, vram_mb, g_gpu_tier_names[g_gpu_tier]);
+}
+
+void settings_apply_recommended(int t) {
+    Settings *s = &g_settings;
+    s->upscaler_auto = true, s->upscaler = g_default_upscaler;
+    s->res_auto = true, s->res_mode = g_default_res_mode;
+    s->antialias = t == GPU_TIER_LOW ? AA_OFF : AA_SMAA;
+    s->shadow_quality = t == GPU_TIER_HIGH ? SHADOW_HIGH : SHADOW_DEFAULT;
+    s->ao_quality = t == GPU_TIER_HIGH ? AO_HIGH : AO_SWITCH;
+    s->anisotropy = t == GPU_TIER_LOW ? 4 : t == GPU_TIER_MID ? 8 : 16;
+}
+
+static Settings g_defaults;  // g_settings as built, before the file: what the menu's "Reset this page" goes back to
+
+void settings_reset_video(void) {  // (the window's own state - fullscreen, monitor, aspect - is left as it is)
+    Settings *d = &g_defaults, *s = &g_settings;
+    s->anisotropy = d->anisotropy, s->anti_lag = d->anti_lag, s->antialias = d->antialias;
+    s->ao_quality = d->ao_quality, s->blur_removal = d->blur_removal, s->fps_target = d->fps_target;
+    s->hide_hero_icon = d->hide_hero_icon, s->lod_bias = d->lod_bias, s->screen_filter = d->screen_filter;
+    s->shadow_quality = d->shadow_quality, s->sharpen = d->sharpen, s->vsync = d->vsync;
+    s->upscaler_auto = true, s->upscaler = g_default_upscaler;  // (what this GPU defaults to, not the build's)
+    s->res_auto = true, s->res_mode = g_default_res_mode;
+}
+
+void settings_reset_audio(void) {
+    g_settings.volume = g_defaults.volume, g_settings.reverb = g_defaults.reverb;
+    g_settings.movie_audio = g_defaults.movie_audio;
+}
+
+void settings_reset_cheats(void) {  // (one-time writes - max hearts, wallet, shield - are actions, not settings)
+    Settings *d = &g_defaults, *s = &g_settings;
+    s->cheat_hearts = d->cheat_hearts, s->cheat_ammo = d->cheat_ammo, s->cheat_rupees = d->cheat_rupees;
+    s->cheat_stamina = d->cheat_stamina, s->cheat_invincible = d->cheat_invincible;
+    s->cheat_skyward_strike = d->cheat_skyward_strike, s->cheat_hit_range = d->cheat_hit_range;
+    s->cheat_moonjump = d->cheat_moonjump, s->cheat_loftwing = d->cheat_loftwing, s->cheat_beetle = d->cheat_beetle;
+    s->cheat_move_speed = d->cheat_move_speed, s->cheat_run_speed = d->cheat_run_speed;
+    s->cheat_game_speed = d->cheat_game_speed;
+}
+
+void settings_reset_controls(void) {  // (what the player measured - stick centres, gyro bias - and the bindings stay)
+    Settings *d = &g_defaults, *s = &g_settings;
+    s->bg_input = d->bg_input, s->dpad_move = d->dpad_move, s->free_cam = d->free_cam;
+    s->free_cam_sens = d->free_cam_sens, s->lstick_deadzone = d->lstick_deadzone, s->rstick_deadzone = d->rstick_deadzone;
+    s->stick_outer_range = d->stick_outer_range, s->menu_confirm = d->menu_confirm, s->move_360 = d->move_360;
+    s->motion_controls = d->motion_controls, s->motion_sens = d->motion_sens, s->prompts = d->prompts;
+    s->mouse_camera = d->mouse_camera, s->mouse_combat = d->mouse_combat, s->mouse_deadzone = d->mouse_deadzone;
+    s->mouse_diag_snap = d->mouse_diag_snap, s->mouse_rmb_bash = d->mouse_rmb_bash, s->mouse_sens = d->mouse_sens;
+    s->rumble = d->rumble, s->rumble_strength = d->rumble_strength, s->zr_attack = d->zr_attack;
 }
 
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
     loaded = true;
+    g_defaults = g_settings;
     // (the LAS Recomp era's name: carried over once, so an existing data folder keeps its settings)
     const char *e = getenv("LARECOMP_SETTINGS");
     if (!(e && *e)) {
@@ -152,17 +226,15 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) return;
     char line[256];
-    bool tip_key = false, aspect_key = false;
+    bool tip_key = false, aspect_key = false, look_key = false;
+    bool have_lstick = false, have_rstick = false;
+    int old_stick_deadzone = -1;  // (v0.8.4 had one deadzone for both sticks, in percent)
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
         char val[128] = {0};
         int fields = sscanf(line, " %63[^= ] = %127[^\n]", key, val);
         if (fields < 1) continue;
-        if (!strcmp(key, "rando_seed")) {
-            strlcpy(g_settings.rando_seed, val, sizeof g_settings.rando_seed);
-            continue;
-        }
         if (fields != 2) continue;
         if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
@@ -170,6 +242,9 @@ void settings_load(void) {
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
+        else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "fullscreen_monitor")) g_settings.fullscreen_monitor = atoi(val);
+        else if (!strcmp(key, "anti_lag")) g_settings.anti_lag = atoi(val) != 0;
         else if (!strcmp(key, "fps")) {  // (auto, 30, 60, 90, 120, unlocked: anything else is auto)
             int n = atoi(val);
             g_settings.fps_target = !strcmp(val, "unlocked") ? FPS_UNLOCKED
@@ -186,11 +261,14 @@ void settings_load(void) {
             if (g_settings.res_auto) { g_settings.res_mode = g_default_res_mode; continue; }
             g_settings.res_mode = !strcmp(val, "dynamic") ? RES_DYNAMIC : (!strcmp(val, "75%") || !strcmp(val, "67%")) ? RES_Q75 :
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
-                                  (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
+                                  (n >= 1 && n <= 2) ? n : (n >= 3 && n <= 8) ? 2 : RES_MATCH;  // (3x/4x hidden: not optimised yet; 5x-8x were removed)
+            if (n >= 3 && n <= 8) LOG("[settings] resolution %dx -> 2x (3x and 4x are hidden for now)\n", n);
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
-            if (!g_settings.upscaler_auto) g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR : UPSCALE_SHARP;
+            if (!g_settings.upscaler_auto) g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR
+                : !strcmp(val, "fsr") ? UPSCALE_FSR : !strcmp(val, "fsr1") ? UPSCALE_FSR1
+                : !strcmp(val, "dlss") ? UPSCALE_DLSS : !strcmp(val, "dlaa") ? UPSCALE_DLAA : UPSCALE_SHARP;
             else g_settings.upscaler = g_default_upscaler;
         }
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
@@ -205,6 +283,23 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
         else if (!strcmp(key, "mouse_combat")) g_settings.mouse_combat = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
+        else if (!strcmp(key, "mouse_deadzone")) g_settings.mouse_deadzone = (float)atof(val);
+        else if (!strcmp(key, "mouse_diag_snap")) g_settings.mouse_diag_snap = (float)atof(val);
+        else if (!strcmp(key, "mouse_rmb_bash")) g_settings.mouse_rmb_bash = atoi(val) != 0;
+        else if (!strcmp(key, "lstick_deadzone")) g_settings.lstick_deadzone = (float)atof(val), have_lstick = true;
+        else if (!strcmp(key, "rstick_deadzone")) g_settings.rstick_deadzone = (float)atof(val), have_rstick = true;
+        else if (!strcmp(key, "stick_outer_range")) g_settings.stick_outer_range = (float)atof(val);
+        else if (!strcmp(key, "stick_deadzone")) old_stick_deadzone = atoi(val);  // (carried into both sticks below)
+        else if (!strcmp(key, "stick_center")) {
+            int lx = 0, ly = 0, rx = 0, ry = 0;
+            if (sscanf(val, "%d,%d,%d,%d", &lx, &ly, &rx, &ry) == 4)
+                g_settings.stick_center[0] = lx, g_settings.stick_center[1] = ly,
+                g_settings.stick_center[2] = rx, g_settings.stick_center[3] = ry;
+        }
+        else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
+        else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
+        else if (!strcmp(key, "motion_bias"))
+            sscanf(val, "%f,%f,%f", &g_settings.motion_bias[0], &g_settings.motion_bias[1], &g_settings.motion_bias[2]);
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
     else if (!strcmp(key, "skip_launcher")) g_settings.skip_launcher = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
@@ -229,12 +324,23 @@ void settings_load(void) {
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
+        else if (!strcmp(key, "look_asked")) g_settings.look_asked = atoi(val) != 0, look_key = true;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
         else if (!strcmp(key, "cheat_hearts")) g_settings.cheat_hearts = atoi(val) != 0;
         else if (!strcmp(key, "cheat_ammo")) g_settings.cheat_ammo = atoi(val) != 0;
         else if (!strcmp(key, "cheat_rupees")) g_settings.cheat_rupees = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_stamina")) g_settings.cheat_stamina = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_invincible")) g_settings.cheat_invincible = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_skyward_strike")) g_settings.cheat_skyward_strike = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_hit_range")) g_settings.cheat_hit_range = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_moonjump")) g_settings.cheat_moonjump = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_loftwing")) g_settings.cheat_loftwing = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_beetle")) g_settings.cheat_beetle = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_move_speed")) g_settings.cheat_move_speed = (float)atof(val);
+        else if (!strcmp(key, "cheat_run_speed")) g_settings.cheat_run_speed = (float)atof(val);
+        else if (!strcmp(key, "cheat_game_speed")) g_settings.cheat_game_speed = (float)atof(val);
         else if (!strcmp(key, "cheat_hookshot")) g_settings.cheat_hookshot = atoi(val) != 0;
         else if (!strcmp(key, "no_buff_drops")) g_settings.no_buff_drops = atoi(val) != 0;
         else if (!strcmp(key, "diff_damage")) g_settings.diff_damage = (float)atof(val);
@@ -245,7 +351,6 @@ void settings_load(void) {
         else if (!strcmp(key, "timer")) g_settings.timer = atoi(val) != 0;
         else if (!strcmp(key, "timer_position")) g_settings.timer_pos = !strcmp(val, "right") ? TIMER_POS_RIGHT : TIMER_POS_LEFT;
         else if (!strcmp(key, "livesplit")) g_settings.livesplit = atoi(val) != 0;
-        else if (!strcmp(key, "rando_options")) strlcpy(g_settings.rando_options, val, sizeof g_settings.rando_options);
         else if (!strcmp(key, "livesplit_host")) strlcpy(g_settings.livesplit_host, val, sizeof g_settings.livesplit_host);
         else if (!strcmp(key, "tunic")) col_parse(&g_settings.tunic, val);  // (colour rows: runtime/cosmetic_colour.c)
         else if (!strcmp(key, "hearts")) col_parse(&g_settings.hearts, val);
@@ -264,8 +369,11 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    if (old_stick_deadzone >= 0 && !have_lstick && !have_rstick)  // (the one deadzone both sticks shared: keep it)
+        g_settings.lstick_deadzone = g_settings.rstick_deadzone = old_stick_deadzone / 100.0f;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
+    if (!look_key) g_settings.look_asked = g_settings.aspect_asked;  // (a file from before it: asked only on a first launch)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!isfinite(g_settings.free_cam_sens)) g_settings.free_cam_sens = 1.0f;  // a hand-edited nan/inf must not reach the ini
@@ -274,7 +382,36 @@ void settings_load(void) {
     if (!isfinite(g_settings.mouse_sens)) g_settings.mouse_sens = 1.0f;
     if (g_settings.mouse_sens < 0.25f) g_settings.mouse_sens = 0.25f;
     if (g_settings.mouse_sens > 4.0f) g_settings.mouse_sens = 4.0f;
+    if (!isfinite(g_settings.mouse_deadzone) || g_settings.mouse_deadzone <= 0) g_settings.mouse_deadzone = MS_DEFAULT_DEADZONE;
+    if (g_settings.mouse_deadzone < MS_MIN_DEADZONE) g_settings.mouse_deadzone = MS_MIN_DEADZONE;
+    if (g_settings.mouse_deadzone > MS_MAX_DEADZONE) g_settings.mouse_deadzone = MS_MAX_DEADZONE;
+    if (!isfinite(g_settings.mouse_diag_snap) || g_settings.mouse_diag_snap <= 0) g_settings.mouse_diag_snap = MS_DEFAULT_DIAG_SNAP;
+    if (g_settings.mouse_diag_snap < MS_MIN_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MIN_DIAG_SNAP;
+    if (g_settings.mouse_diag_snap > MS_MAX_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MAX_DIAG_SNAP;
+    if (!isfinite(g_settings.lstick_deadzone)) g_settings.lstick_deadzone = STICK_DZ_DEFAULT;
+    if (g_settings.lstick_deadzone < 0) g_settings.lstick_deadzone = 0;
+    if (g_settings.lstick_deadzone > STICK_DZ_MAX) g_settings.lstick_deadzone = STICK_DZ_MAX;
+    if (!isfinite(g_settings.rstick_deadzone)) g_settings.rstick_deadzone = STICK_DZ_DEFAULT;
+    if (g_settings.rstick_deadzone < 0) g_settings.rstick_deadzone = 0;
+    if (g_settings.rstick_deadzone > STICK_DZ_MAX) g_settings.rstick_deadzone = STICK_DZ_MAX;
+    if (!isfinite(g_settings.stick_outer_range)) g_settings.stick_outer_range = STICK_OUTER_DEFAULT;
+    if (g_settings.stick_outer_range < STICK_OUTER_MIN) g_settings.stick_outer_range = STICK_OUTER_MIN;
+    if (g_settings.stick_outer_range > STICK_OUTER_MAX) g_settings.stick_outer_range = STICK_OUTER_MAX;
+    for (int i = 0; i < 4; i++) {
+        if (g_settings.stick_center[i] < -32767) g_settings.stick_center[i] = -32767;
+        if (g_settings.stick_center[i] > 32767) g_settings.stick_center[i] = 32767;
+    }
+    if (g_settings.motion_sens < 50) g_settings.motion_sens = 50;
+    if (g_settings.motion_sens > 300) g_settings.motion_sens = 300;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
+    float *cheat_speeds[] = {&g_settings.cheat_move_speed, &g_settings.cheat_run_speed, &g_settings.cheat_game_speed};
+    for (size_t i = 0; i < sizeof cheat_speeds / sizeof *cheat_speeds; i++) {
+        if (!isfinite(*cheat_speeds[i])) *cheat_speeds[i] = 1.0f;
+        if (*cheat_speeds[i] < 1.0f) *cheat_speeds[i] = 1.0f;
+        if (*cheat_speeds[i] > 2.0f) *cheat_speeds[i] = 2.0f;
+    }
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -293,7 +430,8 @@ void settings_save(void) {
     fprintf(f, "anisotropy = %d\n", g_settings.anisotropy);
     fprintf(f, "lod_bias = %.2f\n", g_settings.lod_bias);
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
-                                   g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
+                                   g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" :
+                                   g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" : "bilinear");
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpen = %d\n", g_settings.sharpen);
     fprintf(f, "shadows = %s\n", g_settings.shadow_quality == SHADOW_HIGH ? "high" : "default");
@@ -306,6 +444,15 @@ void settings_save(void) {
     fprintf(f, "free_cam_sens = %.2f\n", g_settings.free_cam_sens);
     fprintf(f, "mouse_camera = %d\nmouse_combat = %d\nmouse_sens = %.2f\n", g_settings.mouse_camera, g_settings.mouse_combat,
             g_settings.mouse_sens);
+    fprintf(f, "mouse_deadzone = %.1f\nmouse_diag_snap = %.2f\nmouse_rmb_bash = %d\n", g_settings.mouse_deadzone,
+            g_settings.mouse_diag_snap, g_settings.mouse_rmb_bash);
+    fprintf(f, "lstick_deadzone = %.2f\n", g_settings.lstick_deadzone);
+    fprintf(f, "rstick_deadzone = %.2f\n", g_settings.rstick_deadzone);
+    fprintf(f, "stick_outer_range = %.2f\n", g_settings.stick_outer_range);
+    fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
+            g_settings.stick_center[2], g_settings.stick_center[3]);
+    fprintf(f, "motion_controls = %d\nmotion_sens = %d\n", g_settings.motion_controls, g_settings.motion_sens);
+    fprintf(f, "motion_bias = %.4f,%.4f,%.4f\n", g_settings.motion_bias[0], g_settings.motion_bias[1], g_settings.motion_bias[2]);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
@@ -323,6 +470,7 @@ void settings_save(void) {
     fprintf(f, "tracker = %d\n", g_settings.tracker);
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
+    fprintf(f, "look_asked = %d\n", g_settings.look_asked);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
     // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
@@ -351,7 +499,15 @@ void settings_save(void) {
     fprintf(f, "enemy_colours = %s\n", k_enemy_colour_keys[g_settings.enemy_colours]);
     fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
     bind_settings_save(f);
-    fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
-    if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
+    fprintf(f, "vsync = %d\n", g_settings.vsync);
+    fprintf(f, "fullscreen_monitor = %d\n", g_settings.fullscreen_monitor);
+    fprintf(f, "anti_lag = %d\n", g_settings.anti_lag);
+    // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
+    fprintf(f, "cheat_stamina = %d\ncheat_invincible = %d\ncheat_skyward_strike = %d\ncheat_hit_range = %d\n",
+            g_settings.cheat_stamina, g_settings.cheat_invincible, g_settings.cheat_skyward_strike, g_settings.cheat_hit_range);
+    fprintf(f, "cheat_moonjump = %d\ncheat_loftwing = %d\ncheat_beetle = %d\n",
+            g_settings.cheat_moonjump, g_settings.cheat_loftwing, g_settings.cheat_beetle);
+    fprintf(f, "cheat_move_speed = %.2f\ncheat_run_speed = %.2f\ncheat_game_speed = %.2f\n",
+            g_settings.cheat_move_speed, g_settings.cheat_run_speed, g_settings.cheat_game_speed);
     fclose(f);
 }

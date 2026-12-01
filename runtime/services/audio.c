@@ -10,13 +10,15 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "../ipc.h"
+#include "../audio_downmix.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater; MIT, Ryujinx Team and Contributors,
 // third_party/ryujinx/LICENSE.txt).
 // Voices decode PCM16 / ADPCM wave buffers, resample to 48 kHz, and mix into their destination mix's
 // buffers; sub mixes route into their destination; the final mix feeds the device sink, which we
-// downmix to stereo and push to an SDL audio stream. Effects and splitters are not implemented.
+// downmix to stereo and push to an SDL audio stream. Effects: reverb (type 4) and aux (type 2, the
+// game's CPU-side effects) only; the other types are ignored. Splitters are not implemented.
 #define WB_COUNT 4
 #define MIXBUF_MAX 24
 #define HIST 4
@@ -99,6 +101,11 @@ typedef struct {
     SDL_AudioStream *stream;
     FILE *wav;
     uint32_t wav_bytes;
+    int underruns;  // callbacks that needed more than a few blocks
+    int sink_logged;
+    float res[2 * 4096];  // rendered frames carried to the next callback
+    int res_n;
+    bool threaded;  // renderer_tick runs (no device stream)
     pthread_t thread;
     volatile bool quit;  // reboot (audio_reset)
 } Renderer;
@@ -420,11 +427,103 @@ static void reverb_process(Reverb *rv, float *const *in, float *const *out, uint
     }
 }
 
+// ------------------------------------------------------------------ aux (AuxiliaryBuffer effect, type 2)
+// The renderer only shuttles samples: each frame it copies the effect's input mix buffers into a guest "send" ring and
+// fills the output mix buffers from a guest "return" ring; the game's own CPU code (nn::audio::ReadAuxSendBuffer ->
+// its reverb/delay -> WriteAuxReturnBuffer) sits in between on another thread. Sources: Ryujinx AuxiliaryBufferCommand
+// / AuxiliaryBufferHeader / CommandGenerator.GenerateAuxEffect (Ryujinx, MIT: the command layout and offset semantics
+// below are derived from it), cross-checked against the game's own SDK, which ships a
+// software renderer (sdk: nn::audio::dsp::{Write,Read,Reset}AuxBufferDsp, CommandListProcessor::Process,
+// server::CommandGenerator::GenerateAuxCommand, server::AuxInfo::Update) and the CPU side (ReadAuxBuffer, WriteAuxBuffer,
+// SetAuxInputOutput, AddAux).
+//
+// Each ring is one guest buffer: 0x80 bytes of header, then `size` int32 samples. The header holds two AuxBufferInfo
+// (0x40 bytes: read offset, write offset, lost sample count, total sample count), the CPU's copy at +0 and the DSP's
+// at +0x40. Offsets count int32 samples. Send ring: we write at the DSP write offset, the guest reads up to it (ReadAuxBuffer
+// copies info+0x44 into its own write offset). Return ring: the guest writes (WriteAuxBuffer copies info+0x40 into its
+// read offset to see the free space), we read at the DSP read offset. So the renderer owns only the DSP infos and never
+// looks at the CPU ones; it also never checks for overrun/underrun, it just reads and writes at its own offsets.
+//
+// A frame of `ch` channels is ch blocks of sample_count samples back to back (channel c at c * sample_count, what
+// ProcessAuxReverb assumes too), and both offsets advance by ch * sample_count once per frame. SetAuxInputOutput makes
+// `size` a whole number of frames, so wrapping happens at frame boundaries.
+#define AUX_DSP 0x40   // DSP-side AuxBufferInfo within the header
+#define AUX_HDR 0x80   // header size = start of the sample ring
+
+typedef struct {
+    int8_t in[24], out[24];  // mix buffer index per channel (signed in the SDK; negative = invalid)
+    uint32_t ch, size;       // channels, ring capacity in int32 samples (all channels)
+    uint64_t send, ret;      // guest addresses of the send / return info headers
+    uint64_t send_store, ret_store;  // guest addresses of the sample rings (the storage addresses; often info + 0x80)
+    uint8_t ok;
+} AuxParam;
+
+// shortcut: the real renderer also requires both buffers to lie in an attached memory pool (and does nothing when they
+// don't); we only require them inside the guest window and 4-byte aligned, which is what keeps a bad parameter from
+// crashing us. Track audren memory pools if a game ever hands over a bogus-but-in-window address.
+static bool aux_range_ok(uint64_t a, uint64_t n) {
+    return a >= GUEST_LO && !(a & 3) && n <= GUEST_HI - GUEST_LO && a <= GUEST_HI - n;
+}
+
+// AuxiliaryBufferParameter at EffectInParameter + 0x20: input[24], output[24], channel count, sample rate, buffer storage
+// size (samples), channel count max, then send info / send storage / return info / return storage addresses (the
+// storage addresses are just info + 0x80, unused).
+static void aux_update(AuxParam *a, const uint8_t *d) {
+    memcpy(a->in, d, 24);
+    memcpy(a->out, d + 0x18, 24);
+    memcpy(&a->ch, d + 0x30, 4);
+    memcpy(&a->size, d + 0x38, 4);
+    memcpy(&a->send, d + 0x40, 8);
+    memcpy(&a->send_store, d + 0x48, 8);
+    memcpy(&a->ret, d + 0x50, 8);
+    memcpy(&a->ret_store, d + 0x58, 8);
+    // The samples live at the storage address the game passes; info + 0x80 only when it passes none (the SDK's
+    // usual layout). Assuming info + 0x80 unconditionally wrote into memory the game never reads.
+    if (!a->send_store) a->send_store = a->send + AUX_HDR;
+    if (!a->ret_store) a->ret_store = a->ret + AUX_HDR;
+    uint64_t samples = (uint64_t)a->size * 4;
+    a->ok = a->ch >= 1 && a->ch <= MIXBUF_MAX && a->size && aux_range_ok(a->send, AUX_HDR) &&
+            aux_range_ok(a->ret, AUX_HDR) && aux_range_ok(a->send_store, samples) && aux_range_ok(a->ret_store, samples);
+}
+
+// WriteAuxBufferDsp: n samples of one channel into the send ring, `off` samples (this channel's block) past the DSP write
+// offset; `upd` (last channel only: the whole frame) advances the offset afterwards. A write offset the guest scribbled
+// past the ring skips the transfer, offset update included (the SDK returns before it).
+static void aux_write(uint32_t *info, int32_t *ring, uint32_t size, float *mix, uint32_t n, uint32_t off, uint32_t upd) {
+    uint32_t at = __atomic_load_n(&info[1], __ATOMIC_ACQUIRE);
+    uint64_t pos = (uint64_t)at + off;
+    if (pos > size) return;
+    if (pos == size) pos = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t v = (int32_t)lrintf(clampf(mix[i], -2147483648.f, 2147483520.f));
+        mix[i] = (float)v;  // the DSP's mix buffers are int: what the effect leaves in the input is rounded as well
+        ring[pos] = v;
+        if (++pos == size) pos = 0;
+    }
+    // samples first, then the offset the guest polls
+    if (upd) __atomic_store_n(&info[1], (uint32_t)(((uint64_t)at + upd) % size), __ATOMIC_RELEASE);
+}
+
+// ReadAuxBufferDsp: same walk over the return ring from the DSP read offset; false = nothing read (bad offset).
+static bool aux_read(uint32_t *info, const int32_t *ring, uint32_t size, float *mix, uint32_t n, uint32_t off, uint32_t upd) {
+    uint32_t at = __atomic_load_n(&info[0], __ATOMIC_ACQUIRE);
+    uint64_t pos = (uint64_t)at + off;
+    if (pos > size) return false;
+    if (pos == size) pos = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        mix[i] = (float)ring[pos];
+        if (++pos == size) pos = 0;
+    }
+    if (upd) __atomic_store_n(&info[0], (uint32_t)(((uint64_t)at + upd) % size), __ATOMIC_RELEASE);
+    return true;
+}
+
 struct Effect {
     uint8_t type, enabled;
     int32_t mix_id;
     uint32_t order;
     Reverb rv;
+    AuxParam ax;
 };
 
 // Effect slot update from EffectInParameterVersion1 (0xC0 bytes: type, is_new, enabled, mix, buffers, order, data).
@@ -434,6 +533,13 @@ static void effect_update(Effect *fx, const uint8_t *e) {
     fx->enabled = e[2];
     memcpy(&fx->mix_id, e + 4, 4);
     memcpy(&fx->order, e + 0x18, 4);
+    if (fx->type == 2) {
+        aux_update(&fx->ax, e + 0x20);
+        if (e[1] && ENV("LARECOMP_AUDIO_LOG"))
+            LOG("[audren] aux init: mix %d ch %u size %u send %llx return %llx %s\n", fx->mix_id, fx->ax.ch, fx->ax.size,
+                (unsigned long long)fx->ax.send, (unsigned long long)fx->ax.ret, fx->ax.ok ? "ok" : "REJECTED");
+        return;
+    }
     if (fx->type != 4) return;
     const uint8_t *d = e + 0x20;
     uint16_t ch_max, ch;
@@ -457,12 +563,67 @@ static void effect_update(Effect *fx, const uint8_t *e) {
     }
 }
 
+// One aux frame (Ryujinx AuxiliaryBufferCommand.Process, once per channel; the offsets only move on the last one).
+// Enabled: input channel -> send ring, then the return ring -> output channel, which replaces whatever the output
+// buffer held, even when it is the input buffer (the effect has no dry path of its own; the game's return data carries
+// it); a failed read leaves silence. Disabled: both DSP infos are reset (the game does the same to its CPU copies in
+// SetAuxEnabled, so both sides restart at 0 on the next enable; the SDK also clears the lost-sample count at +8) and
+// the input passes through to the output.
+static void aux_apply(Renderer *r, Effect *fx, Mix *m) {
+    AuxParam *a = &fx->ax;
+    uint32_t N = r->sample_count;
+    // (Room reverb off, or the switch: leave the mix untouched - the dry sound, as before aux existed)
+    if (!a->ok || !g_settings.reverb || ENV("LARECOMP_AUDIO_NO_AUX")) return;
+    float *in[MIXBUF_MAX], *out[MIXBUF_MAX];
+    for (uint32_t c = 0; c < a->ch; c++) {
+        if (a->in[c] < 0 || (uint32_t)a->in[c] >= m->bufs || a->out[c] < 0 || (uint32_t)a->out[c] >= m->bufs) return;
+        in[c] = m->buf + a->in[c] * N;
+        out[c] = m->buf + a->out[c] * N;
+    }
+    uint32_t *sinfo = (uint32_t *)(uintptr_t)(a->send + AUX_DSP), *rinfo = (uint32_t *)(uintptr_t)(a->ret + AUX_DSP);
+    int32_t *sring = (int32_t *)(uintptr_t)a->send_store, *rring = (int32_t *)(uintptr_t)a->ret_store;
+    const uint32_t *rcpu = (const uint32_t *)(uintptr_t)a->ret;  // the guest's copy: its write offset says what it returned
+    if (!fx->enabled) {
+        sinfo[0] = sinfo[1] = sinfo[2] = rinfo[0] = rinfo[1] = rinfo[2] = 0;
+        for (uint32_t c = 0; c < a->ch; c++) if (in[c] != out[c]) memcpy(out[c], in[c], N * sizeof(float));
+        return;
+    }
+    // LARECOMP_AUDIO_AUX_LOG=1: every 400 frames (2 s at 32 kHz), the RMS sent to and returned by the game's reverb,
+    // and the offsets of both sides (a CPU offset that never moves = the game isn't servicing the rings)
+    static double es, er;
+    static uint32_t frames;
+    bool lg = ENV("LARECOMP_AUDIO_AUX_LOG") != NULL;
+    // Samples the guest has returned but the DSP has not read: the guest writes the CPU copy's write offset.
+    uint32_t avail = (uint32_t)(rcpu[1] - rinfo[0] + a->size) % a->size;
+    if (avail > a->size) avail = 0;
+    for (uint32_t c = 0; c < a->ch; c++) {
+        uint32_t off = c * N, upd = c == a->ch - 1 ? a->ch * N : 0;
+        if (lg) for (uint32_t i = 0; i < N; i++) es += in[c][i] * in[c][i];
+        aux_write(sinfo, sring, a->size, in[c], N, off, upd);
+        // Only take the return once the guest has produced a whole block: a lagging CPU effect must not replace the
+        // mix with stale ring data (or silence) - that was the "audio goes quiet for a moment" symptom.
+        if (avail >= a->ch * N) { if (!aux_read(rinfo, rring, a->size, out[c], N, off, upd)) memset(out[c], 0, N * sizeof(float)); }
+        // (the DSP read offset stays put while the guest is behind: the guest sees the ring as full and keeps its data)
+        if (lg) for (uint32_t i = 0; i < N; i++) er += out[c][i] * out[c][i];
+    }
+    if (lg && ++frames == 400) {
+        const uint32_t *scpu = (const uint32_t *)(uintptr_t)a->send, *rcpu = (const uint32_t *)(uintptr_t)a->ret;
+        double n = 400.0 * N * a->ch;
+        LOG("[audren] aux mix %d: send rms %.1f return rms %.1f | send dsp w%u cpu r%u | return dsp r%u cpu w%u (size %u)\n",
+            fx->mix_id, sqrt(es / n), sqrt(er / n), sinfo[1], scpu[0], rinfo[0], rcpu[1], a->size);
+        es = er = 0;
+        frames = 0;
+    }
+}
+
 static void apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
     uint32_t N = r->sample_count;
     for (uint32_t order = 0; order < r->effects; order++) {
         for (uint32_t i = 0; i < r->effects; i++) {
             Effect *fx = &r->fx[i];
-            if (fx->type != 4 || fx->mix_id != mix_id || fx->order != order || !fx->rv.ready) continue;
+            if (fx->mix_id != mix_id || fx->order != order) continue;
+            if (fx->type == 2) { aux_apply(r, fx, m); continue; }
+            if (fx->type != 4 || !fx->rv.ready) continue;
             int ch = fx->rv.p.ch;
             float *in[6], *out[6];
             int ok = 1;
@@ -615,26 +776,43 @@ static void render_frame(Renderer *r, float *stereo) {
     // final mix -> device sink (FL FR FC LFE BL BR) -> stereo
     Mix *f = find_mix(r, 0);
     if (f) apply_effects(r, 0, f);
+    // LARECOMP_AUDIO_MIX_LOG=1: every 2 s, each used mix's RMS and volume (which mix carries music vs effects)
+    static int mix_log = -1;
+    static uint32_t mix_frames;
+    if (mix_log < 0) mix_log = getenv("LARECOMP_AUDIO_MIX_LOG") ? 1 : 0;
+    if (mix_log && ++mix_frames == 200) {
+        mix_frames = 0;
+        LOG("[audren] mix levels:");
+        for (uint32_t m = 0; m < r->nmix && m < MIXBUF_MAX; m++) {
+            Mix *x = &r->mix[m];
+            if (!x->used || !x->buf) continue;
+            double e = 0;
+            for (uint32_t b = 0; b < x->bufs && b < MIXBUF_MAX; b++)
+                for (uint32_t i = 0; i < N; i++) e += (double)x->buf[b * N + i] * x->buf[b * N + i];
+            LOG(" m%u rms %.0f vol %.3f bufs %u", m, sqrt(e / (double)(N * (x->bufs ? x->bufs : 1))), x->volume, x->bufs);
+        }
+        LOG("\n");
+    }
+    // final mix -> device sink, whose input slots follow the input count (audio_downmix.h) -> stereo
     for (uint32_t i = 0; i < N; i++) {
         float ch[6] = {0};
         if (f && r->sink_used)
             for (int c = 0; c < r->sink_inputs && c < 6; c++)
                 if (r->sink_input[c] < f->bufs) ch[c] = f->buf[r->sink_input[c] * N + i] * f->volume;
-        float L = ch[0], R = ch[1];
-        if (r->sink_inputs >= 6) {
-            L += 0.707f * ch[2] + 0.251f * ch[3] + 0.707f * ch[4];
-            R += 0.707f * ch[2] + 0.251f * ch[3] + 0.707f * ch[5];
-        }
-        stereo[i * 2] = clampf(L / 32768.f, -1, 1);
-        stereo[i * 2 + 1] = clampf(R / 32768.f, -1, 1);
+        audio_downmix_stereo(ch, r->sink_inputs, stereo + i * 2);
     }
 }
 
-// Output gain: menu volume times LARECOMP_AUDIO_GAIN (applied live).
-static void apply_gain(SDL_AudioStream *st) {
+// Output gain: menu volume times LARECOMP_AUDIO_GAIN.
+static float out_gain(void) {
     static double env = -1;
     if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") ? atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0;
-    float g = (float)(env * g_settings.volume);
+    return (float)(env * g_settings.volume);
+}
+
+// audout path: the stream is fed by our own thread, so SDL can apply the gain.
+static void apply_gain(SDL_AudioStream *st) {
+    float g = out_gain();
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }
 
@@ -646,6 +824,49 @@ static void wav_header(FILE *f, uint32_t bytes) {
     fseek(f, 0, SEEK_END);
 }
 
+// SDL pulls exactly what the device needs, so the mixer is paced by the audio clock: no underrun from a late
+// producer tick and no drift against the device's own rate. One sample_count block is rendered per refill and
+// the remainder is carried to the next call, so any chunk size SDL asks for works.
+static void SDLCALL audio_feed(void *arg, SDL_AudioStream *st, int additional, int total) {
+    (void)total;
+    Renderer *r = arg;
+    int block = (int)(2 * sizeof(float) * (r->sample_count > 4096 ? 4096 : r->sample_count));
+    if (additional > 3 * block) {  // the device asked for more than a few blocks at once: the mixer ran late
+        r->underruns++;
+        if (r->underruns == 1 || r->underruns % 100 == 0)
+            LOG("[audren] late callbacks %d (needs %d bytes, block %d)\n", r->underruns, additional, block);
+    }
+    float g = out_gain();  // manual: SDL stream calls from inside its own callback can deadlock
+    while (additional >= (int)(2 * sizeof(float))) {
+        if (!r->res_n) {
+            pthread_mutex_lock(&r->lock);
+            if (r->state == 0) { render_frame(r, r->res); r->elapsed_frames++; }
+            else memset(r->res, 0, (size_t)block);
+            pthread_mutex_unlock(&r->lock);
+            r->res_n = block / (int)(2 * sizeof(float));
+            if (r->wav && r->state == 0) {
+                fwrite(r->res, 1, (size_t)block, r->wav);
+                r->wav_bytes += (uint32_t)block;
+                if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+            }
+            if (g != 1.0f) for (int i = 0; i < 2 * r->res_n; i++) r->res[i] *= g;
+            pthread_mutex_lock(&g_klock);
+            kernel_signal(r->event);
+            pthread_mutex_unlock(&g_klock);
+        }
+        int n = additional / (int)(2 * sizeof(float));
+        if (n <= 0) break;  // less than one frame left: never spin
+        if (n > r->res_n) n = r->res_n;
+        int bytes = n * (int)(2 * sizeof(float));
+        SDL_PutAudioStreamData(st, r->res, bytes);
+        memmove(r->res, r->res + 2 * n, (size_t)(r->res_n - n) * 2 * sizeof(float));
+        r->res_n -= n;
+        additional -= bytes;
+    }
+}
+
+// Without a device stream (LARECOMP_NO_AUDIO, or SDL failed to open one) the mixer is still clock-paced, so the
+// guest's audio event keeps firing and the WAV dump still records what we would have played.
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
     float out[2 * 4096];
@@ -653,30 +874,12 @@ static void *renderer_tick(void *arg) {
     int frame_bytes = (int)(N * 2 * sizeof(float));
     uint64_t next = 0;
     struct timespec now;
-    int target = 4 * frame_bytes;  // queued audio to keep ahead of the device: >= 2 device periods
-    if (r->stream) {
-        SDL_AudioSpec dev;
-        int dev_frames = 0;
-        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(r->stream), &dev, &dev_frames) && dev_frames > 0) {
-            int t = (2 * dev_frames * (int)r->sample_rate / (dev.freq ? dev.freq : 48000) + (int)N) * 2 * (int)sizeof(float);
-            if (t > target) target = t;
-            LOG("[audren] device %d Hz, %d frames/period; queue target %d samples\n", dev.freq, dev_frames,
-                target / (2 * (int)sizeof(float)));
-        }
-    }
     while (!r->quit) {
-        if (r->stream) {
-            while (SDL_GetAudioStreamQueued(r->stream) >= target && !r->quit) {
-                struct timespec ts = {0, 1000000};
-                nanosleep(&ts, NULL);
-            }
-        } else {
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
-            if (!next) next = t;
-            if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
-            next += (uint64_t)N * 1000000000ull / r->sample_rate;
-        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
+        if (!next) next = t;
+        if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
+        next += (uint64_t)N * 1000000000ull / r->sample_rate;
         pthread_mutex_lock(&r->lock);
         if (r->state == 0) {
             render_frame(r, out);
@@ -685,7 +888,6 @@ static void *renderer_tick(void *arg) {
             memset(out, 0, frame_bytes);
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, out, frame_bytes); }
         if (r->wav && r->state == 0) {
             fwrite(out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
@@ -898,8 +1100,8 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
         static uint32_t seen_types;
         if (e[0] && e[0] < 32 && !(seen_types & (1u << e[0]))) {
             seen_types |= 1u << e[0];
-            LOG("[audren] effect type %u used%s: slot %u mix %d enabled %u\n", e[0], e[0] == 4 ? "" : " (not implemented)", i,
-                *(const int32_t *)(e + 4), e[2]);
+            LOG("[audren] effect type %u used%s: slot %u mix %d enabled %u\n", e[0],
+                (e[0] == 2 || e[0] == 4) ? "" : " (not implemented)", i, *(const int32_t *)(e + 4), e[2]);
         }
         if (e[0] && getenv("LARECOMP_AUDIO_LOG")) {
             static uint8_t last[16][0xC0];
@@ -958,6 +1160,12 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
             memcpy(&n, s + 0x20 + 0x100, 4);
             r->sink_inputs = n > 6 ? 6 : n;
             memcpy(r->sink_input, s + 0x124, 6);
+            if (getenv("LARECOMP_AUDIO_LOG") && !r->sink_logged) {
+                r->sink_logged = 1;
+                LOG("[audren] sink used %u, %u inputs:", r->sink_used, r->sink_inputs);
+                for (int c = 0; c < r->sink_inputs && c < 6; c++) LOG(" %u", r->sink_input[c]);
+                LOG("\n");
+            }
         }
     }
     uint64_t elapsed = r->elapsed_frames;
@@ -979,11 +1187,19 @@ static void renderer_open_output(Renderer *r) {
         if (r->wav) wav_header(r->wav, 0);
     }
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
+    // Test knob for device period size; must be set before the device opens (SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES).
+    // Without it, ask for ~23 ms at 44.1 kHz instead of the driver's 10 ms: a game-side update can hold the renderer
+    // lock long enough to miss a 10 ms deadline, which is heard as a short silence.
+    const char *frames = getenv("LARECOMP_AUDIO_FRAMES");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames ? frames : "1024");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
-    r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_feed, r);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
-    if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+    SDL_AudioSpec dev;
+    int dev_frames = 0;
+    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(r->stream), &dev, &dev_frames))
+        LOG("[audren] driver %s, device %d Hz, %d frames/period\n", SDL_GetCurrentAudioDriver(), dev.freq, dev_frames);
     SDL_ResumeAudioStreamDevice(r->stream);
 }
 
@@ -1058,7 +1274,7 @@ SERVICE("audren:u", audren_u) {
         r->nspl = r->splitters;
         renderer_open_output(r);
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
-        pthread_create(&r->thread, NULL, renderer_tick, r);
+        if (!r->stream) { r->threaded = true; pthread_create(&r->thread, NULL, renderer_tick, r); }
         audio_track(r, NULL);
         LOG("[audren] renderer %u Hz, %u samples/frame, %u voices, %u mixes, %u mix buffers, %u splitters, %u effects\n",
             r->sample_rate, r->sample_count, r->voices, r->nmix, r->mix_buffers, r->splitters, r->effects);
@@ -1133,7 +1349,7 @@ RT_ON_RESET(audio_reset) {
         Renderer *r = g_rens[i];
         if (r) {
             r->quit = true;
-            pthread_join(r->thread, NULL);
+            if (r->threaded) pthread_join(r->thread, NULL);
             if (r->stream) SDL_DestroyAudioStream(r->stream);
             if (r->wav) { wav_header(r->wav, r->wav_bytes); fclose(r->wav); }
             for (uint32_t m = 0; m < r->nmix; m++) free(r->mix[m].buf);

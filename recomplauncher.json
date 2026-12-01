@@ -6,14 +6,15 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Skyward Sword HD 1.0.0 base game (01002DA013484000, v0, no update): its .nsp, or a folder with its exefs and romfs.",
+      "label": "Your Skyward Sword HD 1.0.0 base game (01002DA013484000, v0, no update): its .nsp or .xci, or a folder with its exefs and romfs.",
       "role": "game",
       "formats": [
         { "type": "folder" },
-        { "type": "file", "extensions": ["nsp"], "requires": ["keys"] }
-      ]
+        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }
+      ],
+      "check": { "nup_build_id": "D824D4B1BBD45D03668380D6D041BA4CA00A64FF", "ids": ["01002DA013484000"] }
     },
-    { "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp", "role": "key", "shared": "switch.prod-keys" }
+    { "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp/.xci", "role": "key", "shared": "switch.prod-keys" }
   ],
   "prepare": {
     "program": ["skywardrecomp.exe", "SkywardRecomp.AppImage"],
@@ -143,6 +144,18 @@
         { "label": "PlayStation", "set": { "prompts": "playstation" } }
       ],
       "defaults": { "prompts": "auto" }
+    },
+    {
+      "id": "lstick_deadzone", "label": "Left Stick Deadzone", "group": "Controls",
+      "help": "Ignores small movement near the centre of the left stick (drift).",
+      "slider": { "key": "lstick_deadzone", "min": 0, "max": 0.5, "step": 0.01, "format": "%.2f" },
+      "defaults": { "lstick_deadzone": "0.15" }
+    },
+    {
+      "id": "rstick_deadzone", "label": "Right Stick Deadzone", "group": "Controls",
+      "help": "Ignores small movement near the centre of the right stick (sword and camera drift).",
+      "slider": { "key": "rstick_deadzone", "min": 0, "max": 0.5, "step": 0.01, "format": "%.2f" },
+      "defaults": { "rstick_deadzone": "0.15" }
     }
   ],
   "folders": {

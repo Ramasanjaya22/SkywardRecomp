@@ -1,19 +1,19 @@
 #!/bin/bash
-# The settings menu's controller cursor on every tab: tools/menu_focus_sweep.sh. One hidden, muted run on a scratch
+# The settings menu's controller cursor on every page: tools/menu_focus_sweep.sh. One hidden, muted run on a scratch
 # save, in game. The menu opens with Back + Start.
-#  1. Every tab: Down through every row and past the bottom, then Up through every row and past the top onto the tab
-#     bar (STEPS presses each way, default 75).
-#  2. From every tab to every other tab, both ways (R / L, wrapping round) and every distance: a switch with the
-#     shoulder buttons - half the cases after holding Down on the tab it leaves (the cursor deep in a scrolled page),
-#     half from the tab bar - then Down once and Up once.
+#  1. Every page: Down through every row and past the bottom, then Up through every row and past the top onto the nav
+#     rail (STEPS presses each way, default 75).
+#  2. From every page to every other page, both ways (R / L, wrapping round) and every distance: a switch with the
+#     shoulder buttons - half the cases after holding Down on the page it leaves (the cursor deep in a scrolled page),
+#     half from the nav rail - then Down once and Up once.
 #  3. The menu closes and opens again (Home), then Down once.
-# The game checks every fresh Down / Up press (LARECOMP_MENU_FOCUS_LOG, runtime/ui/menu.mm focus_check) against the
-# page's rows in drawing order: the first Down after a switch or the menu opening lands on the first enabled row, Down
-# on the next row (the last one stays), Up on the row before, Up from the top row on the selected tab.
+# The game checks every fresh Down / Up press (LARECOMP_MENU_FOCUS_LOG, runtime/ui/shell.mm) against the page's rows in
+# drawing order: the first Down after a switch or the menu opening lands on the first enabled row, Down on the next row
+# (the last one stays), Up on the row before, Up from the top row on the nav rail.
 # Result: the checks and an OK / FAIL count; the log is build/run_shot_focus_sweep.log. A heavily loaded Mac (a few fps)
 # can show a held key's repeat as a step too many.
 cd "$(dirname "$0")/.."
-N=10  # tabs in game: Controls, Video, Audio, Gameplay, Cosmetics, Randomizer, Cheats, Warp, Save Editor, Quit
+N=8  # pages in game: Video, Audio, Cheats, General, Controls, Saves, Mods, Quit
 read -r END SPEC < <(python3 - "$N" "${STEPS:-75}" <<'EOF'
 import sys
 n, steps = int(sys.argv[1]), int(sys.argv[2])
@@ -22,9 +22,9 @@ def press(btn, frames=2, gap=12):
     global f
     ev.append(f"{f}:sdlpad:{btn}:{frames}")
     f += frames + gap
-ev.append(f"{f}:sdlpad:back:30"); ev.append(f"{f + 5}:sdlpad:start:10"); f += 80  # open the menu (Controls)
-press("dpad_down", gap=20); press("dpad_up", gap=20)  # (first Down after opening; Up back to the tab bar)
-# every tab: Down through every row past the bottom, then Up through every row past the top (onto the tab)
+ev.append(f"{f}:sdlpad:back:30"); ev.append(f"{f + 5}:sdlpad:start:10"); f += 80  # open the menu (Video)
+press("dpad_down", gap=20); press("dpad_up", gap=20)  # (first Down after opening; Up back to the nav rail)
+# every page: Down through every row past the bottom, then Up through every row past the top (onto the rail)
 for t in range(n):
     if t: press("rshoulder", gap=12)
     for _ in range(steps): press("dpad_down", gap=10)

@@ -177,9 +177,7 @@ static float vp_sx = 1, vp_sy = 1, vp_ox = 0, vp_oy = 0;
 static float tex_sc[2][64][2];          // per bound texture slot: the contents' scale (for shaders' texel math)
 static float tex_fr[2][64][2];          // per bound texture slot: the part of the texture the contents occupy (Dynamic)
 static uint32_t tex_wh[2][64][2];       // per bound texture slot: guest size
-static int draw_bottle;                 // a fragment texture is the bottle's item icon (1) / model map (2): Escape Bottle
 static int draw_heart;                  // ... a HUD / file select heart's: heart colour (Cosmetics tab)
-static bool draw_item_cursor;           // a fragment texture is the Items page's cursor brackets
 static int draw_recolour[2];            // ... Cosmetics recolour textures: their classes (runtime/nvn/recolour.c)
 static char draw_recolour_names[512];   // ... their names (LARECOMP_LOG_RECOLOUR_AT, test)
 #define RSCALE_BUFFER_INDEX 18
@@ -2007,7 +2005,7 @@ static int sampler_slots(int n, __strong id<MTLSamplerState> *smp, NvnSamplerDes
 
 static void bind_textures(int stage, ShaderInfo *si) {
     if (stage == 1) {
-        draw_bottle = draw_heart = draw_recolour[0] = draw_recolour[1] = 0, draw_item_cursor = false;
+        draw_heart = draw_recolour[0] = draw_recolour[1] = 0;
         draw_recolour_names[0] = 0;
     }
     bool mapped = si->ntex > MSL_MAX_SAMPLERS;  // (fragment only: the translator refuses such vertex shaders)
@@ -2028,21 +2026,8 @@ static void bind_textures(int stage, ShaderInfo *si) {
             else if (e->dead_format) nvn_dead_slot_sampled(e, tic);
             if (e->tex && stage == 1) {
                 extern int renderer_texpatch_of(NvnTexture *t);
-                extern int texpatch_bottle_kind(int id);
                 extern int texpatch_heart_kind(int id);
-                extern bool texpatch_is_item_cursor(int id);
                 int id = renderer_texpatch_of(e->tex);
-                if (!draw_bottle) draw_bottle = texpatch_bottle_kind(id);
-                if (texpatch_bottle_kind(id) == 1) {  // the Hint Sheet: the dungeon map's icon in place (hint_sheet.c)
-                    extern bool hint_sheet_icon_draw(const float *ui, uint32_t ui_size);
-                    extern NvnTexture *texpatch_hint_icon(void);
-                    NvnTexture *ht;
-                    if (hint_sheet_icon_draw((const float *)(uintptr_t)st.ubuf[0][0].addr, (uint32_t)st.ubuf[0][0].size) &&
-                        (ht = texpatch_hint_icon())) {
-                        static NvnTextureView none;
-                        tex = sampled_texture(ht, &none, false, st_->type);
-                    }
-                }
                 if (!draw_heart) draw_heart = texpatch_heart_kind(id);
                 recolour_add(draw_recolour, recolour_class_of(id));
                 if (recolour_name(id)) {
@@ -2050,7 +2035,6 @@ static void bind_textures(int stage, ShaderInfo *si) {
                     snprintf(draw_recolour_names + n, sizeof draw_recolour_names - n, " t%d=%s(%d)", i, recolour_name(id),
                              recolour_class_of(id));
                 }
-                draw_item_cursor |= texpatch_is_item_cursor(id);
             }
             if (e->tex && i < 64) {
                 renderer_texture_scale(e->tex, &tex_sc[stage][i][0], &tex_sc[stage][i][1]);
@@ -3146,8 +3130,6 @@ static void draw(CmdRec *r, bool indexed) {
                 }
             }
             for (int i = 0; i < nskip; i++) if (last_hash == skip[i]) { stat_skipped++; return; }
-            extern bool pot_level_active(void);
-            if (last_hash == 0xa2177dbb72197bd9ull && pot_level_active()) { stat_skipped++; return; }  // item twinkle
         }
         g_cur_fs_hash = last_hash;
         extern void widescreen_backdrop_seen(uint64_t hash);
@@ -3383,8 +3365,6 @@ static void draw(CmdRec *r, bool indexed) {
     if (pr->fi->uses_gmem) [enc setFragmentBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
     bind_textures(0, pr->vi);
     bind_textures(1, pr->fi);
-    extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)
-    if (draw_item_cursor && pets_hide_item_cursor()) { stat_skipped++; return; }
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
     if (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
         // Draws into the swapchain image: draws that sample the full-size reshaped scene (the final
@@ -3473,43 +3453,6 @@ static void draw(CmdRec *r, bool indexed) {
         if (fkey.flip_x) rs[65][0] = (float)st.rt.color[0]->width;  // (mirror mode: the composite's width, guest pixels)
         [enc setFragmentBytes:rs length:(NSUInteger)(fkey.flip_x ? 66 : 1 + pr->fi->ntex) * 16 atIndex:RSCALE_BUFFER_INDEX];
     }
-    // (uniform buffer 2 = the model matrix - only when the vertex shader reads it: a binding left from an earlier draw
-    // is another object's matrix)
-    bool model_ubo = (pr->vi->cbuf_mask >> (cbuf_base + 2)) & 1;
-    if (model_ubo && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48 && !(st.ubuf[0][2].addr & 3)) {  // cut bushes' items
-        extern void pot_item_draw(float *m);                                                 // (runtime/hle/pot_glow.c)
-        pot_item_draw((float *)(uintptr_t)st.ubuf[0][2].addr);
-    }
-    if (ENV("LARECOMP_POT_PROBE") && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48) {  // (debug: bush / pot draws)
-        extern void pot_probe(const float *m, bool tintable, uint64_t mesh, uint32_t inst);
-        uint32_t ninst = indexed ? (uint32_t)r->x[6] : (uint32_t)r->x[4];
-        pot_probe((const float *)(uintptr_t)st.ubuf[0][2].addr, pr->fi->uses_tint, st.vbuf[0].addr, ninst);
-        extern uint64_t renderer_present_count(void);
-        static uint64_t pf; static int pn;
-        if (renderer_present_count() != pf) { pf = renderer_present_count(); pn = 0; }
-        if (ninst > 1 && pf % 300 == 0 && pn++ < 40) {
-            const float *m = (const float *)(uintptr_t)st.ubuf[0][2].addr;
-            LOG("[potprobe] instanced x%u count %u tint %d ubuf sizes %u %u %u %u %u %u  m2 t (%.2f %.2f %.2f)\n", ninst,
-                (uint32_t)r->x[2], pr->fi->uses_tint, (unsigned)st.ubuf[0][0].size, (unsigned)st.ubuf[0][1].size,
-                (unsigned)st.ubuf[0][2].size, (unsigned)st.ubuf[0][3].size, (unsigned)st.ubuf[0][4].size,
-                (unsigned)st.ubuf[0][5].size, m[3], m[7], m[11]);
-            for (int i = 0; i < st.nattrib; i++) LOG(" a%d(f%#x s%u o%u)", i, st.attrib[i] & 0xFF, (st.attrib[i] >> 8) & 0x1F, st.attrib[i] >> 13);
-            for (int i = 0; i < 12; i++)
-                if (st.vbuf[i].addr && i < st.nstream && st.stream[i][1]) {
-                    const float *v = (const float *)(uintptr_t)st.vbuf[i].addr;
-                    LOG(" vb%d(size %llu stride %u div %u: %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f)", i,
-                        st.vbuf[i].size, st.stream[i][0], st.stream[i][1], v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
-                }
-            LOG("\n");
-            for (int i = 0; i < 4; i++)
-                if (st.sbuf[0][i].addr) {
-                    const float *f = (const float *)(uintptr_t)st.sbuf[0][i].addr;
-                    LOG("   ssbo%d size %llu:", i, st.sbuf[0][i].size);
-                    for (int k = 0; k < 48 && k * 4 < (int)st.sbuf[0][i].size; k++) LOG(" %.2f", f[k]);
-                    LOG("\n");
-                }
-        }
-    }
     {  // LARECOMP_LOG_RECOLOUR_AT=<frame>[,<frame>...] (test): each draw of those frames sampling a recognised
        // texture (LARECOMP_RECOLOUR_NAMES=1: any of the overworld's), and the class it is tinted with
         static const char *at;
@@ -3539,15 +3482,6 @@ static void draw(CmdRec *r, bool indexed) {
                 recolour_pack(tint, 0.83f, 4.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f);
             }
         }
-        extern bool pot_tint(const float *m, float tint[8], uint64_t mesh);
-        extern bool pot_glow_active(void);
-        if (model_ubo && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48 && pot_glow_active())
-            pot_tint((const float *)(uintptr_t)st.ubuf[0][2].addr, tint, st.vbuf[0].addr);
-        if (draw_bottle) {  // the gold Escape Bottle (runtime/hle/escape.c): its item icon / held-up model
-            extern void escape_bottle_tint(int kind, const float *ui, uint32_t ui_size, float tint[8]);
-            int u = draw_bottle == 3 || draw_bottle == 6 ? 3 : 0;  // (fairy / Piece of Power models: their bone matrices, for where they stand - souls.c, triforce.c)
-            escape_bottle_tint(draw_bottle, (const float *)(uintptr_t)st.ubuf[0][u].addr, (uint32_t)st.ubuf[0][u].size, tint);
-        }
         if (draw_heart) { extern void texpatch_heart_tint(int kind, float tint[8]); texpatch_heart_tint(draw_heart, tint); }
         [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
     }
@@ -3559,43 +3493,12 @@ static void draw(CmdRec *r, bool indexed) {
     }
     if (used_streams & (1u << 31)) { static const float zero[4] = {0, 0, 0, 1}; [enc setVertexBytes:zero length:16 atIndex:30]; }
 
-    // Instanced draws with item spots among their instances (bushsanity: bushes are drawn in batches, each instance's
-    // model matrix in vertex storage buffer 0, indexed by instance id): drawn as runs of instances, gold runs tinted.
-    // (Metal's instance_id includes the base instance, so a run [b + k, b + k + n) draws exactly those instances.)
-    // Only for a vertex shader that reads storage buffer 0: the binding stays from the last draw that set it, so any
-    // other instanced draw (particle effects: leaves, dust, sparkles) took a bush batch's matrices for its own
-    // instances and was tinted wherever that batch had an unchecked bush at the same index - and a batch of a single
-    // bush was never looked at.
     uint32_t inst_all = indexed ? (uint32_t)r->x[6] : (uint32_t)r->x[4], base_all = indexed ? (uint32_t)r->x[5] : (uint32_t)r->x[3];
     if (!inst_all) inst_all = 1;
-    enum { MAX_RUNS = 64 };
-    uint32_t run_at[MAX_RUNS], run_n[MAX_RUNS];
-    bool run_gold[MAX_RUNS];
-    int nruns = 0;
-    if (pr->fi->uses_tint && (pr->vi->ssbo_read & 1) && st.sbuf[0][0].addr) {
-        extern bool pot_glow_active(void);
-        extern bool pot_instance_gold(const float *m);
-        uint64_t recs = st.sbuf[0][0].size / 64;
-        if (pot_glow_active() && (uint64_t)base_all + inst_all <= recs) {
-            const float *m = (const float *)(uintptr_t)st.sbuf[0][0].addr;
-            for (uint32_t k = 0; k < inst_all; k++) {
-                bool g = pot_instance_gold(m + (size_t)(base_all + k) * 16);
-                if (nruns && run_gold[nruns - 1] == g) { run_n[nruns - 1]++; continue; }
-                if (nruns == MAX_RUNS) { nruns = 0; break; }  // (too fragmented: draw as is)
-                run_at[nruns] = k; run_n[nruns] = 1; run_gold[nruns] = g; nruns++;
-            }
-            if (nruns == 1 && !run_gold[0]) nruns = 0;
-        }
-    }
-    if (!nruns) { run_at[0] = 0; run_n[0] = inst_all; nruns = 1; run_gold[0] = false; }
+    // one run: all instances (the loop below drew gold-tinted runs of LA bushsanity batches once)
+    uint32_t run_at[1] = {0}, run_n[1] = {inst_all};
+    int nruns = 1;
     for (int ri = 0; ri < nruns; ri++) {
-    if (nruns > 1 || run_gold[0]) {
-        float tint[RECOLOUR_TINT_FLOATS] = {0};
-        extern void pot_gold_tint(float tint[8]);
-        if (run_gold[ri]) pot_gold_tint(tint);
-        else recolour_tint_draw(draw_recolour, tint);
-        [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
-    }
     // draw
     bool native;
     uint32_t mode = (uint32_t)r->x[0];

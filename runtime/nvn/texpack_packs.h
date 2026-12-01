@@ -13,6 +13,7 @@ extern "C" {
 typedef struct {
     uint8_t *rgba;      // decoded PNG, w * h * 4
     uint32_t w, h;
+    char stem[256];     // Kenji-NX basename without extension (for per-mip <stem>_<lv>x<layer>.png)
 } TexPackPng;
 
 typedef struct {
@@ -24,9 +25,10 @@ typedef struct {
     uint8_t bc;         // 1, 3, 5 or 7
 } TexPackDds;
 
-// Scan once. Missing folder is logged once and is not an error.
+// Scan once, recursively under <data root>/textures (a few levels deep). Missing folder is logged once
+// and is not an error.
 void texpack_packs_init(void);
-// True when at least one .dds file is available (cheap early-out for the upload hook).
+// True when at least one .dds or .png pack file is available (cheap early-out for the upload hook).
 bool texpack_packs_enabled(void);
 
 // Build the Kenji-NX filename for a guest texture. hash[0] = high 64 bits, hash[1] = low.
@@ -35,6 +37,12 @@ void texpack_packs_name(char *out, size_t n, uint32_t nvn_target,
 
 // Returns the full path of a pack file with this exact name, or NULL. Valid until next init.
 const char *texpack_packs_find(const char *name);
+// After an exact-name miss: any pack file whose <prefix>_<hash128> key matches this name's (an upscaled
+// pack is named with the pack's dimensions, not the guest's, issue #21). want_dds picks the file type.
+const char *texpack_packs_find_hash(const char *name, bool want_dds);
+// Bounded success log (issue #21): the first 20 replacements name the guest texture and the pack file,
+// then a final count at exit. Backends call this instead of logging replacements themselves.
+void texpack_packs_log_hit(const char *name, const char *path);
 
 // Parse a DDS with BC1/BC3/BC5/BC7 blocks. False on any malformed or unsupported file.
 bool texpack_packs_png_load(const char *path, TexPackPng *out);

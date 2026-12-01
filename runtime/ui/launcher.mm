@@ -26,10 +26,14 @@
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
 #include "palette.h"
+#include "shell.h"
 #include "mods.h"
+#include "mods/mods_install.h"
+#include "mods/mods_manager.h"
 #include "extract_current.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "cursor.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -58,6 +62,7 @@ extern "C" {
 
 #include <cstdio>
 bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on Configure inputs
+const char *support_kofi_url(void);  // ui/support.mm: the donation page the Home screen's Support button opens
 void ui_window_init(void);
 SDL_Window *ui_window(void);
 #ifdef __APPLE__
@@ -105,7 +110,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // test build (a pre-release for a few players to try a fix) is test-<name>: the start screen says "Test build <name>",
 // and it previews LARECOMP_TEST_OF - the update check offers that release (or a later one) as soon as it's out, so its
 // players move to it.
-#define LARECOMP_VERSION "v0.8.4"
+#define LARECOMP_VERSION "v0.8.5"
 #define LARECOMP_TEST_OF "v0.8.0"
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }
 
@@ -195,6 +200,8 @@ static void start_update_check() {
 
 // ------------------------------------------------------------------ game files
 static std::string g_root;  // extracted game: <root>/exefs, <root>/romfs
+static std::string g_setup_status;  // check_game_files(), shown on Home and the Game Files page
+const char *launcher_game_root(void) { return g_root.c_str(); }  // build_page.mm
 
 static bool file_exists(const std::string &p) {
     struct stat st;
@@ -412,7 +419,7 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 // (the not-found failure's hint, and the caption over the game files page's example folder)
 static const char *const PICK_FOLDER_HINT =
     "Choose the folder with exefs and romfs, then press Set up game files.\n"
-    "A .nsp also needs prod.keys; the 1.0.1 update is optional.";
+    "A .nsp or .xci also needs prod.keys; the 1.0.1 update is optional.";
 
 // Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-6>, screenshots)
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD };
@@ -423,8 +430,8 @@ static void set_failure(int k, int have = -1, const char *reason = NULL, int wan
     // Each: why, then the next action. The raw reason goes to g_job_tech (the "Technical details" section), not in here.
     static const std::string hint[] = {
         "",
-        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp also needs prod.keys).",
-        "Why: .xci, .nsp and .nca packages can't be read directly.\nNext: extract them into a folder and choose that folder.",
+        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp or .xci also needs prod.keys).",
+        "Why: .nca, .nsz and .xcz packages can't be read directly.\nNext: use the base game's .nsp or .xci (or its extracted folders).",
         "Why: the files couldn't be written to the data folder.\nNext: check its free space and permissions, then try again.",
         "Why: version 1.0.0 or 1.0.1 is required.\nNext: choose the base game together with its 1.0.1 update.",
         "Why: some required files are missing.\nNext: choose the whole extracted game folder.",
@@ -439,10 +446,11 @@ static void set_failure(int k, int have = -1, const char *reason = NULL, int wan
     pthread_mutex_unlock(&g_lock);
 }
 
-// What the picked folder holds (runtime/game_find.c): the extracted game files (exefs + romfs folders) or a base-game .nsp, found
-// in the folder or a few levels below it. An exefs folder of another game or version is skipped, not picked, and every .nsp that
-// isn't the base game (an update, DLC, another game, a damaged copy) is skipped with its reason; .xci / .nca / .nsz / .xcz are
-// unusable. A base .nsp is extracted in place (extract_nsp below).
+// What the picked folder holds (runtime/game_find.c): the extracted game files (exefs + romfs folders) or a base-game .nsp / .xci,
+// found in the folder or a few levels below it. An exefs folder of another game or version is skipped, not picked, and every .nsp
+// that isn't the base game (an update, DLC, another game, a damaged copy) is skipped with its reason; .nca / .nsz / .xcz are
+// unusable. A base package (.nsp, or a .xci: a cartridge image whose secure partition holds the same files) is extracted in place
+// (extract_nsp below).
 static int exefs_supported(const char *exefs, char *why, size_t n) {
     char label[32];
     if (game_release_label(exefs, label, sizeof label)) return 1;
@@ -551,12 +559,13 @@ static float extract_progress(void) {
 }
 
 // Builds the game code from the copied files (a few minutes); false = failed (the job line says so)
+int build_jobs(void);  // build_page.mm: Compiler jobs from build-params.txt (this machine's threads by default)
 static bool build_game_code(void) {
     // The build takes the defaults this app was built for; gamebuild_run logs generator, compiler and jobs.
     GameBuildOpts o = {0};
     o.progress = build_progress;
     o.cancelled = build_cancelled;
-    o.jobs = (int)std::thread::hardware_concurrency();
+    o.jobs = build_jobs();
     char why[512] = "";
     g_build_frac = 0;
     bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
@@ -697,9 +706,10 @@ static std::string detected_game_version() {
     return "";
 }
 
-// A picked .nsp (the game package): extracted in place by the extractor (tools/extract.py, shipped as the
+// A picked .nsp or .xci (the game package: a cartridge image's secure partition holds the same NCAs a .nsp does):
+// extracted in place by the extractor (tools/extract.py, shipped as the
 // skywardextract helper, or the source checkout's python) straight into extracted/ -- exefs/ + romfs.bin, the
-// layout runtime/services/fs.c serves. The 1.0.1 update package, if there, is applied over the base (extract.py merges
+// layout runtime/services/fs.c serves. The 1.0.1 update package (a .nsp), if there, is applied over the base (extract.py merges
 // its BKTR patch with the base's RomFS, no external tool). Needs
 // the console's prod.keys: next to the package, in its parent folder, or already in the data root.
 static bool extract_nsp(const std::string &nsp, const std::string &update) {
@@ -716,10 +726,10 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
     if (keys.empty()) keys = find_prod_keys(dir);
     if (keys.empty()) {
         fprintf(stderr, "[launcher] no prod.keys found (looked next to %s, in the data folder, in yuzu/Eden/Ryujinx/Lockpick folders and under the home folder)\n", nsp.c_str());
-        set_job("The .nsp can't be opened without prod.keys", true,
-                "A .nsp is encrypted with your Switch's own keys, kept in a file named prod.keys, and SkywardRecomp found none "
-                "on this PC. Dump it from your own console with Lockpick_RCM, then choose it in the \"prod.keys (for a .nsp)\" row of this window, "
-                "or put it in the same folder as the .nsp. Not needed if you have the extracted exefs and romfs folders.");
+        set_job("The game package can't be opened without prod.keys", true,
+                "A .nsp or .xci is encrypted with your Switch's own keys, kept in a file named prod.keys, and SkywardRecomp found none "
+                "on this PC. Dump it from your own console with Lockpick_RCM, then choose it in the \"prod.keys\" row of this window, "
+                "or put it in the same folder as the package. Not needed if you have the extracted exefs and romfs folders.");
         return false;
     }
     char helper[1100], py[1100], script[1100];
@@ -770,8 +780,8 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
         }
         set_job("The game package didn't extract", true,
                 std::string(why[0] ? why : "The extractor stopped without saying why.") +
-                " The .nsp was " + nsp + (update.empty() ? "" : ", with the update " + update) + ", opened with " + keys +
-                ". Is the .nsp the base game 1.0.0 (not DLC), and the update, if any, the 1.0.1 one for it? "
+                " The package was " + nsp + (update.empty() ? "" : ", with the update " + update) + ", opened with " + keys +
+                ". Is it the base game 1.0.0 (not DLC), and the update, if any, the 1.0.1 one for it? "
                 "Also, is prod.keys from a console whose firmware is as new as the game's? The full log is extract.log in the "
                 "data folder; if it keeps happening, report it on GitHub with that file.");
         return false;
@@ -914,7 +924,7 @@ static void start_game_code_update(void) {
 }
 
 // RecompLauncher's setup step (main.c --prepare): the start screen's setup without a window. game: the player's copy
-// (a folder with the game files, or a base .nsp; NULL: the game files already set up, only the game code built again,
+// (a folder with the game files, or a base .nsp/.xci; NULL: the game files already set up, only the game code built again,
 // e.g. after an update); keys: their prod.keys (NULL: next to the package, as on the start screen). Progress as
 // "progress <0..1> <step>" lines on out. 0: ready to play; 1: it failed (why on out, details in the log); 2: no copy
 // given and none set up.
@@ -924,7 +934,7 @@ extern "C" int launcher_prepare(const char *root, const char *game, const char *
     g_keys_pick = keys ? keys : "";
     g_headless = true;
     if (g_src.empty() && !check_copied_files(g_root).empty()) {
-        fprintf(out, "No game files set up yet: pass your copy with --game <folder or .nsp>\n");
+        fprintf(out, "No game files set up yet: pass your copy with --game <folder or .nsp/.xci>\n");
         fflush(out);
         return 2;
     }
@@ -1206,6 +1216,9 @@ static int g_bg_w, g_bg_h;
 // of the title movie frame, and behind the setup page.
 static decltype(g_bg) g_art;
 static int g_art_w, g_art_h;
+// Render device kept for the Mods page's preview thumbnails, which are decoded and uploaded lazily on the render
+// thread the first time their row is drawn (see mods_tab_draw). Unused on the in-game menu path.
+static GpuDevice g_ui_dev;
 
 // The first frame at or after `at` seconds of a video, or a picture (at <= 0), as a texture.
 static void load_frame(GpuDevice dev, const std::string &path, double at, decltype(g_bg) &tex, int &tw, int &th) {
@@ -1283,61 +1296,396 @@ static void load_art(GpuDevice dev) {
     }
 }
 
-// ------------------------------------------------------------------ seeds
-static std::vector<std::string> list_seeds() {
-    std::vector<std::string> out;
-    if (DIR *d = opendir("rando")) {
-        while (struct dirent *e = readdir(d)) {
-            if (e->d_name[0] == '.') continue;
-            std::string dir = std::string("rando/") + e->d_name;
-            if (file_exists(dir + "/settings.json") && file_exists(dir + "/romfs")) out.push_back(e->d_name);
-        }
-        closedir(d);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
 // ------------------------------------------------------------------ screen
-static ImFont *g_font_title, *g_font_menu, *g_font_small;
-enum Page { MAIN, SETTINGS, SETUP, MODS };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm)
+static ImFont *g_font_title, *g_font_menu, *g_font_small, *g_font_big, *g_font_busy;
+enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the shell (in-game menu pages, Game Files, Build); SETUP: a refocus token
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
+static bool g_files_req;  // the next Settings draw opens the shell's Game Files page
 
-// The Mods state lives in mods.h so the launcher and the in-game menu show the same thing. A downloaded mod is never
-// bundled or executed by the UI.
+// The Mods page (browse, install, thumbnails) stays here: its thumbnails decode through load_frame below, which needs
+// this file's texture cache. The in-game menu draws it too (menu.mm declares mods_tab_draw).
+// The state lives in mods.h so both surfaces show the same thing. A downloaded mod is never bundled or executed by
+// the UI.
 ModsSource g_mods_source = {false};
 const char *mods_not_available() { return "Mods need network. Mods will appear here when available."; }
 
-// Browse-tab body, shared with the in-game menu's Mods tab (runtime/ui/menu.mm). No network yet: a greyed row shows
-// the layout without claiming a mod exists. The caller owns the surrounding frame and close/back handling.
+// Preview thumbnails: the mod manager downloads them into the cache on its worker thread; here the first sighting of
+// a row decodes the JPG and uploads one texture per mod. A per-frame budget keeps the first fill from stalling.
+struct ModThumb { int id; decltype(g_bg) tex; int w, h; };
+static std::vector<ModThumb> g_mod_thumbs;
+static ImTextureID mod_thumb(const ModsUiItem &m, int &tw, int &th, int &budget) {
+    tw = th = 0;
+    for (const auto &t : g_mod_thumbs)
+        if (t.id == m.id) {
+            tw = t.w, th = t.h;
+#ifdef __APPLE__
+            return (ImTextureID)(__bridge void *)t.tex;
+#else
+            return (ImTextureID)t.tex;
+#endif
+        }
+    if (budget <= 0 || !m.id) return 0;
+#ifdef __APPLE__
+    if (!g_ui_dev) return 0;  // (Vulkan uploads through the global context and needs no device)
+#endif
+    budget--;
+    char path[1200];
+    snprintf(path, sizeof path, "%s/cache/mods/thumbs/%d.jpg", rt_data_root(), m.id);
+    decltype(g_bg) tex{};
+    int w = 0, h = 0;
+    load_frame(g_ui_dev, path, 0, tex, w, h);
+    // While a download is still running the file may only be missing this frame, so don't record that as final.
+    if (w > 0 || !mods_manager_thumbs_pending()) g_mod_thumbs.push_back({m.id, tex, w, h});
+    tw = w, th = h;
+#ifdef __APPLE__
+    return (ImTextureID)(__bridge void *)tex;
+#else
+    return (ImTextureID)tex;
+#endif
+}
+
+// The player may install a mod they already have on disk; the same mapper takes it, so nothing is uploaded anywhere.
+static void SDLCALL picked_mod_file(void *user, const char *const *files, int) {
+    (void)user;
+    if (files && files[0]) mods_manager_install_local(files[0]);
+}
+
+// An install finished and the player hasn't been told yet.
+bool mods_note_pending() { return mods_manager_note_pending(); }
+
+// A toast in the corner when an install finishes: over the launcher, and over gameplay through the in-game overlay
+// (menu.mm calls this while a note is pending). It dismisses itself after a few seconds.
+static double g_mods_toast_until[MODS_UI_MAX_JOBS];
+extern "C" void mods_toast_draw(ImVec2 ds, ImFont *font, float sc) {
+    ModsSnapshot snap;
+    mods_manager_snapshot(&snap);
+    float w = fminf(ds.x * 0.32f, 240 * sc), h = 48 * sc, pad = 16 * sc;
+    float y = ds.y - 85 * sc - h;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    for (int i = 0; i < snap.jobs_n; i++) {
+        const ModsJobUi &j = snap.jobs[i];
+        if (!j.finished) continue;
+        if (g_mods_toast_until[j.slot] == 0.0) g_mods_toast_until[j.slot] = ImGui::GetTime() + 7.0;
+        double left = g_mods_toast_until[j.slot] - ImGui::GetTime();
+        if (left <= 0.0) {
+            mods_manager_dismiss(j.slot);
+            g_mods_toast_until[j.slot] = 0.0;
+            continue;
+        }
+        float a = fminf(1.0f, (float)left * 2.0f);  // fade in the last half second
+        ImU32 bg = PAL_A(PAL_PANEL_U32, (int)(245 * a));
+        ImU32 bd = j.ok ? PAL_A(PAL_OK, (int)(255 * a)) : PAL_A(PAL_ERR, (int)(255 * a));
+        ImVec2 p(ds.x - pad - w, y), q(p.x + w, p.y + h);
+        dl->AddRectFilled(p, q, bg, 7 * sc);
+        dl->AddRect(p, q, PAL_A(PAL_HAIRLINE_STRONG, (int)(255 * a)), 7 * sc, 0, 1 * sc);
+        dl->AddRectFilled(p, ImVec2(p.x + 2 * sc, q.y), bd, 1 * sc);
+        char line[256];
+        snprintf(line, sizeof line, "%s  %s", j.ok ? "Installed:" : "Install failed:", j.title);
+        dl->AddText(font, 0, ImVec2(p.x + 16 * sc, p.y + 10 * sc), PAL_A(PAL_TEXT, (int)(255 * a)), line);
+        const char *sub = j.ok ? "Restart the game to use it." : (j.err[0] ? j.err : "See the Mods page.");
+        dl->AddText(font, 0, ImVec2(p.x + 16 * sc, p.y + 30 * sc), PAL_A(PAL_TEXT2, (int)(225 * a)), sub);
+        y -= h + 10 * sc;
+    }
+}
+
+// Browse + Installed, shared by the launcher's Mods page and the in-game menu's Mods tab. Tables keep rows compact;
+// Browse is paginated and filterable by category; installs run in the background so the player can keep playing.
+// The Mods page is drawn in two ImGui contexts with separate font atlases: a launcher font pointer is invalid in
+// the in-game menu (PushFont asserts on a font that was never loaded there). Use the window's own font instead.
+static ImFont *mods_small_font(void) {
+    ImFont *f = g_font_small;
+    return f && f->ContainerAtlas == ImGui::GetIO().Fonts ? f : ImGui::GetFont();
+}
+
 void mods_tab_draw(float sc) {
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Browse");
-    ImGui::Spacing();
+    enum { PER_PAGE = 7 };
+    int thumb_budget = 3;  // (mod_thumb is #ifdef'd per backend below)
+    static bool inited = false;
+    if (!inited && rt_data_root()) {
+        mods_manager_init(rt_data_root());
+        mods_manager_refresh();  // first open: fetch the catalog, so Browse has a list without pressing Refresh
+        inited = true;
+    }
+    static int page = 0;  // 0 Browse, 1 Installed
+    static int browse_page = 0;
     static char mods_search[128] = "";
-    ImGui::InputTextWithHint("##mods_search", "Search", mods_search, sizeof mods_search);
-    if (!g_mods_source.available) {
-        ImGui::Spacing();
-        ImGui::TextWrapped("%s", mods_not_available());
-        ImGui::Spacing();
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float thumb = 64 * sc;
-        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + thumb, p.y + thumb), IM_COL32(70, 75, 95, 120), 6 * sc);
-        ImGui::Dummy(ImVec2(thumb, 0));
+    static std::string last_needle, cat_filter;
+    ModsSnapshot snap;
+    mods_manager_snapshot(&snap);
+    g_mods_source.available = snap.browse_n > 0;
+
+    // Tabs (with counts) on the left, Refresh on the right.
+    if (ImGui::Button(page == 0 ? "\xE2\x80\xBA Browse##tab" : "Browse##tab")) page = 0;  // › marks the active tab
+    ImGui::SameLine();
+    if (ImGui::Button((std::string("Installed (") + std::to_string(snap.installed_n) + ")##tab").c_str())) page = 1;
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 110 * sc);
+    ImGui::BeginDisabled(snap.busy);
+    if (ImGui::Button("Refresh##mods", ImVec2(104 * sc, 0))) mods_manager_refresh();
+    ImGui::EndDisabled();
+
+    if (snap.error[0]) ImGui::TextColored(PAL_ERR_V4, "%s", snap.error);
+    if (snap.busy) ImGui::TextWrapped("%s", snap.status);
+
+    // Running installs (if any): a compact line each, with progress and one Cancel for all.
+    bool any_running = false;
+    for (int i = 0; i < snap.jobs_n; i++)
+        if (!snap.jobs[i].finished) any_running = true;
+    if (any_running) {
+        ImGui::PushFont(mods_small_font());
+        for (int i = 0; i < snap.jobs_n; i++) {
+            const ModsJobUi &j = snap.jobs[i];
+            if (j.finished) continue;
+            float frac = j.total ? (float)((double)j.done / (double)j.total) : 0.0f;
+            ImGui::Text("%s  %s", j.title, j.status);
+            ImGui::ProgressBar(frac, ImVec2(-1, 12 * sc), j.total ? "" : j.status);
+        }
+        if (ImGui::Button("Cancel installs##mods")) mods_manager_cancel();
+        ImGui::PopFont();
+    }
+    // Finished installs stay as a notification until dismissed (the toast also dismisses them).
+    for (int i = 0; i < snap.jobs_n; i++) {
+        const ModsJobUi &j = snap.jobs[i];
+        if (!j.finished) continue;
+        if (j.ok)
+            ImGui::TextColored(PAL_OK_V4, "Installed: %s — restart the game to use it.", j.title);
+        else
+            ImGui::TextColored(PAL_ERR_V4, "Install failed: %s — %s", j.title,
+                               j.err[0] ? j.err : "see the Mods page");
         ImGui::SameLine();
-        ImGui::BeginGroup();
-        ImGui::TextDisabled("No mods loaded");
-        ImGui::TextDisabled("Mod list needs network");
-        ImGui::EndGroup();
-        ImGui::Spacing();
-        ImGui::BeginDisabled();
-        ImGui::Button("Install");
+        if (ImGui::SmallButton((std::string("Dismiss##note") + std::to_string(j.slot)).c_str()))
+            mods_manager_dismiss(j.slot);
+    }
+
+    if (page == 0) {
+        // Search, the local-file actions and the category filter on one row.
+        ImGui::SetNextItemWidth(ImGui::GetWindowWidth() * 0.34f);
+        ImGui::InputTextWithHint("##mods_search", "Search mods", mods_search, sizeof mods_search);
+        ImGui::SameLine();
+        static const SDL_DialogFileFilter mod_f[] = {{"Mod archives (zip, 7z, rar)", "zip;7z;rar"}};
+        if (ImGui::Button("Install from file…##mods"))
+            SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f, 1, NULL, false);
+        ImGui::SameLine();
+        if (ImGui::Button("Open folder##mods")) {
+            std::string dir = std::string(rt_data_root()) + "/mods";
+            mkdir(dir.c_str(), 0755);
+            SDL_OpenURL(("file:///" + dir).c_str());
+        }
+
+        std::string needle = mods_search;
+        for (char &c : needle) c = (char)tolower((unsigned char)c);
+        if (needle != last_needle) browse_page = 0, last_needle = needle;
+        // Categories present in the list, as filter chips.
+        std::vector<std::string> cats;
+        for (int i = 0; i < snap.browse_n; i++)
+            if (snap.browse[i].category[0]) cats.push_back(snap.browse[i].category);
+        std::sort(cats.begin(), cats.end());
+        cats.erase(std::unique(cats.begin(), cats.end()), cats.end());
+        if (!cats.empty()) {
+            auto chip = [&](const char *label, const std::string &value) {
+                bool on = cat_filter == value;
+                if (on) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
+                if (ImGui::SmallButton((std::string(label) + "##cat" + value).c_str())) {
+                    cat_filter = value, browse_page = 0;
+                }
+                if (on) ImGui::PopStyleColor();
+                ImGui::SameLine();
+            };
+            chip("All", "");
+            for (auto &c : cats) chip(c.c_str(), c);
+            ImGui::NewLine();
+        }
+        std::vector<int> hits;
+        for (int i = 0; i < snap.browse_n; i++) {
+            const ModsUiItem &m = snap.browse[i];
+            std::string title = m.title;
+            for (char &c : title) c = (char)tolower((unsigned char)c);
+            if (!needle.empty() && title.find(needle) == std::string::npos) continue;
+            if (!cat_filter.empty() && cat_filter != m.category) continue;
+            hits.push_back(i);
+        }
+        int pages = ((int)hits.size() + PER_PAGE - 1) / PER_PAGE;
+        if (pages < 1) pages = 1;
+        if (browse_page >= pages) browse_page = pages - 1;
+        if (browse_page < 0) browse_page = 0;
+        int first = browse_page * PER_PAGE, last = first + PER_PAGE;
+        if (last > (int)hits.size()) last = (int)hits.size();
+        // Download only the previews of the rows on screen (the manager dedupes the set).
+        if (!snap.busy && last > first) {
+            int ids[PER_PAGE];
+            for (int k = first; k < last; k++) ids[k - first] = snap.browse[hits[k]].id;
+            mods_manager_request_thumbs(ids, last - first);
+        }
+
+        if (!snap.browse_n && !snap.busy) {
+            ImGui::TextDisabled("Press Refresh to load mods from GameBanana, or install a file.");
+        } else if (hits.empty()) {
+            ImGui::TextDisabled("No mod matches that search or category.");
+        } else if (ImGui::BeginTable("##mods_table", 4,
+                                     ImGuiTableFlags_RowBg | ImGuiTableFlags_NoBordersInBody |
+                                         ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthFixed, 132 * sc);
+            ImGui::TableSetupColumn("Mod", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 130 * sc);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 170 * sc);
+            ImGui::TableHeadersRow();
+            for (int k = first; k < last; k++) {
+                const ModsUiItem &m = snap.browse[hits[k]];
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                int tw = 0, th = 0;
+                ImTextureID thumb = snap.busy ? 0 : mod_thumb(m, tw, th, thumb_budget);
+                if (thumb) ImGui::Image(thumb, ImVec2(120 * sc, 68 * sc));
+                else ImGui::TextDisabled("—");
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", m.title);
+                ImGui::PushFont(mods_small_font());
+                if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
+                ImGui::PopFont();
+                ImGui::TableNextColumn();
+                ImGui::PushFont(mods_small_font());
+                ImGui::TextDisabled("%s", m.category[0] ? m.category : "—");
+                ImGui::PopFont();
+                ImGui::TableNextColumn();
+                if (m.installed) {
+                    ImGui::TextColored(PAL_OK_V4, "Installed");
+                } else if (mods_manager_active(m.id)) {
+                    ImGui::TextDisabled("Installing…");
+                } else {
+                    if (ImGui::Button((std::string("Install##") + std::to_string(hits[k])).c_str(),
+                                      ImVec2(96 * sc, 0)))
+                        mods_manager_install(hits[k]);
+                }
+            }
+            ImGui::EndTable();
+        }
+
+        // Pagination: a gamepad only ever walks the rows on screen.
+        ImGui::BeginDisabled(browse_page <= 0);
+        if (ImGui::Button("< Prev##pg")) browse_page--;
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::Text("%d / %d  (%d mod%s)", browse_page + 1, pages, (int)hits.size(), hits.size() == 1 ? "" : "s");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(browse_page + 1 >= pages);
+        if (ImGui::Button("Next >##pg")) browse_page++;
+        ImGui::EndDisabled();
+    } else {
+        static ModsConflicts conf;
+        static int conf_n = -1;
+        static bool conf_dirty = true;
+        if (conf_dirty || conf_n != snap.installed_n) {
+            mods_conflicts(rt_data_root(), &conf);
+            conf_n = snap.installed_n, conf_dirty = false;
+        }
+        static bool only_conflicts;
+        static int sel;
+        static std::string armed;
+        static double armed_at;
+        ImGui::Checkbox("Conflicts only##mods", &only_conflicts);
+        ImGui::SameLine();
+        static const SDL_DialogFileFilter mod_f2[] = {{"Mod archives (zip, 7z, rar)", "zip;7z;rar"}};
+        if (ImGui::Button("Install from file...##mods2"))
+            SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f2, 1, NULL, false);
+        ImGui::TextDisabled("On/off, order and installs take effect when the game restarts.");
+        ImGui::Separator();
+        if (!snap.installed_n) {
+            ImGui::TextDisabled("No mods installed. Browse, or install a .zip from disk.");
+        } else {
+            if (sel >= snap.installed_n) sel = 0;
+            opt_begin("##installed", sc);
+            for (int i = 0; i < snap.installed_n; i++) {
+                const ModsUiItem &m = snap.installed[i];
+                int wins = 0, loses = 0;
+                for (int k = 0; k < conf.mods_n; k++)
+                    if (!strcmp(conf.mods[k].name, m.name)) wins = conf.mods[k].wins, loses = conf.mods[k].loses;
+                if (only_conflicts && !loses) continue;
+                ImGui::PushID(m.name);
+                bool en = m.enabled;
+                if (ImGui::Checkbox("##on", &en)) {
+                    mods_manager_toggle(m.name, en);
+                    conf_dirty = true;
+                }
+                ImGui::SameLine();
+                char val[96];
+                if (loses) snprintf(val, sizeof val, "%s  %d shared", m.type == MODS_TYPE_TEXTURES ? "Textures" : "Files", loses);
+                else snprintf(val, sizeof val, "%s", m.type == MODS_TYPE_TEXTURES ? "Textures" : "Files");
+                if (i == sel) opt_mark_next();
+                if (loses) opt_warn_next();
+                if (opt_action(m.title, val, loses ? "It loses shared files to a mod above it." : "Select for its order, folder and files.", false))
+                    sel = i;
+                ImGui::PopID();
+            }
+            opt_split();
+            if (sel < snap.installed_n) {
+                const ModsUiItem &m = snap.installed[sel];
+                ImGui::PushFont(mods_small_font());
+                ImGui::TextWrapped("%s", m.title);
+                ImGui::PopFont();
+                if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
+                bool en = m.enabled;
+                if (opt_toggle("Enabled", &en, true, "A turned-off mod is not read when the game starts.")) {
+                    mods_manager_toggle(m.name, en);
+                    conf_dirty = true;
+                }
+                if (opt_action("Move up", "", "Its files win over the mod below it.")) {
+                    mods_order_move(rt_data_root(), m.name, -1);
+                    conf_dirty = true;
+                }
+                if (opt_action("Move down", "", "Its files lose to the mod above it.")) {
+                    mods_order_move(rt_data_root(), m.name, 1);
+                    conf_dirty = true;
+                }
+                if (opt_action("Open folder", "", "Opens the mod's folder, as the emulators' Open Mod Data Location does.")) {
+                    char dir[1100];
+                    mods_installed_dir(rt_data_root(), m.name, dir, sizeof dir);
+                    mkdir(dir, 0755);
+                    SDL_OpenURL(("file:///" + std::string(dir)).c_str());
+                }
+                int wins = 0, loses = 0;
+                for (int k = 0; k < conf.mods_n; k++)
+                    if (!strcmp(conf.mods[k].name, m.name)) wins = conf.mods[k].wins, loses = conf.mods[k].loses;
+                char summary[64];
+                snprintf(summary, sizeof summary, "%d of %d files win", wins, wins + loses);
+                if (opt_action("Shared files", summary, "Paths another enabled mod also places. The higher mod wins.", true, loses > 0)) {
+                }
+                if (armed == m.name && ImGui::GetTime() - armed_at < 3.0) {
+                    if (opt_action("Remove: press again", "", "Deletes this mod's folder now.")) {
+                        mods_manager_remove(m.name);
+                        conf_dirty = true;
+                        armed.clear();
+                    }
+                } else if (opt_action("Remove", "", "Deletes the mod's folder. The game files are untouched.")) {
+                    armed = m.name, armed_at = ImGui::GetTime();
+                }
+                opt_section("Shared files");
+                int shown = 0;
+                for (int k = 0; k < conf.paths_n && shown < 40; k++) {
+                    const ModsConflictPath &cp = conf.paths[k];
+                    if (strcmp(cp.winner, m.name) && strcmp(cp.loser, m.name)) continue;
+                    bool win = !strcmp(cp.winner, m.name);
+                    ImGui::PushFont(mods_small_font());
+                    ImGui::TextColored(win ? PAL_ACCENT_V4 : PAL_DIM_V4, "%s %s", win ? "win " : "lose", cp.path);
+                    ImGui::PopFont();
+                    shown++;
+                }
+                if (!shown) ImGui::TextDisabled("No shared files.");
+            }
+            opt_split_end();
+        }
+#ifdef __APPLE__
+        for (int i = 0; i < snap.installed_n; i++)
+            if (snap.installed[i].type == MODS_TYPE_TEXTURES) {
+                ImGui::TextColored(PAL_WARN_V4,
+                                   "Texture packs need the Vulkan renderer; they don't load with Metal yet.");
+                break;
+            }
+#endif
     }
 }
 
 // A big menu line: gold + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
 static bool g_menu_small;  // sub pages: buttons in the small font
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), void (*save_data)(float));  // menu.mm
+bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, ImFont *font_caption, bool in_game, void (*prelaunch)(float), void (*save_data)(float), void (*files)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
 void menu_tabs_focus_tab(int id);
 extern int g_tab_request_ext;
@@ -1345,13 +1693,6 @@ extern "C" void menu_apply_window_requests(void *sdl_window);
 extern "C" void input_cursor_event(const SDL_Event *e);  // runtime/hle/input.c
 extern "C" bool input_cursor_hidden(void);
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
-// The Randomizer tab's Play / Play Now on the start screen (rando_tab.mm): start the game with that seed
-static std::string g_play_seed;
-static bool g_play_seed_req, g_play_pending;
-extern "C" void launcher_play_seed(const char *seed) {
-    g_play_seed = seed ? seed : "";
-    g_play_seed_req = true;
-}
 static float g_menu_gap = 0.35f;  // space under each item, in line heights
 
 // The first PLAY ever (settings.menu_tip_seen): a note on opening the SkywardRecomp menu in game (it isn't obvious),
@@ -1362,16 +1703,15 @@ static bool aspect_prompt(float s) {
     bool done = false;
     ImVec2 ds = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_DARK_V4(0.94f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 560 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * s, 24 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 7 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_V4);
     bool open = ImGui::BeginPopupModal("##aspect", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
     if (open) {
-        ImGui::SetWindowFontScale(1.25f);
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted("How would you like to play?");
         ImGui::Spacing();
@@ -1382,12 +1722,54 @@ static bool aspect_prompt(float s) {
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
         int pick = -1;
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("Authentic 16:9", ImVec2(bw, 44 * s))) pick = ASPECT_ORIGINAL;
+        if (ImGui::Button("Authentic 16:9", ImVec2(bw, 48 * s))) pick = ASPECT_ORIGINAL;
         ImGui::SameLine(0, gap);
-        if (ImGui::Button("Unlocked (fill the screen)", ImVec2(bw, 44 * s))) pick = ASPECT_UNLOCKED;
+        if (ImGui::Button("Unlocked (fill the screen)", ImVec2(bw, 48 * s))) pick = ASPECT_UNLOCKED;
         if (pick >= 0) {
             g_settings.aspect = pick;
             g_settings.aspect_asked = true;
+            settings_save();
+            ImGui::CloseCurrentPopup();
+            done = true;
+        }
+        ImGui::EndPopup();
+    }
+    return done;
+}
+
+// First PLAY ever, after the aspect question: the original look or Vivid (a matter of taste). Either answer also puts
+// the video settings at what this PC's GPU handles (Settings > Video > Apply recommended).
+static bool look_prompt(float s) {
+    bool done = false;
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 560 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * s, 24 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 7 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_V4);
+    bool open = ImGui::BeginPopupModal("##look", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (open) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted("How should the game look?");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Vivid deepens the mid-tones and makes dull colours richer. Original is the game's own look. "
+                            "Change it any time in Settings > Video > Screen filter.");
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        float bw = 300 * s, gap = 20 * s;
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
+        int pick = -1;
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Original", ImVec2(bw, 48 * s))) pick = 0;
+        ImGui::SameLine(0, gap);
+        if (ImGui::Button("Vivid", ImVec2(bw, 48 * s))) pick = 2;  // (g_screen_filters[2])
+        if (pick >= 0) {
+            g_settings.screen_filter = pick;
+            settings_apply_recommended(g_gpu_tier);
+            g_settings.look_asked = true;
             settings_save();
             ImGui::CloseCurrentPopup();
             done = true;
@@ -1401,16 +1783,15 @@ static bool menu_tip(float s) {
     bool go = false;
     ImVec2 ds = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_DARK_V4(0.94f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 560 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * s, 24 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 7 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_V4);
     bool open = ImGui::BeginPopupModal("##menutip", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
     if (open) {
-        ImGui::SetWindowFontScale(1.25f);
         // the controller's home button first (what players reach for: the PS button on a DualSense), the combo second
         static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
         static const char *const pad[] = {"Minus + Plus", "View + Menu", "Create + Options"};
@@ -1423,7 +1804,7 @@ static bool menu_tip(float s) {
         ImGui::Dummy(ImVec2(0, 14 * s));
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+        if (ImGui::Button("OK", ImVec2(180 * s, 48 * s)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
             ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
             g_settings.menu_tip_seen = true;
             settings_save();
@@ -1456,18 +1837,18 @@ static void draw_folder_example(float w) {
     w = fminf(w, fs * 15);
     float h = folder_example_height();
     ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
-    const ImU32 body = IM_COL32(14, 32, 66, 255), title = IM_COL32(26, 52, 100, 255), edge = IM_COL32(255, 255, 255, 38),
+    const ImU32 body = PAL_NAVY, title = PAL_NAVY_HI, edge = PAL_HAIRLINE,
                 text = PAL_TEXT, dim = PAL_DIM,
-                gold = PAL_ACCENT, gold_tab = IM_COL32(90, 170, 235, 255),
-                paper = IM_COL32(222, 234, 250, 255), fold = IM_COL32(140, 165, 205, 255),
-                select = IM_COL32(32, 84, 176, 255), text_sel = IM_COL32(250, 250, 255, 255);
-    dl->AddRectFilled(ImVec2(a.x, a.y + fs * 0.12f), ImVec2(b.x, b.y + fs * 0.22f), IM_COL32(0, 0, 0, 70), r);  // shadow
+                gold = PAL_ACCENT, gold_tab = PAL_ACCENT,
+                paper = PAL_TEXT2, fold = PAL_DIM,
+                select = PAL_NAVY_HI, text_sel = PAL_TEXT;
+    dl->AddRectFilled(ImVec2(a.x, a.y + fs * 0.12f), ImVec2(b.x, b.y + fs * 0.22f), PAL_BLACK_A(70), r);  // shadow
     dl->AddRectFilled(a, b, body, r);
     dl->AddRectFilled(a, ImVec2(b.x, a.y + bar), title, r, ImDrawFlags_RoundCornersTop);
-    dl->AddLine(ImVec2(a.x, a.y + bar), ImVec2(b.x, a.y + bar), IM_COL32(0, 0, 0, 90), 1.0f);
+    dl->AddLine(ImVec2(a.x, a.y + bar), ImVec2(b.x, a.y + bar), PAL_BLACK_A(90), 1.0f);
     dl->AddRect(a, b, edge, r, 0, 1.0f);
     // the title bar: three dots on the left, the folder it's in (a typical one) in the middle
-    static const ImU32 dots[] = {IM_COL32(120, 175, 235, 255), IM_COL32(120, 175, 235, 255), IM_COL32(120, 175, 235, 255)};
+    static const ImU32 dots[] = {PAL_ACCENT, PAL_ACCENT, PAL_ACCENT};
     float dr = fs * 0.21f, cy = a.y + bar * 0.5f;
     for (int i = 0; i < 3; i++) dl->AddCircleFilled(ImVec2(a.x + fs * 0.65f + i * fs * 0.62f, cy), dr, dots[i]);
     const char *t = "Documents";
@@ -1480,7 +1861,7 @@ static void draw_folder_example(float w) {
         float y = a.y + bar + pad + i * rh, my = y + rh * 0.5f;
         if (i == 0)  // the folder to choose: selected, as Finder shows it
             dl->AddRectFilled(ImVec2(a.x + fs * 0.25f, y), ImVec2(b.x - fs * 0.25f, y + rh), select, fs * 0.25f);
-        else if (i & 1) dl->AddRectFilled(ImVec2(a.x + 1, y), ImVec2(b.x - 1, y + rh), IM_COL32(255, 255, 255, 9));
+        else if (i & 1) dl->AddRectFilled(ImVec2(a.x + 1, y), ImVec2(b.x - 1, y + rh), PAL_WHITE_A(9));
         float x = a.x + fs * 0.5f + it.depth * fs * 1.25f;
         if (it.kind) {  // ▼ opened, ▶ closed
             float u = fs * 0.2f, cx = x + u;
@@ -1520,80 +1901,38 @@ static void draw_folder_example(float w) {
     ImGui::Dummy(ImVec2(w, h));
 }
 
-// Start-screen text: a soft drop shadow, then the text with a top-to-bottom colour gradient (top == bottom: flat)
-static void text_fx(ImDrawList *dl, ImFont *font, float size, ImVec2 p, ImU32 top, ImU32 bottom, const char *t,
-                    float shadow) {
-    if (shadow > 0)
-        for (float d : {shadow, shadow * 0.5f}) dl->AddText(font, size, ImVec2(p.x + d, p.y + d), IM_COL32(4, 8, 30, 110), t);
-    int v0 = dl->VtxBuffer.Size;
-    dl->AddText(font, size, p, top, t);
-    if (top == bottom) return;
-    float y0 = p.y + size * 0.2f, y1 = p.y + size * 0.85f;
-    for (int i = v0; i < dl->VtxBuffer.Size; i++) {
-        float f = (dl->VtxBuffer[i].pos.y - y0) / (y1 - y0);
-        f = f < 0 ? 0 : f > 1 ? 1 : f;
-        ImVec4 a = ImGui::ColorConvertU32ToFloat4(top), b = ImGui::ColorConvertU32ToFloat4(bottom);
-        dl->VtxBuffer[i].col = ImGui::ColorConvertFloat4ToU32(ImVec4(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
-                                                                     a.z + (b.z - a.z) * f, a.w + (b.w - a.w) * f));
-    }
-}
-
-// A four-point sparkle (PLAY's twinkle): k = 0..1 grows and fades it
-static void sparkle(ImDrawList *dl, ImVec2 c, float r, float k, float spin) {
-    if (k <= 0) return;
-    ImVec2 pts[8];
-    for (int i = 0; i < 8; i++) {
-        float a = spin + i * 3.14159265f / 4, rr = (i & 1 ? r * 0.22f : r) * k;
-        pts[i] = ImVec2(c.x + cosf(a) * rr, c.y + sinf(a) * rr);
-    }
-    dl->AddCircleFilled(c, r * 0.55f * k, IM_COL32(190, 230, 255, (int)(60 * k)));  // soft glow
-    dl->AddConvexPolyFilled(pts, 8, IM_COL32(235, 248, 255, (int)(235 * k)));
-}
-
 // split .. split_end: that part of the label in its own colour (PLAY's choice: Vanilla in vanilla cream)
 static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, const char *split = NULL, ImU32 col2 = 0,
-                      const char *split_end = NULL) {
+                      const char *split_end = NULL, ImU32 col_base = 0) {
     ImGui::PushFont(g_menu_small ? g_font_small : g_font_menu);
     ImGui::BeginDisabled(!enabled);
     ImVec2 at = ImGui::GetCursorScreenPos();
-    // (the ID from the label's fixed part: PLAY's changes with the seed shown, and a new ID loses the selection)
+    // (the ID from the label's fixed part: a label that changes would get a new ID and lose the selection)
     ImGui::PushID(label, split ? split : label + strlen(label));
     ImVec2 sz = ImGui::CalcTextSize(label);
     // (EnableNav: otherwise an InvisibleButton can't be reached with the d-pad / arrow keys - ImGui 1.91)
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the hover band shows the selection, no box)
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);  // (the hover band shows the selection, no box)
     bool clicked = ImGui::InvisibleButton("##b", ImVec2(sz.x + 40, sz.y + 6), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     bool hot = ImGui::IsItemFocused() || ImGui::IsItemHovered();
     ImGui::PopID();
     if (hovered) *hovered = hot;
-    ImU32 col = !enabled ? IM_COL32(170, 175, 200, 140) : hot ? PAL_ACCENT : IM_COL32(250, 250, 255, 255);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    if (hot && enabled) {  // a shadow band behind the item (like the version corner's), feathered, with a warm glow
-        float x0 = ImGui::GetWindowPos().x, x1 = at.x + sz.x * 0.75f, x2 = at.x + sz.x + sz.y * 3.5f;
-        float f = sz.y * 0.22f, y0 = at.y - f * 0.4f, y1 = y0 + f, y3 = at.y + sz.y + f * 0.2f, y2 = y3 - f;
-        ImU32 c = IM_COL32(6, 10, 34, 150), g = IM_COL32(120, 200, 255, 34), n = IM_COL32(6, 10, 34, 0), ng = IM_COL32(120, 200, 255, 0);
-        for (int pass = 0; pass < 2; pass++) {  // dark band, then the glow over it
-            ImU32 a = pass ? g : c, z = pass ? ng : n;
-            dl->AddRectFilledMultiColor(ImVec2(x0, y1), ImVec2(x1, y2), a, a, a, a);
-            dl->AddRectFilledMultiColor(ImVec2(x1, y1), ImVec2(x2, y2), a, z, z, a);
-            dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), z, z, a, a);  // (feathered top / bottom)
-            dl->AddRectFilledMultiColor(ImVec2(x1, y0), ImVec2(x2, y1), z, z, z, a);
-            dl->AddRectFilledMultiColor(ImVec2(x0, y2), ImVec2(x1, y3), a, a, z, z);
-            dl->AddRectFilledMultiColor(ImVec2(x1, y2), ImVec2(x2, y3), a, z, z, z);
-        }
-    }
-    ImU32 col_b = hot && enabled ? IM_COL32(90, 170, 245, 255) : col;
+    ImU32 col = !enabled ? PAL_OFF : col_base ? col_base : hot ? PAL_ACCENT : PAL_TEXT;    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (hot && enabled)
+        dl->AddRectFilled(at, ImVec2(at.x + sz.x + 40, at.y + sz.y + 6), PAL_WHITE_A(15), ImGui::GetStyle().FrameRounding);
+    if (enabled && ImGui::IsItemFocused())
+        dl->AddRect(at, ImVec2(at.x + sz.x + 40, at.y + sz.y + 6), PAL_ACCENT, ImGui::GetStyle().FrameRounding, 0, 2 * ImGui::GetIO().FontGlobalScale * 2);
     if (split && enabled) {
         std::string head(label, split - label);
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, head.c_str(), sz.y * 0.05f);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, col, head.c_str());
         std::string mid = split_end ? std::string(split, split_end - split) : std::string(split);
         ImVec2 p2(at.x + ImGui::CalcTextSize(label, split).x, at.y);
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), p2, col2, col2, mid.c_str(), sz.y * 0.05f);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p2, col2, mid.c_str());
         if (split_end)
-            text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + ImGui::CalcTextSize(label, split_end).x, at.y),
-                    col, col, split_end, sz.y * 0.05f);
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + ImGui::CalcTextSize(label, split_end).x, at.y),
+                        col, split_end);
     } else
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, label, enabled ? sz.y * 0.05f : 0);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, col, label);
     if (g_menu_gap >= 0) ImGui::Dummy(ImVec2(0, sz.y * g_menu_gap));  // line spacing
     else ImGui::SetCursorPosY(ImGui::GetCursorPosY() + sz.y * g_menu_gap);  // (tighter than the font's line height)
     ImGui::EndDisabled();
@@ -1635,14 +1974,14 @@ static std::string home_game_version(void) {
 static void draw_home_chip(const char *text, bool ready, float s) {
     ImGui::PushFont(g_font_small);
     ImVec2 at = ImGui::GetCursorScreenPos();
-    float pad = 12 * s, h = 28 * s;
-    float dot = h * 0.5f, w = ImGui::CalcTextSize(text).x + 2 * pad + dot;  // (a status dot, then the one line)
-    ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + h),
-                                              ready ? IM_COL32(32, 120, 190, 235) : IM_COL32(40, 64, 104, 230),
-                                              h * 0.5f);
-    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + pad + dot * 0.3f, at.y + h * 0.5f), h * 0.15f, ready ? PAL_OK : IM_COL32(250, 205, 125, 255));
-    ImGui::SetCursorScreenPos(ImVec2(at.x + pad + dot, at.y + (h - ImGui::GetFontSize()) * 0.5f));
-    ImGui::TextColored(ImVec4(1, 1, 1, 1), "%s", text);
+    float pad = 11 * s, h = 16 * s, dot = 4 * s;
+    float w = ImGui::CalcTextSize(text).x + 2 * pad + dot + 8 * s;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), PAL_A(PAL_PANEL_U32, 235), 3 * s);
+    dl->AddRect(at, ImVec2(at.x + w, at.y + h), PAL_HAIRLINE, 3 * s, 0, 1);
+    dl->AddCircleFilled(ImVec2(at.x + pad + dot * 0.5f, at.y + h * 0.5f), dot * 0.5f, ready ? PAL_OK : PAL_WARN);
+    ImGui::SetCursorScreenPos(ImVec2(at.x + pad + dot + 8 * s, at.y + (h - ImGui::GetFontSize()) * 0.5f));
+    ImGui::TextColored(PAL_TEXT_V4, "%s", text);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
     ImGui::PopFont();
 }
@@ -1650,20 +1989,16 @@ static void draw_home_chip(const char *text, bool ready, float s) {
 // The one dominant control: a large rounded button. menu_item keeps the existing mouse, keyboard
 // and gamepad activation; the rectangle only makes its weight match its importance.
 static bool draw_home_primary(const char *label, float s, bool *hovered, bool enabled) {
-    ImGui::PushFont(g_font_menu);
+    ImGui::PushFont(g_font_big);
     ImVec2 at = ImGui::GetCursorScreenPos();
-    float pad = 30 * s, h = 74 * s;
-    ImVec2 size(std::max(360 * s, ImGui::CalcTextSize(label).x + 2 * pad), h);
+    float pad = 20 * s, h = 48 * s;
+    ImVec2 size(std::max(240 * s, ImGui::CalcTextSize(label).x + 2 * pad), h);
     ImVec2 m = ImGui::GetIO().MousePos;
     bool hot = enabled && m.x >= at.x && m.x <= at.x + size.x && m.y >= at.y && m.y <= at.y + size.y;
     ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y),
-                                              !enabled ? PAL_SKY_OFF
-                                              : hot ? PAL_SKY_HI : PAL_SKY,
-                                              12 * s);
-    ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + size.x, at.y + size.y),
-                                        PAL_ACCENT_A(170), 12 * s, 0, 2 * s);
+                                              !enabled ? PAL_NAVY_HI : hot ? PAL_ACCENT : PAL_ACCENT_DIM, 3 * s);
     ImGui::SetCursorScreenPos(ImVec2(at.x + pad, at.y + (h - ImGui::GetFontSize()) * 0.5f));
-    bool clicked = menu_item(label, enabled, hovered);
+    bool clicked = menu_item(label, enabled, hovered, NULL, 0, NULL, PAL_NAVY);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + size.y));
     ImGui::PopFont();
     return clicked;
@@ -1722,7 +2057,7 @@ static bool launcher_pad_event(const SDL_Event &e) {
     }
 }
 
-// Returns when PLAY is chosen (seed stored in g_settings.rando_seed); QUIT exits.
+// Returns when PLAY is chosen; QUIT exits.
 // Settings' first tab, on the start screen only: the extracted game files (size, delete) and the user's own Switch
 // fonts (import / back to the substitute)
 // Open a folder in Finder / Explorer (relative paths are in the data root, the working directory)
@@ -1749,7 +2084,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
     float sc = ds.y / 1080.0f;
     ImDrawList *fg = ImGui::GetForegroundDrawList();
     ImVec2 o = ImGui::GetMainViewport()->Pos;
-    if (!g_auto_update) fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 170));  // (an update: plain)
+    if (!g_auto_update) fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), PAL_BLACK_A(170));  // (an update: plain)
     float f = test_busy && g_prep_frac < 0 ? 0.42f : prep_wait && g_prep_frac < 0 ? 0.99f : extract_progress();
     // (while the game code is built: what's happening, on whose files - runtime/gamebuild.c)
     bool preparing = g_prep_frac >= 0 || prep_wait, recompiling = g_build_frac >= 0 && !preparing;
@@ -1771,7 +2106,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
     fg->AddRect(a, b, PAL_ACCENT_A(140), 14 * sc, 0, 1.5f * sc);
     fg->AddText(g_font_menu, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + 36 * sc), PAL_ACCENT, title);
     ImVec2 ba(a.x + 48 * sc, a.y + bar_y), bb(b.x - 48 * sc, a.y + bar_y + 24 * sc);
-    fg->AddRectFilled(ba, bb, IM_COL32(255, 255, 255, 25), 12 * sc);
+    fg->AddRectFilled(ba, bb, PAL_WHITE_A(25), 12 * sc);
     if (f > 0) fg->AddRectFilled(ba, ImVec2(ba.x + (bb.x - ba.x) * f, bb.y), PAL_ACCENT, 12 * sc);
     char line[200];
     if (preparing) snprintf(line, sizeof line, "%d%%", (int)(f * 100));  // (the title says it)
@@ -1787,7 +2122,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
     if (recompiling) {  // Shader preparation has its own Skip action; cancellation only stops the game-code build.
         ImVec2 ca((a.x + b.x) * 0.5f - 150 * sc, b.y - 66 * sc), cb(ca.x + 300 * sc, ca.y + 44 * sc);
         bool hover = !g_cancel_build && ImGui::IsMouseHoveringRect(ca, cb, false);
-        fg->AddRectFilled(ca, cb, hover ? IM_COL32(40, 90, 160, 255) : IM_COL32(24, 52, 100, 255), 8 * sc);
+        fg->AddRectFilled(ca, cb, hover ? PAL_NAVY_HI : PAL_NAVY, 8 * sc);
         const char *cancel = g_cancel_build ? "Cancelling..." : "Cancel";  // (B / Circle and Esc too)
         ImVec2 cs = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, cancel);
         fg->AddText(g_font_small, sfs, ImVec2((ca.x + cb.x - cs.x) * 0.5f, (ca.y + cb.y - cs.y) * 0.5f),
@@ -1817,7 +2152,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
         ImVec2 ys = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, yes), ns = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, no);
         float bw = fmaxf(ys.x, ns.x) + 64 * sc, bh = line_h + 20 * sc, gap = 24 * sc;
         float qw = fminf(fmaxf(qs.x, 2 * bw + gap) + 96 * sc, ds.x - 32 * sc), qh = 40 * sc + line_h + 32 * sc + bh + 36 * sc;
-        fg->AddRectFilled(a, b, IM_COL32(0, 0, 0, 120), 14 * sc);  // (the bar behind it dimmed)
+        fg->AddRectFilled(a, b, PAL_BLACK_A(120), 14 * sc);  // (the bar behind it dimmed)
         ImVec2 qa(o.x + (ds.x - qw) * 0.5f, o.y + (ds.y - qh) * 0.5f), qb(qa.x + qw, qa.y + qh);
         fg->AddRectFilled(qa, qb, PAL_NAVY, 14 * sc);
         fg->AddRect(qa, qb, PAL_ACCENT_A(200), 14 * sc, 0, 1.5f * sc);
@@ -1970,7 +2305,7 @@ static void data_folder_popup(float s) {
             close = ImGui::Button("Cancel", bw) || esc;
         } else {
             bool room = t.free >= t.need;
-            ImGui::Text("Move your saves, seeds, settings and game files (%.1f GB) there, or start fresh?", t.bytes / 1e9);
+            ImGui::Text("Move your saves, settings and game files (%.1f GB) there, or start fresh?", t.bytes / 1e9);
             if (!room) ImGui::TextColored(red, "Not enough free space there to move them (%.1f GB free).", t.free / 1e9);
             ImGui::Spacing();
             ImGui::BeginDisabled(!room);
@@ -2012,12 +2347,16 @@ static void data_folder_popup(float s) {
 
 static bool g_files_deleted;  // set here: the start screen goes back to setting the game files up
 static void prelaunch_tab(float sc) {
-    const ImVec4 gold(0.93f, 0.76f, 0.33f, 1);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * sc);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, PAL_HAIRLINE);
     auto heading = [&](const char *t) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(gold, "%s", t);
+        ImGui::PushFont(g_ui_caption ? g_ui_caption : g_font_small);
+        ImGui::TextColored(PAL_DIM_V4, "%s", t);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + 2 * sc),
+                                            ImVec2(ImGui::GetWindowPos().x + ImGui::GetContentRegionAvail().x,
+                                                   ImGui::GetCursorScreenPos().y + 2 * sc), PAL_HAIRLINE, 1);
         ImGui::PopFont();
-        ImGui::Separator();
         ImGui::Spacing();
     };
     heading("Game files");
@@ -2038,7 +2377,7 @@ static void prelaunch_tab(float sc) {
         ImGui::TextColored(PAL_WARN_V4, "Are you sure?");
         ImGui::PopFont();
         ImGui::Text("This deletes SkywardRecomp's copy of the game files (%.1f GB).", gb);
-        ImGui::TextDisabled("Saves, seeds and settings are kept. Your own game files aren't touched.");
+        ImGui::TextDisabled("Saves and settings are kept. Your own game files aren't touched.");
         if (rt_dev_mode()) {  // (a source checkout: the files are the project's own extracted/)
             bool abs = !g_root.empty() && (g_root[0] == '/' || (g_root.size() > 1 && g_root[1] == ':'));
             std::string where = abs ? g_root : std::string(rt_data_root()) + "/" + g_root;
@@ -2071,7 +2410,8 @@ static void prelaunch_tab(float sc) {
     if (ImGui::Button("Change...")) choose_data_folder();
     ImGui::EndDisabled();
     if (fixed) ImGui::SameLine(), ImGui::TextDisabled("%s", fixed);
-    ImGui::Spacing();
+    static const bool kShowGameFont = false;  // (the person: hide the importer, keep the code path)
+    if (kShowGameFont) {
     ImGui::Spacing();
     heading("Game font");
     import_fonts();
@@ -2093,6 +2433,9 @@ static void prelaunch_tab(float sc) {
         ImGui::SameLine();
         if (ImGui::Button("Use substitute font")) remove_fonts();
     }
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 // SKY-32 status checklist rows. These read the same checks as the rest of the
@@ -2245,18 +2588,29 @@ static void draw_status_checklist(const std::string &status, bool busy, float x0
 static void save_data_ui(float sc, bool busy) {
     if (!busy) {
         opt_section("Save data");
+        {
+            SaveBackup last;
+            char when[32] = "";
+            if (save_backup_list(rt_data_root(), &last, 1) > 0) {
+                time_t t = (time_t)last.when;
+                strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&t));
+                ImGui::TextDisabled("Last backup: %s%s", when, strstr(last.name, "-auto") ? " (auto)" : "");
+            } else {
+                ImGui::TextDisabled("No backups yet.");
+            }
+        }
         char why[512] = "", made[64] = "";
         static char msg[512];
         static bool bad;
         static double msg_at;  // (when the result was set: a success shows for a while, then goes)
-        static bool pop_result;  // (a pop-up says how the action went: the banner alone was easy to miss)
         static bool pop_ask;     // (the pop-up that asks before a restore)
-        static std::string ask_name, ask_when, ask_size;
+        static bool pop_del;     // (the pop-up that asks before a backup is deleted)
+        static std::string ask_name, ask_when, ask_size, del_name, del_when;
         auto report = [&](bool ok, const char *done, const char *err, bool popup = true) {
             bad = !ok;
             snprintf(msg, sizeof msg, "%s", ok ? done : (err && *err ? err : done));
             msg_at = ImGui::GetTime();
-            if (popup) pop_result = true;
+            (void)popup;
         };
         std::string picked_dir;
         pthread_mutex_lock(&g_lock);
@@ -2290,7 +2644,7 @@ static void save_data_ui(float sc, bool busy) {
         ImGui::TextDisabled("Saves: %s/save", rt_data_root());
         ImGui::PopTextWrapPos();
         ImGui::PopFont();
-        if (opt_action("Back up now", "", "Copies your saves (and each randomizer seed's) to the backups "
+        if (opt_action("Back up now", "", "Copies your saves to the backups "
                        "folder. An unchanged save is not backed up twice; the newest 20 are kept.", true)) {
             bool ok = save_backup_create(rt_data_root(), made, sizeof made, why, sizeof why);
             if (ok) set_job("Saves backed up."); else set_job("Could not back up the saves.", true, why);
@@ -2403,6 +2757,10 @@ static void save_data_ui(float sc, bool busy) {
                     ImGui::TextUnformatted(size);
                     ImGui::TableSetColumnIndex(3);
                     if (ImGui::SmallButton("Restore")) ask();
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Delete")) {
+                        del_name = list[i].name, del_when = when, pop_del = true;
+                    }
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -2427,7 +2785,7 @@ static void save_data_ui(float sc, bool busy) {
         ImVec2 mid(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
         float pw = std::min(520.f * sc, vp->Size.x * 0.9f);
         if (pop_ask) ImGui::OpenPopup("Restore saves?##sd"), pop_ask = false;
-        else if (pop_result) ImGui::OpenPopup("Save data##sd"), pop_result = false;
+        else if (pop_del) ImGui::OpenPopup("Delete this backup?##sd"), pop_del = false;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * sc, 20 * sc));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * sc);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10 * sc, 12 * sc));
@@ -2460,16 +2818,24 @@ static void save_data_ui(float sc, bool busy) {
         }
         ImGui::SetNextWindowPos(mid, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(pw, 0));
-        if (ImGui::BeginPopupModal("Save data##sd", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::BeginPopupModal("Delete this backup?##sd", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::PushFont(g_font_menu);
-            ImGui::TextColored(bad ? PAL_ERR_V4 : PAL_OK_V4, "%s", bad ? "That did not work" : "Done");
+            ImGui::TextColored(PAL_WARN_V4, "Delete this backup?");
             ImGui::PopFont();
             ImGui::PushTextWrapPos(pw - 24 * sc);
-            ImGui::TextUnformatted(msg);
+            ImGui::Text("The backup of %s.", del_when.c_str());
+            ImGui::TextDisabled("Your saves are not touched. Other backups stay.");
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
-            if (ImGui::Button("OK", ImVec2(150 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+            bool go = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if (ImGui::Button("Delete", ImVec2(150 * sc, 0))) go = true;
+            ImGui::SameLine();
             ImGui::SetItemDefaultFocus();
+            if (ImGui::Button("Cancel", ImVec2(150 * sc, 0))) cancel = true;
+            if (go) {
+                report(save_backup_delete(rt_data_root(), del_name.c_str(), why, sizeof why), "Backup deleted.", why, false);
+                ImGui::CloseCurrentPopup();
+            } else if (cancel) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar(3);
@@ -2477,6 +2843,370 @@ static void save_data_ui(float sc, bool busy) {
 }
 
 static void save_data_tab(float sc) { save_data_ui(sc, false); }
+
+static void setup_page(float sc, bool busy, std::string &status) {  // the Game Files page (shell)
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    bool typing = ui_text_busy();
+    ImGui::Spacing();
+
+    pthread_mutex_lock(&g_lock);
+    std::string src = g_src, job = g_job, job_hint = g_job_hint, found = g_found, job_tech = g_job_tech, upick = g_update_pick, kpick = g_keys_pick;
+    bool failed = g_job_failed;
+    int job_kind = g_job_kind;
+    bool scan_base = g_scan_base, scan_update = g_scan_update, scan_keys = g_scan_keys, scan_nsp = g_scan_nsp;
+    static bool prev_busy;
+    if (busy != prev_busy) g_copied_ok = -1;  // (a setup just ran or ended)
+    prev_busy = busy;
+    int copied_ok = g_copied_ok;
+    pthread_mutex_unlock(&g_lock);
+    if (copied_ok < 0) {  // once per pick / setup, not every frame
+        copied_ok = check_copied_files(g_root).empty();
+        pthread_mutex_lock(&g_lock);
+        g_copied_ok = copied_ok;
+        pthread_mutex_unlock(&g_lock);
+    }
+    bool ready = status.empty() && !busy;  // (set up: the window offers to delete them)
+    static double files_gb = -1;
+    // chosen: "Selected" with a green check (long paths ran over the label); the path is in the
+    // explanation, and choosing again opens the picker again
+    std::string src_v = src.empty() ? "Choose..." : "Selected";
+    auto check_left_of_value = [&](bool chosen, const std::string &v) {
+        if (!chosen) return;
+        ImVec2 rb = ImGui::GetItemRectMax(), ra = ImGui::GetItemRectMin();
+        float fs = ImGui::GetFontSize(), vw = ImGui::CalcTextSize(v.c_str()).x;
+        float x = rb.x - 16 * sc - vw - fs * 0.95f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
+        ImU32 g = PAL_OK;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(x, cy), ImVec2(x + u * 0.35f, cy + u * 0.35f), g, fs * 0.11f);
+        dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
+    };
+    // two sentences at most; the version is under Advanced details, the folder picture under "Show example"
+    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp/.xci package. "
+                              "Then set it up once: it copies and compiles what SkywardRecomp needs.";
+    const std::string &job_line = job;
+
+    opt_begin("##files", sc);
+    if (!ready) {
+        opt_section("Your game");
+        if (busy) opt_disable_next();
+        static const SDL_DialogFileFilter nsp_f[] = {{"Switch package", "nsp"}, {"All files", "*"}};
+        static const SDL_DialogFileFilter keys_f[] = {{"Switch keys", "keys"}, {"All files", "*"}};
+        // One picker for the whole set: the scan fills the checklist below and we ask only for what it
+        // could not find.
+        if (opt_action("Choose Game Files", src_v.c_str(), src_d.c_str(), true))
+            SDL_ShowOpenFolderDialog(picked, NULL, g_launcher_win, NULL, false);
+        check_left_of_value(!src.empty(), src_v);
+
+        auto base_name = [](const std::string &path) {
+            size_t i = path.find_last_of("/\\");
+            return i == std::string::npos ? path : path.substr(i + 1);
+        };
+        const bool is_nsp = picked_nsp_package();  // (SKY-34's rule: only a package (.nsp/.xci) needs prod.keys, its update is optional)
+        const std::string key_file = detected_key_file();
+        const bool have_files = scan_base || copied_ok;
+        const bool have_update = scan_update || !upick.empty();
+        if (!src.empty()) {  // the scan's checklist: one line each, the result coloured
+            auto check = [&](const char *name, const char *val, bool good, bool bad) {
+                ImGui::TextColored(PAL_DIM_V4, "%s", name);
+                ImGui::SameLine(ImGui::GetFontSize() * 7);
+                ImGui::TextColored(good ? PAL_OK_V4 : bad ? PAL_WARN_V4 : PAL_DIM_V4, "%s", val);
+            };
+            check("Game files", have_files ? "Found" : "Missing", have_files, !have_files);
+            check("Update 1.0.1", have_update ? "Found" : "Not chosen (optional)", have_update, false);
+            if (is_nsp) check("prod.keys", key_file.empty() ? "Missing" : "Found", !key_file.empty(), key_file.empty());
+            if (!have_files)
+                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp/.xci.");
+        }
+        if (!src.empty() && have_files && update_field_applies()) {  // optional: never blocks Set up
+            std::string upd_v = upick.empty() ? "Choose..." : base_name(upick);
+            if (busy) opt_disable_next();
+            if (opt_action("Choose update (optional)", upd_v.c_str(), "Optional. Adds version 1.0.1 over the base game; 1.0.0 works too.", true))
+                SDL_ShowOpenFileDialog(picked_update, NULL, g_launcher_win, nsp_f, 2, NULL, false);
+            check_left_of_value(!upick.empty(), upd_v);
+        }
+        if (!src.empty() && is_nsp) {  // (stays visible once found, to show and change it)
+            std::string keys_v = key_file.empty() ? "Choose..." : "Key file detected";
+            if (busy) opt_disable_next();
+            if (opt_action("Choose prod.keys", keys_v.c_str(), "Only needed for a .nsp/.xci package: your prod.keys, if it is not next to the package.", true))
+                SDL_ShowOpenFileDialog(picked_keys, NULL, g_launcher_win, keys_f, 2, NULL, false);
+            check_left_of_value(!key_file.empty(), keys_v);
+        }
+        // ONE big primary button; it looks enabled as soon as there is something to set up
+        {
+            const bool can = !busy && !(src.empty() && !copied_ok);
+            const bool resume = !busy && src.empty() && resumable_build();
+            const char *bl = busy ? "Working..." : resume ? "Resume Game Code" : "Set Up Game";
+            ImGui::Dummy(ImVec2(0, 8 * sc));
+            ImGui::PushFont(g_font_menu);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14 * sc);
+            ImGui::PushStyleColor(ImGuiCol_Button, can ? ImGui::ColorConvertU32ToFloat4(PAL_ACCENT_DIM) : ImGui::ColorConvertU32ToFloat4(PAL_A(PAL_ACCENT_DIM, 200)));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(can ? PAL_ACCENT : PAL_A(PAL_ACCENT_DIM, 200)));
+            ImGui::PushStyleColor(ImGuiCol_Border, PAL_ACCENT_V4);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, can ? 2 * sc : 0);
+            if (ImGui::Button(bl, ImVec2(-1, 78 * sc)) && can) {
+                pthread_mutex_lock(&g_lock);
+                g_busy = true;
+                pthread_mutex_unlock(&g_lock);
+                pthread_t t;
+                pthread_create(&t, NULL, extract_thread, NULL);
+                pthread_detach(t);
+            }
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(3);
+            ImGui::PopFont();
+        }
+        files_gb = -1;  // (re-measured after a setup)
+    } else {
+        // DELETE: frees SkywardRecomp's copy (runtime/paths.c removes only what the setup made, only inside
+        // the data root). Saves, settings and the user's own files stay.
+        if (files_gb < 0) files_gb = rt_game_files_size(g_root.c_str()) / 1e9;
+        char gb[32];
+        snprintf(gb, sizeof gb, "%.1f GB", files_gb);
+        opt_section("Game files");
+        if (!g_confirm_delete) {
+            if (opt_action("Delete game files", gb, "Frees the space SkywardRecomp's copy of the game files takes. "
+                           "Saves and settings are kept, and your own game files aren't touched: you can "
+                           "set the game files up again from them.", true))
+                g_confirm_delete = true;
+        } else {
+            if (opt_action("Yes, delete them", gb, "Deletes the extracted game files now.", true)) {
+                stop_background_prep();
+                bool ok = rt_remove_game_files(g_root.c_str());
+                game_files_changed();
+                status = check_game_files(g_root);
+                if (ok) set_job("Game files deleted.");
+                else set_job("Couldn't delete the game files", true, "They aren't in SkywardRecomp's data folder, "
+                             "so they were left alone.");
+                if (!status.empty()) g_bg = 0;
+                g_confirm_delete = false, files_gb = -1;
+            }
+            if (opt_action("Cancel", "", "Keeps the game files.", true)) g_confirm_delete = false;
+        }
+    }
+    ImGui::Dummy(ImVec2(0, 6 * sc));
+    if (ImGui::CollapsingHeader("More")) {  // storage, build cache and saves: not part of the first run
+    {  // where all of it is kept: another folder (a bigger drive)
+        const char *fixed = rt_data_root_fixed();
+        std::string d = std::string("Where SkywardRecomp keeps game files, saves and settings.\n\n") +
+                        rt_data_root() + (fixed ? std::string("\n\n") + fixed : "");
+        opt_section("Storage");
+        if (busy || fixed) opt_disable_next();
+        if (opt_action("Data folder", "Change...", d.c_str(), true)) choose_data_folder();
+    }
+    bool code_rebuild = check_copied_files(g_root).empty() && gamebuild_available();
+    if (!busy && (has_build_cache() || code_rebuild || status.empty())) {
+        opt_section("Build cache");
+        if (code_rebuild && opt_action("Rebuild game code", "", "Builds the game code again from the game files. "
+                                       "Pieces that didn't change are reused.", true)) {
+            char why[512] = "";
+            g_build_cache_changed = true;
+            if (build_cache_rebuild(g_root.c_str(), why, sizeof why)) start_game_code_update();
+            else set_job("Could not rebuild the game code.", true, why);
+        }
+        if (status.empty()) {
+            if (g_bg_prep) opt_disable_next();  // (its growth would be saved again by this process)
+            if (opt_action("Rebuild shader cache", g_bg_prep ? "Preparing..." : "", "Removes the saved shader "
+                           "cache and restarts SkywardRecomp to prepare the shaders again.", true)) {
+                stop_background_prep();
+                settings_save();
+                shader_cache_freeze();  // (Windows: this process waits out the restarted one, its saver alive)
+                for (const char *f : {"cache/vk_pipelines.bin", "cache/vk_pipelines.bin.tag",
+                                      "cache/shaders.metalarchive", "cache/shaders.metalarchive.tag"})
+                    remove(f);  // (relative to the data folder: the working directory)
+                plat_remove_tree("cache/spirv");
+                fprintf(stderr, "[launcher] shader cache removed: restarting\n");
+                rt_paths_restart();
+                set_job("Shader cache removed.", true, "Start SkywardRecomp again to prepare the shaders.");
+            }
+        }
+        if (has_build_cache() && opt_action("Clear build cache", "", "Removes the saved game-code build files. "
+                                            "The next setup compiles everything again.", true)) {
+            char why[512] = "";
+            g_build_cache_changed = true;
+            if (build_cache_clear(g_root.c_str(), why, sizeof why)) set_job("Build cache cleared.");
+            else set_job("Could not clear the build cache.", true, why);
+        }
+    }
+    if (!busy) {
+    save_data_ui(sc, busy);
+    char why[512] = "";  // (the emulator rows below use it)
+    std::string emu_pick;
+        pthread_mutex_lock(&g_lock);
+        emu_pick.swap(g_emu_pick);
+        pthread_mutex_unlock(&g_lock);
+        if (!emu_pick.empty()) {
+            snprintf(g_emu_dir, sizeof g_emu_dir, "%s", emu_pick.c_str());
+            if (emu_scan(g_emu_dir) <= 0)
+                set_job("No save of the game there: start it once in the emulator and save.", true);
+        }
+        if (opt_action("Import from emulator...", "", "Copies an emulator's save into SkywardRecomp.", false)) {
+            g_emu_import = true;
+            SDL_ShowOpenFolderDialog(picked_emu, NULL, g_launcher_win, "Select the emulator's save folder", false);
+        }
+        if (opt_action("Export to emulator...", "", "Copies your save into an emulator's folder.", false)) {
+            g_emu_import = false;
+            SDL_ShowOpenFolderDialog(picked_emu, NULL, g_launcher_win, "Select the emulator's save folder", false);
+        }
+        for (int i = 0; i < g_emu_count; ++i) {
+            SaveEmuHit h = g_emu_hits[i]; // by value: the scan buffer is reused on refresh
+            char label[128], value[64] = "";
+            snprintf(label, sizeof label, "%s %s", g_emu_import ? "Import from" : "Export to", h.display);
+            time_t t = (time_t)h.when;
+            struct tm *lt = localtime(&t);
+            if (h.when > 0 && lt) strftime(value, sizeof value, "%Y-%m-%d %H:%M", lt);
+            else snprintf(value, sizeof value, "%s", g_emu_import ? " <" : " >");
+            const char *desc = g_emu_import
+                ? "Copies this emulator's save into SkywardRecomp. Your current saves are backed up first."
+                : "Copies your save into this emulator. Its save is backed up first (backups folder).";
+            if (opt_action(label, value, desc, false)) {
+                g_sb_confirm = std::string(g_emu_import ? "import:" : "export:") + h.path;
+                g_emu_pending = h;
+            }
+        }
+        bool emu_asking = g_sb_confirm.rfind("import:", 0) == 0 || g_sb_confirm.rfind("export:", 0) == 0;
+        if (emu_asking && opt_action("Yes, continue", "", g_emu_import
+                ? "Replaces your current saves. They are backed up first."
+                : "Overwrites the emulator's save. It is backed up first.", false)) {
+            g_sb_confirm.clear();
+            char running[48] = "", hint[128], saved[64] = "";
+            if (save_emu_running(running, sizeof running)) {
+                snprintf(hint, sizeof hint, "Close %s first.", running);
+                set_job(hint, true, "The emulator may overwrite the save while it runs.");
+            } else if (g_emu_import) {
+                if (save_backup_import(rt_data_root(), g_emu_pending.path, why, sizeof why)) {
+                    snprintf(saved, sizeof saved, "Save imported from %s.", g_emu_pending.display);
+                    set_job(saved);
+                    emu_scan(g_emu_dir);
+                } else set_job("Could not import the save.", true, why);
+            } else {
+                if (save_emu_export(rt_data_root(), g_emu_pending.path, g_emu_pending.emu,
+                                    saved, sizeof saved, why, sizeof why)) {
+                    char msg[96];
+                    snprintf(msg, sizeof msg, "Save exported to %s.", g_emu_pending.display);
+                    set_job(msg);
+                    emu_scan(g_emu_dir);
+                } else set_job("Could not export the save.", true, why);
+            }
+        }
+    }
+    }  // More
+    if (!job_line.empty()) {  // the current step / result
+        ImGui::Dummy(ImVec2(0, 14 * sc));
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(failed ? PAL_ERR_V4 : busy ? PAL_ACCENT_V4
+                                  : PAL_OK_V4, "%s", job_line.c_str());
+        if (failed && !job_hint.empty())  // (what to do next, in the rows' own text colour)
+            ImGui::TextColored(PAL_TEXT2_V4, "%s", job_hint.c_str());
+        if (failed && job_kind && !busy) {  // a setup failure: one primary action, the raw reason collapsed
+            ImGui::Dummy(ImVec2(0, 6 * sc));
+            // (the same picker as the Game files folder row; no new modal)
+            if (ImGui::Button("Choose Another Folder")) SDL_ShowOpenFolderDialog(picked, NULL, g_launcher_win, NULL, false);
+            if (!job_tech.empty()) {
+                ImGui::Dummy(ImVec2(0, 4 * sc));
+                if (ImGui::CollapsingHeader("Technical details"))  // (collapsed by default)
+                    ImGui::TextColored(PAL_DIM_V4, "%s", job_tech.c_str());
+            }
+        }
+        ImGui::PopTextWrapPos();
+    } else if (!busy && !status.empty() && status != "No game files yet") {
+        // (no setup run yet this session: why the game files on disk can't be played - an incomplete copy
+        // opens this window instead of crashing on Play)
+        ImGui::Dummy(ImVec2(0, 14 * sc));
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(PAL_ERR_V4, "%s", status.c_str());
+        ImGui::TextColored(PAL_TEXT2_V4, "%s", status_hint(status));
+        ImGui::PopTextWrapPos();
+    } else if (ready && files_changed(g_root)) {  // (playable, but a damaged or changed file: #391)
+        ImGui::Dummy(ImVec2(0, 14 * sc));
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(PAL_WARN_V4, "%s", CHANGED_HEAD);
+        ImGui::TextColored(PAL_TEXT2_V4, "%s", CHANGED_HINT);
+        ImGui::PopTextWrapPos();
+    }
+    if (!ready && g_onedrive > 0 && !g_settings.onedrive_kept) {  // (before the copy is the time to move)
+        ImGui::Dummy(ImVec2(0, 14 * sc));
+        int r = onedrive_notice(1.5f * sc, ImGui::GetContentRegionAvail().x, false);
+        if (r == 1) onedrive_keep();
+        else if (r == 2) choose_data_folder();
+    }
+    if (ready) opt_end();
+    else {  // before the setup: under the description, what the folder to choose looks like, and the hint
+        opt_split();
+        opt_desc_text();
+        float fs = ImGui::GetFontSize(), ew = fminf(ImGui::GetContentRegionAvail().x, fs * 15);
+        ImGui::Dummy(ImVec2(0, fs * 0.5f));  // (a paragraph's space)
+        if (ImGui::CollapsingHeader("Show example")) {  // (collapsed: the folder picture only when asked for)
+            draw_folder_example(ew);
+            ImGui::Dummy(ImVec2(0, fs * 0.3f));  // (its shadow)
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ew);
+            ImGui::TextColored(PAL_DIM_V4, "%s", PICK_FOLDER_HINT);
+            ImGui::PopTextWrapPos();
+        }
+        opt_split_end();
+    }
+    // SKY-37: Level 3 diagnostics live here, never in the main flow (both states).
+    ImGui::Dummy(ImVec2(0, 10 * sc));
+    if (ImGui::CollapsingHeader("Advanced details")) {
+        static std::string ver_label;  // (game_release_label reads files: only when the folder changes)
+        static int ver_of = -1;
+        static std::string ver_root;
+        if (ver_of != g_files_changes.load() || ver_root != g_root) {
+            ver_of = g_files_changes.load(), ver_root = g_root;
+            char rel[64] = {0};
+            const char *v = game_release_label((g_root + "/exefs").c_str(), rel, sizeof rel);
+            ver_label = v ? v : "";
+        }
+        const ImVec4 dim_txt(0.55f, 0.58f, 0.52f, 1);
+        const char *dash = "-";
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(dim_txt, "Game path\n%s", src.empty() ? dash : src.c_str());
+        ImGui::TextColored(dim_txt, "Version\n%s", ver_label.empty() ? dash : ver_label.c_str());
+        ImGui::TextColored(dim_txt, "ExeFS\n%s", g_root.empty() ? dash : (g_root + "/exefs").c_str());
+        ImGui::TextColored(dim_txt, "RomFS\n%s", g_root.empty() ? dash : (g_root + "/romfs").c_str());
+        if (!found.empty())
+            ImGui::TextColored(dim_txt, "Detection\n%s", found.c_str());
+        ImGui::TextColored(dim_txt, "Update\n%s", upick.empty() ? "None" : upick.c_str());
+        ImGui::TextColored(dim_txt, "Validation\n%s", status.empty() ? "OK" : status.c_str());
+        if (!kpick.empty())
+            ImGui::TextColored(dim_txt, "Keys\n%s", kpick.c_str());
+        ImGui::TextColored(dim_txt, "Config\n%s/skywardrecomp.ini", rt_data_root());
+        ImGui::TextColored(dim_txt, "Log\n%s/skywardrecomp.log", rt_data_root());
+        ImGui::PopTextWrapPos();
+        if (ImGui::SmallButton("Open data folder")) SDL_OpenURL((std::string("file:///") + rt_data_root()).c_str());
+    }
+    if (g_confirm_delete && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        g_confirm_delete = false;  // (B / Esc: back out of the question first)
+        shell_note_back();
+    }
+    static bool test_busy = getenv("LARECOMP_LAUNCHER_SHOT") && (strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":extracting") ||
+                                                     strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":preparing") ||
+                                                     strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":skipask"));
+    if (busy || test_busy) draw_busy_overlay(ds, job, test_busy);  // (everything dimmed, a bar in front)
+}
+
+static bool launcher_busy_now(void) {
+    pthread_mutex_lock(&g_lock);
+    bool busy = g_busy;
+    pthread_mutex_unlock(&g_lock);
+    return busy;
+}
+static void setup_page_sc(float sc) { setup_page(sc, launcher_busy_now(), g_setup_status); }  // (shell page builder)
+
+// The BUILD page's read-only view of the game-code build (build_page.mm).
+int launcher_busy(void) { return launcher_busy_now() ? 1 : 0; }
+float launcher_build_fraction(void) { return g_build_frac; }
+int launcher_build_failed(void) {
+    pthread_mutex_lock(&g_lock);
+    int failed = g_job_failed;
+    pthread_mutex_unlock(&g_lock);
+    return failed;
+}
+void launcher_job_text(char *out, size_t cap) {
+    pthread_mutex_lock(&g_lock);
+    snprintf(out, cap, "%s", g_job.c_str());
+    pthread_mutex_unlock(&g_lock);
+}
 
 extern "C" void launcher_run(const char *root) {
     g_root = root;
@@ -2506,7 +3236,7 @@ extern "C" void launcher_run(const char *root) {
     io.IniFilename = NULL;
     // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
     // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
+    g_font_small = g_font_menu = g_font_title = g_font_big = g_font_busy = NULL;
     // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
     char baloo[1024];
     std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
@@ -2516,19 +3246,19 @@ extern "C" void launcher_run(const char *root) {
     static const ImWchar ranges[] = {0x20, 0xFF, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};  // + ‹ › → ✓ ▸
     for (const char *p : fonts) {
         if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        // the title font (the biggest by far: ~210 px) draws only "Skyward Sword HD": a few glyphs, not the whole range
+        g_font_small = io.Fonts->AddFontFromFileTTF(p, 34, NULL, ranges);
+        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 51, NULL, ranges);
+        g_font_big = io.Fonts->AddFontFromFileTTF(p, 69, NULL, ranges);
+        g_font_busy = io.Fonts->AddFontFromFileTTF(p, 101, NULL, ranges);
         static const ImWchar title_ranges[] = {0x20, 0x20, 0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A, 0};
-        g_font_title = io.Fonts->AddFontFromFileTTF(p, 92 * (b2 ? 2.3f : 1), NULL, title_ranges);
+        g_font_title = io.Fonts->AddFontFromFileTTF(p, 160, NULL, title_ranges);
     }
-    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
+    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = g_font_big = g_font_busy = io.Fonts->AddFontDefault();
     ImGuiStyle &st = ImGui::GetStyle();
     pal_apply_style(st);
-    st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
-    st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
-    st.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.14f);
+    st.Colors[ImGuiCol_Header] = PAL_CLEAR_V4;
+    st.Colors[ImGuiCol_HeaderHovered] = PAL_WHITE_V4_A(0.08f);
+    st.Colors[ImGuiCol_HeaderActive] = PAL_WHITE_V4_A(0.14f);
     st.Colors[ImGuiCol_NavCursor] = PAL_ACCENT_V4;
     st.FrameRounding = st.WindowRounding = 10;
 #ifdef __APPLE__
@@ -2538,6 +3268,7 @@ extern "C" void launcher_run(const char *root) {
     ImGui_ImplSDL3_InitForVulkan(win);
     vk_imgui_backend_init();
 #endif
+    g_ui_dev = dev;
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
     launcher_pad_open_all();
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
@@ -2547,17 +3278,11 @@ extern "C" void launcher_run(const char *root) {
     if (check_copied_files(g_root).empty() && file_exists(g_root + "/romfs.bin") && file_exists(g_root + "/romfs") &&
         rt_remove_game_file(g_root.c_str(), "romfs.bin"))
         fprintf(stderr, "[launcher] removed the old game data image (romfs.bin)\n");
-    std::string status = check_game_files(g_root);
+    g_setup_status = check_game_files(g_root);
     load_art(dev);
     // the title movie's still is only drawn when there is no artwork (and the bundled art is always there): don't hold
     // a second full-size texture for nothing
     if (!g_art && check_copied_files(g_root).empty()) load_background(dev);  // (also behind an update of the game code)
-    std::vector<std::string> seeds = list_seeds();
-    std::vector<std::string> choices = {"Vanilla"};
-    choices.insert(choices.end(), seeds.begin(), seeds.end());
-    int choice = 0;
-    for (size_t i = 0; i < seeds.size(); i++)
-        if (seeds[i] == g_settings.rando_seed) choice = (int)i + 1;
     Page page = MAIN;  // Home first for everyone; "Set Up Game" is the way into SETUP
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: settings[:<tab>] / askdelete / setup / extracting / preparing
@@ -2568,22 +3293,22 @@ extern "C" void launcher_run(const char *root) {
 #endif
         const char *pg = strchr(getenv("LARECOMP_LAUNCHER_SHOT"), ':');
         if (pg && (!strncmp(pg + 1, "settings", 8) || !strcmp(pg + 1, "askdelete"))) page = SETTINGS, menu_tabs_focus(true);
-        if (pg && !strcmp(pg + 1, "setup")) page = SETUP;
-        if (pg && !strcmp(pg + 1, "preparing")) page = SETUP, g_prep_frac = 0.42f, set_job("Preparing shaders");
-        if (pg && !strcmp(pg + 1, "skipask")) page = SETUP, g_prep_frac = 0.42f, set_job("Preparing shaders"), g_prep_skip_ask = true;
-        if (pg && !strncmp(pg + 1, "fail", 4)) page = SETUP, set_failure(atoi(pg + 5));  // (the failure messages)
+        if (pg && !strcmp(pg + 1, "setup")) page = SETTINGS, g_files_req = true;
+        if (pg && !strcmp(pg + 1, "preparing")) page = SETTINGS, g_files_req = true, g_prep_frac = 0.42f, set_job("Preparing shaders");
+        if (pg && !strcmp(pg + 1, "skipask")) page = SETTINGS, g_files_req = true, g_prep_frac = 0.42f, set_job("Preparing shaders"), g_prep_skip_ask = true;
+        if (pg && !strncmp(pg + 1, "fail", 4)) page = SETTINGS, g_files_req = true, set_failure(atoi(pg + 5));  // (the failure messages)
         if (pg && !strncmp(pg + 1, "settings", 8) && pg[9] == ':') g_tab_request_ext = atoi(pg + 10);  // settings:<tab>
-        if (pg && !strcmp(pg + 1, "delete")) page = SETUP, g_confirm_delete = true;
+        if (pg && !strcmp(pg + 1, "delete")) page = SETTINGS, g_files_req = true, g_confirm_delete = true;
         if (pg && !strcmp(pg + 1, "tip")) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strcmp(pg + 1, "aspect")) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
     }
 
     static int runs;  // (test: =once - only the first time, so a "Title screen" reboot lands on the start screen)
     const char *ap = getenv("LARECOMP_LAUNCHER_AUTOPLAY");
-    if (ap && status.empty() && !(runs && !strcmp(ap, "once"))) play = true;  // (test: PLAY at once)
-    if (getenv("LARECOMP_LAUNCHER_PREPARE") && status.empty() && !runs) {  // (test) the setup's shader preparation
+    if (ap && g_setup_status.empty() && !(runs && !strcmp(ap, "once"))) play = true;  // (test: PLAY at once)
+    if (getenv("LARECOMP_LAUNCHER_PREPARE") && g_setup_status.empty() && !runs) {  // (test) the setup's shader preparation
         g_busy = true;                                                      // alone, then PLAY with AUTOPLAY
-        page = SETUP, play = false;
+        page = SETTINGS, g_files_req = true, play = false;
         pthread_t th;
         pthread_create(&th, NULL, [](void *) -> void * {
             prepare_shaders();
@@ -2610,7 +3335,7 @@ extern "C" void launcher_run(const char *root) {
         g_src = t;
         g_busy = true;
         g_exit_after_setup = true;  // (the setup runs on a thread: the window draws its progress meanwhile, not a black frame)
-        page = SETUP;
+        page = SETTINGS, g_files_req = true;
         pthread_t th;
         pthread_create(&th, NULL, extract_thread, NULL);
         pthread_detach(th);
@@ -2618,7 +3343,7 @@ extern "C" void launcher_run(const char *root) {
     if (const char *t = getenv("LARECOMP_LAUNCHER_SETUP")) {  // (test) <folder>: Set up started on the start screen
         g_src = t;
         g_busy = true;
-        page = SETUP;
+        page = SETTINGS, g_files_req = true;
         pthread_t th;
         pthread_create(&th, NULL, extract_thread, NULL);
         pthread_detach(th);
@@ -2626,10 +3351,10 @@ extern "C" void launcher_run(const char *root) {
     // An update: the game files are there and only the game code is out of date - rebuilt at once, by itself (only
     // the pieces that changed: runtime/gamebuild.c), with the progress bar; then the start screen as usual. A failure
     // stays on the setup page with what went wrong.
-    if (!g_busy && !status.empty() && check_copied_files(g_root).empty() && gamebuild_available() &&
+    if (!g_busy && !g_setup_status.empty() && check_copied_files(g_root).empty() && gamebuild_available() &&
         !getenv("LARECOMP_LAUNCHER_DELETE")) {
         fprintf(stderr, "[launcher] game code out of date: updating it\n");
-        page = SETUP;
+        page = SETTINGS, g_files_req = true;
         start_game_code_update();
     }
     if (getenv("LARECOMP_LAUNCHER_DELETE")) {  // (test) what DELETE GAME FILES does, logged; then the start screen
@@ -2637,9 +3362,9 @@ extern "C" void launcher_run(const char *root) {
         stop_background_prep();
         bool ok = rt_remove_game_files(g_root.c_str());
         game_files_changed();
-        status = check_game_files(g_root);
-        fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
-        if (!status.empty()) { g_bg = 0; page = SETUP; }
+        g_setup_status = check_game_files(g_root);
+        fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", g_setup_status.c_str());
+        if (!g_setup_status.empty()) { g_bg = 0; page = SETTINGS, g_files_req = true; }
     }
     if (g_onedrive < 0) {  // (once per launch: a "Title screen" reboot keeps it)
         const char *t = getenv("LARECOMP_TEST_ONEDRIVE");
@@ -2648,7 +3373,7 @@ extern "C" void launcher_run(const char *root) {
                                 g_settings.onedrive_kept ? " (kept there)" : "", rt_data_root());
     }
     // the shader preparation of every later start: in the background (first setups and updates do theirs above)
-    if (status.empty() && !g_busy && !getenv("LARECOMP_LAUNCHER_PREPARE")) start_background_prep();
+    if (g_setup_status.empty() && !g_busy && !getenv("LARECOMP_LAUNCHER_PREPARE")) start_background_prep();
     // (test) LARECOMP_LAUNCHER_PLAY_AT=<s>: PLAY that many seconds in; LARECOMP_LAUNCHER_SKIP_AT=<s>: Skip then
     const char *play_at_env = getenv("LARECOMP_LAUNCHER_PLAY_AT"), *skip_at_env = getenv("LARECOMP_LAUNCHER_SKIP_AT");
     uint64_t loop_t0 = SDL_GetTicks(), last_frame = loop_t0, bg_gap = 0, bg_frames = 0;
@@ -2665,7 +3390,7 @@ extern "C" void launcher_run(const char *root) {
                     (unsigned long long)bg_frames, (unsigned long long)bg_gap);
         }
         last_frame = now;
-        if (play_at_env && status.empty() && now - loop_t0 >= (uint64_t)(atof(play_at_env) * 1000)) play = true, play_at_env = NULL;
+        if (play_at_env && g_setup_status.empty() && now - loop_t0 >= (uint64_t)(atof(play_at_env) * 1000)) play = true, play_at_env = NULL;
         if (skip_at_env && g_prep_wait && now - loop_t0 >= (uint64_t)(atof(skip_at_env) * 1000)) g_prep_skip = 1, skip_at_env = NULL;
         // PLAY while that still runs: its bar (with Skip) until it's done
         if (play && g_bg_prep) {
@@ -2678,25 +3403,10 @@ extern "C" void launcher_run(const char *root) {
         }
         if (play) break;
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
-        // the seed PLAY would start, kept current (Settings > Gameplay greys out what that seed forces)
-        snprintf(g_settings.rando_seed, sizeof g_settings.rando_seed, "%s", choice ? choices[choice].c_str() : "");
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
-            status = check_game_files(g_root);
-            if (!status.empty()) { g_bg = 0; bind_capture_cancel(); settings_save(); page = SETUP; }
-        }
-        if (g_play_seed_req) {  // the Randomizer tab's Play: that seed, then PLAY as if pressed (first-launch questions)
-            g_play_seed_req = false;
-            seeds = list_seeds();
-            choices = {"Vanilla"};
-            choices.insert(choices.end(), seeds.begin(), seeds.end());
-            choice = 0;
-            for (size_t i = 0; i < seeds.size(); i++)
-                if (seeds[i] == g_play_seed) choice = (int)i + 1;
-            bind_capture_cancel();
-            settings_save();
-            page = MAIN;
-            g_play_pending = true;
+            g_setup_status = check_game_files(g_root);
+            if (!g_setup_status.empty()) { g_bg = 0; bind_capture_cancel(); settings_save(); page = SETTINGS, g_files_req = true; }
         }
         // Idle: nothing moves unless an event, a held key / button, a text cursor or a background job asks for it, so
         // draw ~10 fps (~4 fps unfocused; none minimized / hidden) and wake at once on any event. The start screen
@@ -2729,13 +3439,13 @@ extern "C" void launcher_run(const char *root) {
         static bool was_busy;
         if (was_busy && !busy) {
             g_build_cache_changed = true;
-            status = check_game_files(g_root);
+            g_setup_status = check_game_files(g_root);
             if (g_exit_after_setup) {
-                fprintf(stderr, "[launcher] setup: %s -> %s\n", g_job.c_str(), status.empty() ? "READY" : "NOT READY");
+                fprintf(stderr, "[launcher] setup: %s -> %s\n", g_job.c_str(), g_setup_status.empty() ? "READY" : "NOT READY");
                 exit(0);
             }
-            if (status.empty()) { if (!g_bg && !g_art) load_background(dev); page = MAIN; }
-            if (status.empty() && ap && getenv("LARECOMP_LAUNCHER_PREPARE")) play = true;
+            if (g_setup_status.empty()) { if (!g_bg && !g_art) load_background(dev); page = MAIN; }
+            if (g_setup_status.empty() && ap && getenv("LARECOMP_LAUNCHER_PREPARE")) play = true;
             g_auto_update = false;
         }
         was_busy = busy;
@@ -2787,34 +3497,39 @@ extern "C" void launcher_run(const char *root) {
             // Cancel then shows the Game Files page)
             const bool update_only = g_auto_update && busy;
             const bool art_on = g_art ? true : false;  // (the artwork on every page: not an empty gradient)
-            if (art_on || (g_bg && (status.empty() || update_only))) {  // cover the window, keep the aspect
+            if (art_on || (g_bg && (g_setup_status.empty() || update_only))) {  // cover the window, keep the aspect
                 float ia = art_on ? (float)g_art_w / g_art_h : (float)g_bg_w / g_bg_h, wa = ds.x / ds.y;
                 ImVec2 uv0(0, 0), uv1(1, 1);
                 if (wa > ia) { float v = ia / wa; uv0.y = (1 - v) / 2; uv1.y = 1 - uv0.y; }
                 else { float u = wa / ia; uv0.x = (1 - u) / 2; uv1.x = 1 - uv0.x; }
                 bg->AddImage(art_on ? ART_TEXID : BG_TEXID, ImVec2(0, 0), ds, uv0, uv1);
             } else if (update_only) {
-                bg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(10, 30, 70, 255));
+                bg->AddRectFilled(ImVec2(0, 0), ds, PAL_NAVY_HI);
             } else {
-                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(18, 50, 110, 255), IM_COL32(50, 110, 190, 255),
-                                            IM_COL32(10, 28, 64, 255), IM_COL32(6, 16, 40, 255));
+                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, PAL_NAVY_HI, PAL_ACCENT_DIM,
+                                            PAL_NAVY, PAL_SCRIM);
             }
             if (!update_only) {  // a shadow banner fading in from the left behind the menu (none at the bottom)
-                const float stops[][2] = {{0.0f, 150}, {0.3f, 130}, {0.44f, 90}, {0.55f, 50}, {0.64f, 18}, {0.74f, 0}};
-                for (int i = 0; i + 1 < (int)(sizeof stops / sizeof stops[0]); i++) {
-                    ImU32 a = IM_COL32(6, 10, 34, (int)stops[i][1]), b = IM_COL32(6, 10, 34, (int)stops[i + 1][1]);
-                    bg->AddRectFilledMultiColor(ImVec2(ds.x * stops[i][0], 0), ImVec2(ds.x * stops[i + 1][0], ds.y), a, b, b, a);
+                static const float kLeftScrim[][2] = {{0.0f, 150}, {0.26f, 100}, {0.4f, 60}, {0.52f, 24}, {0.62f, 0}};
+                for (int i = 0; i + 1 < (int)(sizeof kLeftScrim / sizeof kLeftScrim[0]); i++) {
+                    ImU32 a = PAL_A(PAL_SCRIM, (int)kLeftScrim[i][1]), b = PAL_A(PAL_SCRIM, (int)kLeftScrim[i + 1][1]);
+                    bg->AddRectFilledMultiColor(ImVec2(ds.x * kLeftScrim[i][0], 0), ImVec2(ds.x * kLeftScrim[i + 1][0], ds.y), a, b, b, a);
+                }
+                static const float kBottomScrim[][2] = {{0.62f, 0.0f}, {1.0f, 0.72f}};
+                for (int i = 0; i + 1 < (int)(sizeof kBottomScrim / sizeof kBottomScrim[0]); i++) {
+                    ImU32 a = PAL_BLACK_A((int)(kBottomScrim[i][1] * 255)), b = PAL_BLACK_A((int)(kBottomScrim[i + 1][1] * 255));
+                    bg->AddRectFilledMultiColor(ImVec2(0, ds.y * kBottomScrim[i][0]), ImVec2(ds.x, ds.y * kBottomScrim[i + 1][0]), a, a, b, b);
                 }
             }
 
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(ds);
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, PAL_CLEAR_V4);
             ImGui::Begin("##launcher", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
             const bool waiting = g_prep_wait;  // (the menu waits under the bar)
             ImGui::BeginDisabled(waiting);
-            ImGui::SetScrollX(0);  // (the start screen never scrolls; a long seed name or a stray nav move mustn't shift it)
+            ImGui::SetScrollX(0);  // (the start screen never scrolls; a stray nav move mustn't shift it)
             ImGui::SetScrollY(0);
             float x0 = 90 * s;
             // typing in a text field / the on-screen keyboard (osk.h): B / Esc are for it, not "back" (from the frame
@@ -2824,118 +3539,117 @@ extern "C" void launcher_run(const char *root) {
             ImGui::SetCursorPos(ImVec2(x0, 285 * s));  // (as before: the other pages start from here)
 
             if (page == MAIN) {
-                // One action per state. Title, version and status are read at a glance; details stay below.
-                const bool ready = home_ready(status);
-                const char *action = home_action_label(status);
+                const bool ready = home_ready(g_setup_status);
+                const char *action = home_action_label(g_setup_status);
                 bool hov = false;
 
-                // a translucent navy card behind title, status, button and links: the artwork stays visible around it
-                // (drawn first through channel 0, once the content's height is known)
                 ImDrawList *card_dl = ImGui::GetWindowDrawList();
                 card_dl->ChannelsSplit(2);
                 card_dl->ChannelsSetCurrent(1);
-                const float card_top = 70 * s;
-                ImGui::SetCursorPos(ImVec2(x0, 120 * s));
+                const float card_top = 64 * s;
+                ImGui::SetCursorPos(ImVec2(x0, 96 * s));
                 ImGui::PushFont(g_font_title);
                 const char *title = "Skyward Sword HD";
                 ImVec2 tp = ImGui::GetCursorScreenPos();
-                text_fx(ImGui::GetWindowDrawList(), ImGui::GetFont(), ImGui::GetFontSize(), tp,
-                        IM_COL32(255, 255, 255, 255), IM_COL32(110, 190, 255, 255), title, 3 * s);
+                ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), tp, PAL_TEXT, title);
                 ImGui::Dummy(ImGui::CalcTextSize(title));
                 ImGui::PopFont();
 
                 const std::string version = home_game_version();
                 ImGui::PushFont(g_font_small);
                 ImGui::SetCursorPosX(x0);
-                if (!version.empty()) {  // no game files: nothing to name
-                    ImGui::TextDisabled("Version %s", version.c_str());
-                    ImGui::SetCursorPos(ImVec2(x0, ImGui::GetCursorPos().y + 8 * s));
+                if (!version.empty()) {
+                    ImGui::TextColored(PAL_DIM_V4, "Version %s", version.c_str());
+                    ImGui::SetCursorPos(ImVec2(x0, ImGui::GetCursorPos().y + 5 * s));
                 }
-                draw_home_chip(home_status_chip(status, busy), ready && !busy, s);
+                draw_home_chip(home_status_chip(g_setup_status, busy), ready && !busy, s);
                 ImGui::PopFont();
 
-                ImGui::SetCursorPosY(ImGui::GetCursorPos().y + 26 * s);
+                ImGui::SetCursorPosY(ImGui::GetCursorPos().y + 16 * s);
                 static bool focused_once;
                 if (!focused_once) { ImGui::SetKeyboardFocusHere(); focused_once = true; }
                 ImGui::SetCursorPosX(x0);
                 bool pressed = draw_home_primary(action, s, &hov, !busy);
 
-                if (g_play_pending && ready) pressed = true, g_play_pending = false;
-                // first PLAY ever: the aspect ratio question, then how to reach our menu, then the game
                 if (pressed && ready) {
                     if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                    else if (!g_settings.look_asked) ImGui::OpenPopup("##look");
                     else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                     else play = true;
                 } else if (pressed) {
-                    page = SETUP;  // "Set Up Game": the same files page, now the primary path into it
+                    page = SETTINGS, g_files_req = true;
                 }
                 if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
                 if (aspect_prompt(s)) {
+                    if (!g_settings.look_asked) ImGui::OpenPopup("##look");
+                    else if (g_settings.menu_tip_seen) play = true;
+                    else ImGui::OpenPopup("##menutip");
+                }
+                if (look_prompt(s)) {
                     if (g_settings.menu_tip_seen) play = true;
                     else ImGui::OpenPopup("##menutip");
                 }
                 if (menu_tip(s)) play = true;
 
-                // Secondary navigation: one small row, still keyboard and gamepad reachable. Each item starts where
-                // the one before ends (measured), so a long update label can never run into QUIT.
-                float links_y = ImGui::GetCursorPos().y + 28 * s, links_x = x0;
+                float links_y = ImGui::GetCursorPos().y + 21 * s, links_x = x0;
                 auto link = [&](const char *label, bool enabled) {
                     ImGui::SetCursorPos(ImVec2(links_x, links_y));
                     bool hit = menu_item(label, enabled);
-                    ImGui::PushFont(g_font_small);  // (menu_item's width: the text plus 40 px)
-                    links_x += ImGui::CalcTextSize(label).x + 40 + 24 * s;
+                    ImGui::PushFont(g_font_menu);
+                    links_x += ImGui::CalcTextSize(label).x + 40 + 32 * s;
                     ImGui::PopFont();
                     return hit;
                 };
                 g_menu_gap = 0.35f;
-                g_menu_small = true;
+                g_menu_small = false;
                 if (g_refocus == SETTINGS) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                if (link("SETTINGS", true)) {
+                if (link("Settings", true)) {
                     static bool opened;
-                    menu_tabs_focus(!opened);  // first time this session: Prelaunch; later: the selected tab
+                    menu_tabs_focus(!opened);
                     opened = true;
                     page = SETTINGS;
                 }
                 if (ready) {
                     if (g_refocus == SETUP) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                    if (link("GAME FILES", !busy)) page = SETUP;
+                    if (link("Game files", !busy)) page = SETTINGS, g_files_req = true;
                 }
                 if (g_refocus == SETTINGS) { ImGui::SetKeyboardFocusHere(), g_refocus = MAIN; }
-                if (link("SAVE DATA", true)) {
-                    menu_tabs_focus_tab(10);  // Settings opens straight on the Saves tab
+                if (link("Save data", true)) {
+                    menu_tabs_focus_tab(10);
                     page = SETTINGS;
                 }
-                {  // a newer release opens its page; otherwise the row asks GitHub again
+                if (link("Mods", true)) menu_tabs_focus_tab(11), page = SETTINGS;
+                {
                     pthread_mutex_lock(&g_update_lock);
                     std::string upd = g_update_tag;
                     int us = g_update_state;
                     pthread_mutex_unlock(&g_update_lock);
-                    std::string ul = !upd.empty() ? "UPDATE TO " + tag_label(upd, false)
-                                   : us == 1 ? "CHECKING FOR UPDATES..." : us == 2 ? "UP TO DATE" : us == 3 ? "UPDATE CHECK FAILED"
-                                   : "CHECK FOR UPDATES";
+                    std::string ul = !upd.empty() ? "Update to " + tag_label(upd, false)
+                                   : us == 1 ? "Checking for updates..." : us == 2 ? "Up to date" : us == 3 ? "Update check failed"
+                                   : "Check for updates";
                     if (link(ul.c_str(), upd.empty() ? us != 1 : true)) {
                         if (!upd.empty()) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
                         else start_update_check();
                     }
                 }
-                if (link("QUIT", true)) exit(0);
+                if (link("Quit", true)) exit(0);
                 g_menu_small = false;
                 {
                     ImVec2 wp0 = ImGui::GetWindowPos();
-                    float pad = 40 * s, cw = std::max(links_x - x0, 720 * s);
+                    float pad = 27 * s, cw = std::max(links_x - x0, 480 * s);
                     ImVec2 ca(wp0.x + x0 - pad, wp0.y + card_top);
-                    ImVec2 cb(wp0.x + std::min(x0 + cw + pad, ds.x - 20 * s), wp0.y + links_y + 70 * s);
+                    ImVec2 cb(wp0.x + std::min(x0 + cw + pad, ds.x - 14 * s), wp0.y + links_y + 47 * s);
                     card_dl->ChannelsSetCurrent(0);
-                    card_dl->AddRectFilled(ca, cb, IM_COL32(8, 22, 52, 205), 22 * s);
-                    card_dl->AddRect(ca, cb, PAL_ACCENT_A(70), 22 * s, 0, 1.5f * s);
+                    card_dl->AddRectFilled(ca, cb, ImGui::ColorConvertFloat4ToU32(PAL_PANEL_HOME_V4), 7 * s);
+                    card_dl->AddRect(ca, cb, PAL_HAIRLINE, 7 * s, 0, 1 * s);
                     card_dl->ChannelsMerge();
                 }
             } else if (page == SETTINGS) {
                 // the in-game menu's tabs (runtime/ui/menu.mm), in a window like the in-game one; tabs that need a
                 // loaded game say so
-                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;  // (all the height: a slim margin)
+                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1700 * sc), h = ds.y - 2 * 18 * sc;  // (all the height: a slim margin)
                 ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
+                                                          ImGui::GetWindowPos().y + ds.y), PAL_BLACK_A(110));
                 ImVec2 wp = ImGui::GetWindowPos();
                 ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, PAL_PANEL_V4);
@@ -2945,513 +3659,74 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PopStyleVar(2);
                 ImGui::PopStyleColor();
                 ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
-                ImGui::TextColored(PAL_ACCENT_V4, "Settings");
-                ImGui::PopFont();
-                bool back;
-                {  // close: a drawn X in the corner (B / Esc too)
-                    float bx = 44 * sc;
-                    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-                    back = ImGui::InvisibleButton("##close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-                    ImGui::PopStyleColor();
-                    bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-                    ImU32 col = hot ? PAL_ACCENT : PAL_TEXT;
-                    float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * sc * 1.5f;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * sc);
-                    dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-                    dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
+                if (g_files_req) {  // GAME FILES / Set Up Game / a setup that finished or failed
+                    shell_select(SHELL_LAUNCHER, "files");
+                    menu_tabs_focus(false);
+                    g_files_req = false;
                 }
-                bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);  // (before the pages run, like the menu)
-                menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab, save_data_tab);
+                bool back = menu_tabs_draw(sc, g_font_menu, g_font_big, g_font_small, false, prelaunch_tab, save_data_tab, setup_page_sc);
+                // (a setup in progress keeps its page: the old page hid its close button while busy)
+                if (back && launcher_busy_now() && !strcmp(shell_selected(SHELL_LAUNCHER), "files")) back = false;
                 int cap_dev;
                 bind_capture_active(&cap_dev, NULL, NULL);
-                if (!popup && !typing && cap_dev < 0 && !controls_ui_took_back() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+                bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
+                if (!popup && !typing && !shell_took_back() && cap_dev < 0 && !controls_ui_took_back() &&
+                    ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                     (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                     back = true;
                 ImGui::PopFont();
                 ImGui::EndChild();
                 if (back) {
                     bind_capture_cancel();
+                    shell_search_clear();
                     settings_save();
-                    page = MAIN, g_refocus = SETTINGS;
-                    std::string cur = choices[choice];  // seeds made / renamed / deleted in the Randomizer tab
-                    seeds = list_seeds();
-                    choices = {"Vanilla"};
-                    choices.insert(choices.end(), seeds.begin(), seeds.end());
-                    choice = 0;
-                    for (size_t i = 0; i < choices.size(); i++)
-                        if (choices[i] == cur) choice = (int)i;
+                    page = MAIN, g_refocus = !strcmp(shell_selected(SHELL_LAUNCHER), "files") ? SETUP : SETTINGS;
                 }
-            } else if (page == MODS) {
-                // MODS: Browse tab shell. No network in the launcher yet (SKY-45), so it says so plainly instead of
-                // listing invented mods; the real list, download and install land in SKY-45/48/51. Child window like
-                // Settings: NavFlattened + a close X, B / Esc back - keyboard and pad reach every widget.
-                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;
-                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
-                ImVec2 wp = ImGui::GetWindowPos();
-                ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.09f, 0.08f, 0.96f));
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14 * sc);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
-                ImGui::BeginChild("##mods", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor();
-                ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
-                ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Mods");
-                ImGui::PopFont();
-                bool back = false;
-                {
-                    float bx = 44 * sc;
-                    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-                    back = ImGui::InvisibleButton("##mods_close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-                    ImGui::PopStyleColor();
-                    bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-                    ImU32 col = hot ? IM_COL32(236, 194, 84, 255) : IM_COL32(220, 216, 205, 255);
-                    float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * sc * 1.5f;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * sc);
-                    dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-                    dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-                }
-                ImGui::Spacing();
-                mods_tab_draw(sc);
-                if (!typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    back = true;
-                ImGui::PopFont();
-                ImGui::EndChild();
-                if (back) page = MAIN, g_refocus = MODS;
             } else if (update_only) {
                 pthread_mutex_lock(&g_lock);
                 std::string job = g_job;
                 pthread_mutex_unlock(&g_lock);
                 draw_busy_overlay(ds, job, false);
-            } else {
-                // SETUP: the game files, in a window like Settings (option rows: runtime/ui/option_rows.h) - choose the
-                // folder with the game files, set up; once set up, delete. Each row's explanation on the right.
-                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;
-                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
-                ImVec2 wp = ImGui::GetWindowPos();
-                ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, PAL_PANEL_V4);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14 * sc);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
-                ImGui::BeginChild("##setup", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor();
-                ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
-                ImGui::TextColored(PAL_ACCENT_V4, "Game Files");
-                ImGui::PopFont();
-                bool back = false;
-                if (!busy) {  // close: the drawn X in the corner, as Settings (B / Esc too)
-                    float bx = 44 * sc;
-                    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-                    back = ImGui::InvisibleButton("##close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-                    ImGui::PopStyleColor();
-                    bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-                    ImU32 col = hot ? PAL_ACCENT : PAL_TEXT;
-                    float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * sc * 1.5f;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * sc);
-                    dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-                    dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-                }
-                ImGui::Spacing();
-
-                pthread_mutex_lock(&g_lock);
-                std::string src = g_src, job = g_job, job_hint = g_job_hint, found = g_found, job_tech = g_job_tech, upick = g_update_pick, kpick = g_keys_pick;
-                bool failed = g_job_failed;
-                int job_kind = g_job_kind;
-                bool scan_base = g_scan_base, scan_update = g_scan_update, scan_keys = g_scan_keys, scan_nsp = g_scan_nsp;
-                static bool prev_busy;
-                if (busy != prev_busy) g_copied_ok = -1;  // (a setup just ran or ended)
-                prev_busy = busy;
-                int copied_ok = g_copied_ok;
-                pthread_mutex_unlock(&g_lock);
-                if (copied_ok < 0) {  // once per pick / setup, not every frame
-                    copied_ok = check_copied_files(g_root).empty();
-                    pthread_mutex_lock(&g_lock);
-                    g_copied_ok = copied_ok;
-                    pthread_mutex_unlock(&g_lock);
-                }
-                bool ready = status.empty() && !busy;  // (set up: the window offers to delete them)
-                static double files_gb = -1;
-                // chosen: "Selected" with a green check (long paths ran over the label); the path is in the
-                // explanation, and choosing again opens the picker again
-                std::string src_v = src.empty() ? "Choose..." : "Selected";
-                auto check_left_of_value = [&](bool chosen, const std::string &v) {
-                    if (!chosen) return;
-                    ImVec2 rb = ImGui::GetItemRectMax(), ra = ImGui::GetItemRectMin();
-                    float fs = ImGui::GetFontSize(), vw = ImGui::CalcTextSize(v.c_str()).x;
-                    float x = rb.x - 16 * sc - vw - fs * 0.95f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
-                    ImU32 g = PAL_OK;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    dl->AddLine(ImVec2(x, cy), ImVec2(x + u * 0.35f, cy + u * 0.35f), g, fs * 0.11f);
-                    dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
-                };
-                // two sentences at most; the version is under Advanced details, the folder picture under "Show example"
-                const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp package. "
-                                          "Then set it up once: it copies and compiles what SkywardRecomp needs.";
-                const std::string &job_line = job;
-
-                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
-                static int seen_frame = -10, focus_first;  // (not drawn last frame: the window has just opened)
-                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = 4;
-                seen_frame = ImGui::GetFrameCount();
-                auto first_row = [&] {
-                    if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
-                };
-                opt_begin("##files", sc);
-                if (!ready) {
-                    opt_section("Your game");
-                    if (busy) opt_disable_next();
-                    static const SDL_DialogFileFilter nsp_f[] = {{"Switch package", "nsp"}, {"All files", "*"}};
-                    static const SDL_DialogFileFilter keys_f[] = {{"Switch keys", "keys"}, {"All files", "*"}};
-                    // One picker for the whole set: the scan fills the checklist below and we ask only for what it
-                    // could not find.
-                    if (opt_action("Choose Game Files", src_v.c_str(), src_d.c_str(), true))
-                        SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
-                    check_left_of_value(!src.empty(), src_v);
-                    first_row();
-
-                    auto base_name = [](const std::string &path) {
-                        size_t i = path.find_last_of("/\\");
-                        return i == std::string::npos ? path : path.substr(i + 1);
-                    };
-                    const bool is_nsp = picked_nsp_package();  // (SKY-34's rule: only a .nsp needs prod.keys, its update is optional)
-                    const std::string key_file = detected_key_file();
-                    const bool have_files = scan_base || copied_ok;
-                    const bool have_update = scan_update || !upick.empty();
-                    if (!src.empty()) {  // the scan's checklist: one line each, the result coloured
-                        auto check = [&](const char *name, const char *val, bool good, bool bad) {
-                            ImGui::TextColored(PAL_DIM_V4, "%s", name);
-                            ImGui::SameLine(ImGui::GetFontSize() * 7);
-                            ImGui::TextColored(good ? PAL_OK_V4 : bad ? PAL_WARN_V4 : PAL_DIM_V4, "%s", val);
-                        };
-                        check("Game files", have_files ? "Found" : "Missing", have_files, !have_files);
-                        check("Update 1.0.1", have_update ? "Found" : "Not chosen (optional)", have_update, false);
-                        if (is_nsp) check("prod.keys", key_file.empty() ? "Missing" : "Found", !key_file.empty(), key_file.empty());
-                        if (!have_files)
-                            ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp.");
-                    }
-                    if (!src.empty() && have_files && update_field_applies()) {  // optional: never blocks Set up
-                        std::string upd_v = upick.empty() ? "Choose..." : base_name(upick);
-                        if (busy) opt_disable_next();
-                        if (opt_action("Choose update (optional)", upd_v.c_str(), "Optional. Adds version 1.0.1 over the base game; 1.0.0 works too.", true))
-                            SDL_ShowOpenFileDialog(picked_update, NULL, win, nsp_f, 2, NULL, false);
-                        check_left_of_value(!upick.empty(), upd_v);
-                    }
-                    if (!src.empty() && is_nsp) {  // (stays visible once found, to show and change it)
-                        std::string keys_v = key_file.empty() ? "Choose..." : "Key file detected";
-                        if (busy) opt_disable_next();
-                        if (opt_action("Choose prod.keys", keys_v.c_str(), "Only needed for a .nsp package: your prod.keys, if it is not next to the .nsp.", true))
-                            SDL_ShowOpenFileDialog(picked_keys, NULL, win, keys_f, 2, NULL, false);
-                        check_left_of_value(!key_file.empty(), keys_v);
-                    }
-                    // ONE big primary button; it looks enabled as soon as there is something to set up
-                    {
-                        const bool can = !busy && !(src.empty() && !copied_ok);
-                        const bool resume = !busy && src.empty() && resumable_build();
-                        const char *bl = busy ? "Working..." : resume ? "Resume Game Code" : "Set Up Game";
-                        ImGui::Dummy(ImVec2(0, 8 * sc));
-                        ImGui::PushFont(g_font_menu);
-                        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14 * sc);
-                        ImGui::PushStyleColor(ImGuiCol_Button, can ? ImGui::ColorConvertU32ToFloat4(PAL_SKY) : ImGui::ColorConvertU32ToFloat4(PAL_SKY_OFF));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(can ? PAL_SKY_HI : PAL_SKY_OFF));
-                        ImGui::PushStyleColor(ImGuiCol_Border, PAL_ACCENT_V4);
-                        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, can ? 2 * sc : 0);
-                        if (ImGui::Button(bl, ImVec2(-1, 78 * sc)) && can) {
-                            pthread_mutex_lock(&g_lock);
-                            g_busy = true;
-                            pthread_mutex_unlock(&g_lock);
-                            pthread_t t;
-                            pthread_create(&t, NULL, extract_thread, NULL);
-                            pthread_detach(t);
-                        }
-                        ImGui::PopStyleVar(2);
-                        ImGui::PopStyleColor(3);
-                        ImGui::PopFont();
-                    }
-                    files_gb = -1;  // (re-measured after a setup)
-                } else {
-                    // DELETE: frees SkywardRecomp's copy (runtime/paths.c removes only what the setup made, only inside
-                    // the data root). Saves, seeds, settings and the user's own files stay.
-                    if (files_gb < 0) files_gb = rt_game_files_size(g_root.c_str()) / 1e9;
-                    char gb[32];
-                    snprintf(gb, sizeof gb, "%.1f GB", files_gb);
-                    opt_section("Game files");
-                    if (!g_confirm_delete) {
-                        if (opt_action("Delete game files", gb, "Frees the space SkywardRecomp's copy of the game files takes. "
-                                       "Saves, seeds and settings are kept, and your own game files aren't touched: you can "
-                                       "set the game files up again from them.", true))
-                            g_confirm_delete = true;
-                        first_row();
-                    } else {
-                        if (opt_action("Yes, delete them", gb, "Deletes the extracted game files now.", true)) {
-                            stop_background_prep();
-                            bool ok = rt_remove_game_files(g_root.c_str());
-                            game_files_changed();
-                            status = check_game_files(g_root);
-                            if (ok) set_job("Game files deleted.");
-                            else set_job("Couldn't delete the game files", true, "They aren't in SkywardRecomp's data folder, "
-                                         "so they were left alone.");
-                            if (!status.empty()) g_bg = 0;
-                            g_confirm_delete = false, files_gb = -1;
-                        }
-                        if (opt_action("Cancel", "", "Keeps the game files.", true)) g_confirm_delete = false;
-                    }
-                }
-                ImGui::Dummy(ImVec2(0, 6 * sc));
-                if (ImGui::CollapsingHeader("More")) {  // storage, build cache and saves: not part of the first run
-                {  // where all of it is kept: another folder (a bigger drive)
-                    const char *fixed = rt_data_root_fixed();
-                    std::string d = std::string("Where SkywardRecomp keeps game files, saves, seeds and settings.\n\n") +
-                                    rt_data_root() + (fixed ? std::string("\n\n") + fixed : "");
-                    opt_section("Storage");
-                    if (busy || fixed) opt_disable_next();
-                    if (opt_action("Data folder", "Change...", d.c_str(), true)) choose_data_folder();
-                }
-                bool code_rebuild = check_copied_files(g_root).empty() && gamebuild_available();
-                if (!busy && (has_build_cache() || code_rebuild || status.empty())) {
-                    opt_section("Build cache");
-                    if (code_rebuild && opt_action("Rebuild game code", "", "Builds the game code again from the game files. "
-                                                   "Pieces that didn't change are reused.", true)) {
-                        char why[512] = "";
-                        g_build_cache_changed = true;
-                        if (build_cache_rebuild(g_root.c_str(), why, sizeof why)) start_game_code_update();
-                        else set_job("Could not rebuild the game code.", true, why);
-                    }
-                    if (status.empty()) {
-                        if (g_bg_prep) opt_disable_next();  // (its growth would be saved again by this process)
-                        if (opt_action("Rebuild shader cache", g_bg_prep ? "Preparing..." : "", "Removes the saved shader "
-                                       "cache and restarts SkywardRecomp to prepare the shaders again.", true)) {
-                            stop_background_prep();
-                            settings_save();
-                            shader_cache_freeze();  // (Windows: this process waits out the restarted one, its saver alive)
-                            for (const char *f : {"cache/vk_pipelines.bin", "cache/vk_pipelines.bin.tag",
-                                                  "cache/shaders.metalarchive", "cache/shaders.metalarchive.tag"})
-                                remove(f);  // (relative to the data folder: the working directory)
-                            plat_remove_tree("cache/spirv");
-                            fprintf(stderr, "[launcher] shader cache removed: restarting\n");
-                            rt_paths_restart();
-                            set_job("Shader cache removed.", true, "Start SkywardRecomp again to prepare the shaders.");
-                        }
-                    }
-                    if (has_build_cache() && opt_action("Clear build cache", "", "Removes the saved game-code build files. "
-                                                        "The next setup compiles everything again.", true)) {
-                        char why[512] = "";
-                        g_build_cache_changed = true;
-                        if (build_cache_clear(g_root.c_str(), why, sizeof why)) set_job("Build cache cleared.");
-                        else set_job("Could not clear the build cache.", true, why);
-                    }
-                }
-                if (!busy) {
-                save_data_ui(sc, busy);
-                char why[512] = "";  // (the emulator rows below use it)
-                std::string emu_pick;
-                    pthread_mutex_lock(&g_lock);
-                    emu_pick.swap(g_emu_pick);
-                    pthread_mutex_unlock(&g_lock);
-                    if (!emu_pick.empty()) {
-                        snprintf(g_emu_dir, sizeof g_emu_dir, "%s", emu_pick.c_str());
-                        if (emu_scan(g_emu_dir) <= 0)
-                            set_job("No save of the game there: start it once in the emulator and save.", true);
-                    }
-                    if (opt_action("Import from emulator...", "", "Copies an emulator's save into SkywardRecomp.", false)) {
-                        g_emu_import = true;
-                        SDL_ShowOpenFolderDialog(picked_emu, NULL, g_launcher_win, "Select the emulator's save folder", false);
-                    }
-                    if (opt_action("Export to emulator...", "", "Copies your save into an emulator's folder.", false)) {
-                        g_emu_import = false;
-                        SDL_ShowOpenFolderDialog(picked_emu, NULL, g_launcher_win, "Select the emulator's save folder", false);
-                    }
-                    for (int i = 0; i < g_emu_count; ++i) {
-                        SaveEmuHit h = g_emu_hits[i]; // by value: the scan buffer is reused on refresh
-                        char label[128], value[64] = "";
-                        snprintf(label, sizeof label, "%s %s", g_emu_import ? "Import from" : "Export to", h.display);
-                        time_t t = (time_t)h.when;
-                        struct tm *lt = localtime(&t);
-                        if (h.when > 0 && lt) strftime(value, sizeof value, "%Y-%m-%d %H:%M", lt);
-                        else snprintf(value, sizeof value, "%s", g_emu_import ? " <" : " >");
-                        const char *desc = g_emu_import
-                            ? "Copies this emulator's save into SkywardRecomp. Your current saves are backed up first."
-                            : "Copies your save into this emulator. Its save is backed up first (backups folder).";
-                        if (opt_action(label, value, desc, false)) {
-                            g_sb_confirm = std::string(g_emu_import ? "import:" : "export:") + h.path;
-                            g_emu_pending = h;
-                        }
-                    }
-                    bool emu_asking = g_sb_confirm.rfind("import:", 0) == 0 || g_sb_confirm.rfind("export:", 0) == 0;
-                    if (emu_asking && opt_action("Yes, continue", "", g_emu_import
-                            ? "Replaces your current saves. They are backed up first."
-                            : "Overwrites the emulator's save. It is backed up first.", false)) {
-                        g_sb_confirm.clear();
-                        char running[48] = "", hint[128], saved[64] = "";
-                        if (save_emu_running(running, sizeof running)) {
-                            snprintf(hint, sizeof hint, "Close %s first.", running);
-                            set_job(hint, true, "The emulator may overwrite the save while it runs.");
-                        } else if (g_emu_import) {
-                            if (save_backup_import(rt_data_root(), g_emu_pending.path, why, sizeof why)) {
-                                snprintf(saved, sizeof saved, "Save imported from %s.", g_emu_pending.display);
-                                set_job(saved);
-                                emu_scan(g_emu_dir);
-                            } else set_job("Could not import the save.", true, why);
-                        } else {
-                            if (save_emu_export(rt_data_root(), g_emu_pending.path, g_emu_pending.emu,
-                                                saved, sizeof saved, why, sizeof why)) {
-                                char msg[96];
-                                snprintf(msg, sizeof msg, "Save exported to %s.", g_emu_pending.display);
-                                set_job(msg);
-                                emu_scan(g_emu_dir);
-                            } else set_job("Could not export the save.", true, why);
-                        }
-                    }
-                }
-                }  // More
-                if (!job_line.empty()) {  // the current step / result
-                    ImGui::Dummy(ImVec2(0, 14 * sc));
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(failed ? PAL_ERR_V4 : busy ? PAL_ACCENT_V4
-                                              : PAL_OK_V4, "%s", job_line.c_str());
-                    if (failed && !job_hint.empty())  // (what to do next, in the rows' own text colour)
-                        ImGui::TextColored(PAL_TEXT2_V4, "%s", job_hint.c_str());
-                    if (failed && job_kind && !busy) {  // a setup failure: one primary action, the raw reason collapsed
-                        ImGui::Dummy(ImVec2(0, 6 * sc));
-                        // (the same picker as the Game files folder row; no new modal)
-                        if (ImGui::Button("Choose Another Folder")) SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
-                        if (!job_tech.empty()) {
-                            ImGui::Dummy(ImVec2(0, 4 * sc));
-                            if (ImGui::CollapsingHeader("Technical details"))  // (collapsed by default)
-                                ImGui::TextColored(PAL_DIM_V4, "%s", job_tech.c_str());
-                        }
-                    }
-                    ImGui::PopTextWrapPos();
-                } else if (!busy && !status.empty() && status != "No game files yet") {
-                    // (no setup run yet this session: why the game files on disk can't be played - an incomplete copy
-                    // opens this window instead of crashing on Play)
-                    ImGui::Dummy(ImVec2(0, 14 * sc));
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(PAL_ERR_V4, "%s", status.c_str());
-                    ImGui::TextColored(PAL_TEXT2_V4, "%s", status_hint(status));
-                    ImGui::PopTextWrapPos();
-                } else if (ready && files_changed(g_root)) {  // (playable, but a damaged or changed file: #391)
-                    ImGui::Dummy(ImVec2(0, 14 * sc));
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(PAL_WARN_V4, "%s", CHANGED_HEAD);
-                    ImGui::TextColored(PAL_TEXT2_V4, "%s", CHANGED_HINT);
-                    ImGui::PopTextWrapPos();
-                }
-                if (!ready && g_onedrive > 0 && !g_settings.onedrive_kept) {  // (before the copy is the time to move)
-                    ImGui::Dummy(ImVec2(0, 14 * sc));
-                    int r = onedrive_notice(1.5f * sc, ImGui::GetContentRegionAvail().x, false);
-                    if (r == 1) onedrive_keep();
-                    else if (r == 2) choose_data_folder();
-                }
-                if (ready) opt_end();
-                else {  // before the setup: under the description, what the folder to choose looks like, and the hint
-                    opt_split();
-                    opt_desc_text();
-                    float fs = ImGui::GetFontSize(), ew = fminf(ImGui::GetContentRegionAvail().x, fs * 15);
-                    ImGui::Dummy(ImVec2(0, fs * 0.5f));  // (a paragraph's space)
-                    if (ImGui::CollapsingHeader("Show example")) {  // (collapsed: the folder picture only when asked for)
-                        draw_folder_example(ew);
-                        ImGui::Dummy(ImVec2(0, fs * 0.3f));  // (its shadow)
-                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ew);
-                        ImGui::TextColored(PAL_DIM_V4, "%s", PICK_FOLDER_HINT);
-                        ImGui::PopTextWrapPos();
-                    }
-                    opt_split_end();
-                }
-                // SKY-37: Level 3 diagnostics live here, never in the main flow (both states).
-                ImGui::Dummy(ImVec2(0, 10 * sc));
-                if (ImGui::CollapsingHeader("Advanced details")) {
-                    static std::string ver_label;  // (game_release_label reads files: only when the folder changes)
-                    static int ver_of = -1;
-                    static std::string ver_root;
-                    if (ver_of != g_files_changes.load() || ver_root != g_root) {
-                        ver_of = g_files_changes.load(), ver_root = g_root;
-                        char rel[64] = {0};
-                        const char *v = game_release_label((g_root + "/exefs").c_str(), rel, sizeof rel);
-                        ver_label = v ? v : "";
-                    }
-                    const ImVec4 dim_txt(0.55f, 0.58f, 0.52f, 1);
-                    const char *dash = "-";
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(dim_txt, "Game path\n%s", src.empty() ? dash : src.c_str());
-                    ImGui::TextColored(dim_txt, "Version\n%s", ver_label.empty() ? dash : ver_label.c_str());
-                    ImGui::TextColored(dim_txt, "ExeFS\n%s", g_root.empty() ? dash : (g_root + "/exefs").c_str());
-                    ImGui::TextColored(dim_txt, "RomFS\n%s", g_root.empty() ? dash : (g_root + "/romfs").c_str());
-                    if (!found.empty())
-                        ImGui::TextColored(dim_txt, "Detection\n%s", found.c_str());
-                    ImGui::TextColored(dim_txt, "Update\n%s", upick.empty() ? "None" : upick.c_str());
-                    ImGui::TextColored(dim_txt, "Validation\n%s", status.empty() ? "OK" : status.c_str());
-                    if (!kpick.empty())
-                        ImGui::TextColored(dim_txt, "Keys\n%s", kpick.c_str());
-                    ImGui::TextColored(dim_txt, "Config\n%s/skywardrecomp.ini", rt_data_root());
-                    ImGui::TextColored(dim_txt, "Log\n%s/skywardrecomp.log", rt_data_root());
-                    ImGui::PopTextWrapPos();
-                    if (ImGui::SmallButton("Open data folder")) SDL_OpenURL((std::string("file:///") + rt_data_root()).c_str());
-                }
-                if (g_confirm_delete && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-                                         ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    g_confirm_delete = false;  // (B / Esc: back out of the question first)
-                else if (!busy && !typing && g_df == DF_NONE && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-                                                                 ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    back = true;
-                ImGui::PopFont();
-                ImGui::EndChild();
-                if (back && !busy) {
-                    settings_save();
-                    g_confirm_delete = false;
-                    page = MAIN, g_refocus = SETUP;
-                }
-                static bool test_busy = getenv("LARECOMP_LAUNCHER_SHOT") && (strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":extracting") ||
-                                                                         strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":preparing") ||
-                                                                         strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":skipask"));
-                if (busy || test_busy) draw_busy_overlay(ds, job, test_busy);  // (everything dimmed, a bar in front)
-
             }
 
             // status (lower left) and version (lower right) - not under the Settings / Game Files windows
             if (page == MAIN) {
             ImGui::PushFont(g_font_small);
-            draw_status_checklist(status, busy, x0, ds.y - 70 * s, fminf(ds.x * 0.45f, 560 * s));
+            draw_status_checklist(g_setup_status, busy, x0, ds.y - 70 * s, fminf(ds.x * 0.45f, 560 * s));
             if (g_onedrive > 0 && !g_settings.onedrive_kept) {
                 float w = fminf(ds.x * 0.42f, 560 * s);
                 ImGui::SetCursorPos(ImVec2(ds.x - w - 60 * s, 60 * s));
-                int r = onedrive_notice(s, w, status.empty());
+                int r = onedrive_notice(s, w, g_setup_status.empty());
                 if (r == 1) onedrive_keep();
                 else if (r == 2) choose_data_folder();
             }
             if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
                 const char *b = strrchr(f, '/');
                 ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + 20 * s, ImGui::GetWindowPos().y + 16 * s),
-                                                    IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
+                                                    PAL_TEXT, b ? b + 1 : f);
             }
-            {  // version, and a newer release when the update check found one (lower right). The background is
-               // always the title movie's still: bright clouds here, under a shadow banner from the right
+            {  // version and SUPPORT, anchored to the bottom; the update line above them
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 ImFont *font = ImGui::GetFont();
-                float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 60 * s;
-                auto text = [&](ImVec2 p, float size, ImU32 col, const char *t, bool bold) {
-                    for (float d : {2.5f, 1.5f, 0.8f}) dl->AddText(font, size, ImVec2(p.x + d * s, p.y + d * s), IM_COL32(4, 8, 30, 150), t);
-                    dl->AddText(font, size, p, col, t);
-                    if (bold) dl->AddText(font, size, ImVec2(p.x + 0.7f * s, p.y), col, t);
-                };
+                float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 40 * s;
+                const float bottom = ImGui::GetWindowPos().y + ds.y - 16 * s;
+                auto text = [&](ImVec2 p, float size, ImU32 col, const char *t) { dl->AddText(font, size, p, col, t); };
                 std::string ver = tag_label(LARECOMP_VERSION, true);
-                float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
-                ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
-                text(ImVec2(right - vsz.x, y), vs, IM_COL32(255, 255, 255, 255), ver.c_str(), false);
+                const char *sl = "SUPPORT";
+                float sw = font->CalcTextSizeA(fs, FLT_MAX, 0, sl).x;
+                float bw = sw + 24 * s, bh = 21 * s;
+                ImVec2 bp(right - bw, bottom - bh), bp1(bp.x + bw, bp.y + bh);
+                ImGui::SetCursorScreenPos(bp);
+                bool sclick = ImGui::InvisibleButton("support_home", ImVec2(bw, bh));
+                bool shover = ImGui::IsItemHovered();
+                dl->AddRect(bp, bp1, shover ? PAL_ACCENT : PAL_HAIRLINE, 3 * s, 0, 1 * s);
+                if (shover) dl->AddRectFilled(bp, bp1, PAL_A(PAL_PANEL_U32, 235), 3 * s);
+                dl->AddText(font, 0, ImVec2(bp.x + (bw - sw) * 0.5f, bp.y + (bh - fs) * 0.5f),
+                            shover ? PAL_ACCENT : PAL_TEXT2, sl);
+                if (shover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                if (sclick) SDL_OpenURL(support_kofi_url());
+                ImVec2 vp(right - font->CalcTextSizeA(fs, FLT_MAX, 0, ver.c_str()).x, bp.y - 5 * s - fs);
+                text(vp, fs, PAL_TEXT2, ver.c_str());
                 pthread_mutex_lock(&g_update_lock);
                 std::string upd = g_update_tag;
                 pthread_mutex_unlock(&g_update_lock);
@@ -3460,18 +3735,15 @@ extern "C" void launcher_run(const char *root) {
                     std::string pre = "Update available!  ", link = "DOWNLOAD " + tag_label(upd, false) + arrow;
                     float wp = font->CalcTextSizeA(fs, FLT_MAX, 0, pre.c_str()).x;
                     ImVec2 lsz = font->CalcTextSizeA(fs, FLT_MAX, 0, link.c_str());
-                    ImVec2 lp(right - lsz.x, y + vsz.y + 2 * s);
-                    text(ImVec2(lp.x - wp, lp.y), fs, IM_COL32(200, 214, 250, 255), pre.c_str(), false);
+                    ImVec2 lp(right - lsz.x, vp.y - 5 * s - fs);
+                    text(ImVec2(lp.x - wp, lp.y), fs, PAL_TEXT2, pre.c_str());
                     ImGui::SetCursorScreenPos(lp);
                     bool click = ImGui::InvisibleButton("update", lsz);
                     bool hover = ImGui::IsItemHovered();
-                    // the menu's hover colours (yellow to orange), lighter while the link itself is hovered
-                    ImU32 col = hover ? IM_COL32(220, 245, 255, 255) : PAL_ACCENT;
-                    ImU32 col_b = hover ? IM_COL32(150, 205, 255, 255) : IM_COL32(90, 170, 245, 255);
-                    text_fx(dl, font, fs, lp, col, col_b, link.c_str(), 1.5f * s);
-                    text_fx(dl, font, fs, ImVec2(lp.x + 0.7f * s, lp.y), col, col_b, link.c_str(), 0);  // (faux bold)
+                    ImU32 col = hover ? PAL_TEXT : PAL_ACCENT;
+                    dl->AddText(font, fs, lp, col, link.c_str());
                     if (hover) {
-                        dl->AddLine(ImVec2(lp.x, lp.y + lsz.y), ImVec2(lp.x + lsz.x, lp.y + lsz.y), col, 1.5f * s);
+                        dl->AddLine(ImVec2(lp.x, lp.y + lsz.y), ImVec2(lp.x + lsz.x, lp.y + lsz.y), col, 1 * s);
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     }
                     if (click) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
@@ -3485,8 +3757,13 @@ extern "C" void launcher_run(const char *root) {
             ImGui::PopStyleColor();
             if (waiting) draw_busy_overlay(ds, "", false, true);
             osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
+            mods_toast_draw(ds, g_font_small, s);  // an install finished: tell the player wherever they are
             typed_before = ui_text_busy();
 
+            {
+                bool ui_focus = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+                ui_cursor_use(ui_focus);
+            }
             ImGui::Render();
 #ifdef __APPLE__
             ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
@@ -3516,11 +3793,11 @@ extern "C" void launcher_run(const char *root) {
 #endif
         }
     }
-    // play: remember the choice, hand the window to the game
+    // play: hand the window to the game
+    ui_cursor_use(false);
 #ifndef __APPLE__
     vk_antilag_pause(false);
 #endif
-    snprintf(g_settings.rando_seed, sizeof g_settings.rando_seed, "%s", choice ? choices[choice].c_str() : "");
     settings_save();
 #ifdef __APPLE__
     ImGui_ImplMetal_Shutdown();
@@ -3530,6 +3807,9 @@ extern "C" void launcher_run(const char *root) {
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
-    g_bg = 0;
+    // The textures belong to the device this run used. Quit to Start Screen runs launcher_run again in the same process on a
+    // new device: a stale g_art made load_art return early and drew nothing (no backdrop), and stale thumbnails the same.
+    g_bg = 0, g_art = 0, g_bg_w = g_bg_h = g_art_w = g_art_h = 0;
+    g_mod_thumbs.clear();
     g_start_screen = 0;
 }
