@@ -39,7 +39,6 @@ bool shell_select_legacy(unsigned surface, int legacy_id);
 bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, unsigned chrome);
 
 // Search: filters the option rows of the open page (label and description, case-insensitive substring).
-const char *shell_search_text(void);
 bool shell_search_match(const char *label, const char *desc);
 void shell_search_clear(void);
 bool shell_took_back(void);  // Esc went to the search box this frame: the caller must not close the window too
@@ -52,14 +51,11 @@ void sf_add_row(const char *label, int pane, bool enabled, bool focused, bool ho
 bool sf_row_horizontal(int i);                  // the row uses left / right for its value (it owns those keys)
 bool sf_take_first(bool row_enabled);           // this row takes a pending first-row focus
 bool sf_take_request(int index);                // this row is the explicitly requested one
-bool sf_pending(void);                          // a focus request is still waiting; clears it
 bool sf_nav_step(int dir);                      // Up / Down between rows of the same pane
 int sf_rows(void);
 const char *sf_label(int i);
 int sf_first(void);
 int sf_focused(void);
 void sf_want_first(bool on);
-void sf_want_row(int i);
 void sf_request_rail(void);                     // Up from the page's top row goes back to the rail
-bool sf_rail_focused(void);
 void sf_debug_forget(void);                     // (test) the next Down is checked as the first one

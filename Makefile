@@ -324,8 +324,8 @@ $(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico ru
 VERSION  := $(shell sed -n 's/^\#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
 
 # macOS: build/SkywardRecomp.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
-# (`make deps`: SDL3, LGPL FFmpeg, keystone, Python, from pinned sources), the generator helper when built
-# (`make rando-helper` after `make deps`), packaged by tools/bundle_macos.sh. No game files or fonts.
+# (`make deps`: SDL3, LGPL FFmpeg, Python, from pinned sources), the generator helper when built
+# (`make gen-helper` after `make deps`), packaged by tools/bundle_macos.sh. No game files or fonts.
 APP_MIN  := 15.0
 APP_B    := build/mac15
 deps:
@@ -340,9 +340,9 @@ dmg: app
 	tools/make_dmg.sh
 
 # Windows: build/dist/SkywardRecomp-<version>-windows.zip, top folder "SkywardRecomp/": the exe, the game package
-# extractor (make extract-helper) and, when built, the inherited seed generator (make rando-helper), what the start
-# screen builds the game code with on the player's machine (make gen-helper,
-# tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the exe's import library)
+# extractor (make extract-helper) and what the start screen builds the game code with on the player's machine (make
+# gen-helper, tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the
+# exe's import library)
 # and the DLLs they load (runs without MSYS2). No game code. The exe is a release build in $(WIN_B):
 # linked against the LGPL FFmpeg from `make deps-windows` (MSYS2's is a GPLv3 build) and without a console window
 # (RELEASE=1: the log goes next to the exe - skywardrecomp.log is the latest run, plus up to five recent
@@ -377,7 +377,6 @@ dist:
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
-	[ -d build/helper/rando-gen ] && cp -R build/helper/rando-gen "$(DIST)/" || :  # (Link's Awakening seeds: optional)
 	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.
 ifeq ($(filter aarch64,$(ARCH)),aarch64)
 	@for d in "$(DEPS_WIN)/bin" /c/msys64/clangarm64/bin; do \
@@ -402,15 +401,10 @@ endif
 	    else /c/Windows/System32/tar.exe -a -cf "SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip" "$(notdir $(DIST))"; fi
 	@echo "build/dist/SkywardRecomp-$(VERSION)-windows$(if $(filter aarch64,$(ARCH)),-aarch64,).zip"
 
-# Seed generator as a standalone helper, so players need no Python: build/helper/rando-gen/ (rando-gen[.exe] +
-# _internal/), frozen by PyInstaller from tools/rando/rando_gen.spec in its own venv (build/rando-venv). Ship the
-# rando-gen folder next to the exe (Windows) or as "SkywardRecomp.app"/Contents/Resources/rando-gen (runtime/ui/rando_tab.mm
-# generator_cmd). PyInstaller only builds for the OS it runs on.
-# macOS arm64: the relocatable Python 3.12 and keystone from `make deps` (macOS 11+ / 15+: the helper runs where the
-#   app does); without them Homebrew's python@3.12 and keystone (then only on the macOS they were built for). The
-#   keystone wheel has no dylib: KEYSTONE_LIB tells rando_gen.spec which one to take.
-# Windows x86-64 (untested): from the MSYS2 shell with a python.org CPython 3.12 (MSYS2's Python has no oead wheel),
-#   e.g. make rando-helper RANDO_PY="/c/Users/<you>/AppData/Local/Programs/Python/Python312/python.exe"
+# The frozen helpers (gen-helper, extract-helper) share one venv, build/rando-venv. PyInstaller only builds for the OS
+# it runs on. macOS arm64: the relocatable Python 3.12 from `make deps` (macOS 11+ / 15+: the helper runs where the
+# app does); without it Homebrew's python@3.12. Windows x86-64: from the MSYS2 shell with a python.org CPython 3.12,
+# e.g. make gen-helper RANDO_PY="/c/Users/<you>/AppData/Local/Programs/Python/Python312/python.exe"
 ifeq ($(PLATFORM),macos)
 RANDO_PY  ?= $(firstword $(wildcard build/deps/python/bin/python3.12) python3.12)
 export KEYSTONE_LIB ?= $(wildcard $(CURDIR)/build/deps/lib/libkeystone.dylib)
@@ -419,12 +413,6 @@ else
 RANDO_PY  ?= py -3.12
 RANDO_VPY := build/rando-venv/Scripts/python.exe
 endif
-
-rando-helper: build/rando-venv/.ok
-	$(if $(filter windows,$(PLATFORM)),USERPROFILE="$$(cygpath -w ~ 2>/dev/null || echo $$HOME)") \
-	$(RANDO_VPY) -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller \
-	    tools/rando/rando_gen.spec
-	@du -sh build/helper/rando-gen
 
 # The game code generator, the same way (tools/skywardgen.spec): build/helper/skywardgen/, shipped as skywardgen/ next to the exe or
 # in Contents/Resources. The start screen's setup runs it on the player's own game files (runtime/gamebuild.c).
@@ -470,7 +458,7 @@ appimages:
 smoketest:
 	tools/linux/smoketest.sh
 
-.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest test_texpack test_audio_downmix test_fatal_timeout
+.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist appimage appimages smoketest test_texpack test_audio_downmix test_fatal_timeout
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c

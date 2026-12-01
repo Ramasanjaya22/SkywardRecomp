@@ -54,7 +54,6 @@ runs the ARM64 `zig.exe`; the x64 host can still cross-build the app itself. Gam
 `aarch64-windows` archive; fetch it on the device with `ZIG_TARGET=aarch64-windows tools/fetch_zig.sh`.
 
 ## Package
-    make rando-helper   # the seed generator without Python (build/helper/rando-gen)
     make gen-helper     # the game code generator without Python (build/helper/skywardgen)
     tools/fetch_zig.sh  # the compiler the start screen builds the game code with (build/zig)
     make dist           # -> build/dist/SkywardRecomp-<version>-windows.zip (no game code inside)

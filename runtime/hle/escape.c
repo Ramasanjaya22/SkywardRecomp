@@ -30,7 +30,7 @@ extern int warp_busy(void);
 extern void warp_request(const char *level, const char *locator);
 extern bool doorjump_player_xz(uint64_t frame, float *x, float *z);
 
-// Each dungeon's entrance spawn (TagPlayerStart in its entrance room; runtime/ui/warp_data.h "Entrance")
+// Each dungeon's entrance spawn (TagPlayerStart in its entrance room)
 static const char *const kEntrance[][2] = {
     {"Lv01TailCave", "Lv01TailCave_08D"},       {"Lv02BottleGrotto", "Lv02BottleGrotto_08C"},
     {"Lv03KeyCavern", "Lv03KeyCavern_08B"},     {"Lv04AnglersTunnel", "Lv04AnglersTunnel_08D"},

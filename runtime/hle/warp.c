@@ -55,7 +55,7 @@ void rt_warp_request_obj(uint64_t r) {
     g_request = r;
 }
 
-// Any thread: queue a warp (applied by warp_frame).
+// Any thread: queue a warp (applied by warp_game_tick).
 // Manbo's Mambo arrival points (start modes OcarinaWarpInWait / OcarinaWarpDungeonIn) throw in the game when warped
 // to directly (they expect the song's warp sequence; found 2026-10-09): use a plain start of the same screen
 // (dungeons: the entrance room) instead. Points without one are blocked (warp_blocked).
@@ -95,8 +95,8 @@ int warp_available(void) { return game_in_play(); }
 
 // Spawn points the warp menu can't use: Manbo's arrival points with no plain start on their screen, and those where
 // Link comes up out of deep water (start mode WaterTopOutForward): arriving there without the
-// Flippers throws in the game (crash; found by the overworld soak test 2026-10-09). The warp menu and the shader
-// tour leave them out until Link has the Flippers (live save +0x556C key items, bit 0).
+// Flippers throws in the game (crash; found by the overworld soak test 2026-10-09). The warp menu leaves them out
+// until Link has the Flippers (live save +0x556C key items, bit 0).
 bool warp_blocked(const char *locator) {
     if (!strcmp(locator, "Warp_DanpeiHouse") || !strcmp(locator, "Warp_ShellHouseEast")) return true;  // (Manbo, no
                                                                                                     // plain start)
@@ -106,120 +106,9 @@ bool warp_blocked(const char *locator) {
         if (!strcmp(locator, kSwim[i])) return !(LD32(GA(LIVE_SAVE) + 0x556C) & 1);
     return false;
 }
-int warp_busy(void) { return g_pending; }  // a queued warp not applied yet (shader tour)
-
-// LARECOMP_WARP_AT=<frame>:<level>:<locator>[,<frame>:<level>:<locator>...]  (test hook)
-// LARECOMP_WARP_ON_LOAD=<level>:<locator>: warp once, ~1 s after a save is loaded (hand-off to the user)
-static void warp_on_load(uint64_t frame) {
-    static int done;
-    static uint64_t since;
-    const char *e = getenv("LARECOMP_WARP_ON_LOAD");
-    if (done || !e) return;
-    if (!game_in_play()) { since = 0; return; }
-    if (!since) since = frame;
-    if (frame < since + 60) return;
-    char lvl[64], loc[64];
-    if (sscanf(e, "%63[^:]:%63s", lvl, loc) == 2) warp_request(lvl, loc);
-    done = 1;
-}
-
-static void warp_test(uint64_t frame) {
-    static const char *next;
-    static int init;
-    if (!init) { init = 1; next = getenv("LARECOMP_WARP_AT"); }
-    long at;
-    char lvl[64], loc[64];
-    if (!next || !*next || sscanf(next, "%ld:%63[^:]:%63[^,]", &at, lvl, loc) != 3) return;
-    if ((long)frame < at) return;
-    warp_request(lvl, loc);
-    next = strchr(next, ',');
-    if (next) next++;
-}
+int warp_busy(void) { return g_pending; }  // a queued warp not applied yet
 
 // GA(LEVEL_REQUEST_SITE): performs a pending level-jump request (x0 = request)
-
-// LARECOMP_DUMP_MEM=<frame>:<main offset>:<deref offsets, '+'-separated or ->:<bytes>  e.g. 4400:1cb9fb8:0+8:0x2000
-// -> build/memdump.bin (test hook: [[main+off]+0]+8 ...)
-static void mem_dump_test(uint64_t frame) {
-    static int done;
-    const char *e = getenv("LARECOMP_DUMP_MEM");
-    if (done || !e) return;
-    long at = strtol(e, (char **)&e, 0);
-    if ((long)frame < at || *e != ':') return;
-    done = 1;
-    uint64_t p = MAIN_BASE + strtoull(e + 1, (char **)&e, 16);
-    if (e[0] == '!') { p = strtoull(e + 1, (char **)&e, 16); }  // <frame>:0!<absolute hex>:... (heap addresses)
-    if (*e == ':') e++;
-    while (*e && *e != ':') {
-        if (*e == '-') { e++; continue; }
-        uint64_t off = strtoull(e, (char **)&e, 16);
-        p = LD64(p) + off;
-        if (*e == '+') e++;
-        if (!p) break;
-    }
-    size_t n = *e == ':' ? strtoul(e + 1, NULL, 0) : 0x1000;
-    FILE *f = fopen("build/memdump.bin", "wb");
-    if (f && p) { fwrite((const void *)(uintptr_t)p, 1, n, f); }
-    if (f) fclose(f);
-    LOG("[memdump] frame %llu addr %llx bytes %zu\n", (unsigned long long)frame, (unsigned long long)p, n);
-}
-
-// LARECOMP_TEST_CRASH=<frame>:<segv|terminate|fatal> (test): stop the way those crashes do, for the crash dialog's
-// explanations (runtime/crash_explain.c) - segv: a game-memory read at 0; terminate: the uncaught-exception line
-static void crash_test(uint64_t frame) {
-    static const char *e;
-    static int init;
-    if (!init) init = 1, e = getenv("LARECOMP_TEST_CRASH");
-    if (!e || (uint64_t)strtoull(e, NULL, 10) != frame) return;
-    const char *k = strchr(e, ':');
-    k = k ? k + 1 : "";
-    if (!strcmp(k, "terminate")) FATAL("no function at 0 (lr=70044c7380 _ZSt13get_terminatev+20)\n");
-    if (!strcmp(k, "fatal")) FATAL("test fatal error\n");
-    volatile uint64_t *p = NULL;
-    (void)*p;
-}
-
-// LARECOMP_SHOTS=<frame>,<frame>,... (test): a screenshot at each of those frames, build/shots_<SHOT_ID>_<frame>.png
-// (one run, a filmstrip: a fight, an animation)
-static void shots_test(uint64_t frame) {
-    static const char *e;
-    static int init;
-    if (!init) init = 1, e = getenv("LARECOMP_SHOTS");
-    if (!e) return;
-    for (const char *p = e; *p; ) {
-        if ((uint64_t)strtoull(p, NULL, 10) == frame) {
-            extern char g_window_shot_request[256];  // runtime/hle/hookshot.c
-            const char *id = getenv("SHOT_ID");
-            snprintf(g_window_shot_request, sizeof g_window_shot_request, "build/shots_%s_%llu.png", id ? id : "x",
-                     (unsigned long long)frame);
-            return;
-        }
-        const char *c = strchr(p, ',');
-        if (!c) break;
-        p = c + 1;
-    }
-}
-
-void warp_frame(uint64_t frame) {
-    g_frame_now = frame;
-    crash_test(frame);
-    shots_test(frame);
-    { extern void shader_tour_tick(uint64_t); shader_tour_tick(frame); }
-    warp_test(frame);
-    warp_on_load(frame);
-    mem_dump_test(frame);
-    if (ENV("LARECOMP_LOG_WARPAVAIL") && frame % 300 == 0) {
-        uint64_t gm = LD64(GA(GAME_MGR)), ps = LD64(GA(PLAYER_STATUS_PTR));
-        LOG("[warp] frame %llu gm %llx +4b8 %llx +4a8 %llx level '%s'\n", (unsigned long long)frame, (unsigned long long)gm,
-            gm ? (unsigned long long)LD64(gm + 0x4b8) : 0, gm ? (unsigned long long)LD64(gm + 0x4a8) : 0,
-            ps ? (const char *)(uintptr_t)ps : "");
-    }
-    if (ENV("LARECOMP_LOG_KEYITEMS") && frame % 120 == 0) {  // PlayerStatus key items vs the save buffer copy
-        uint64_t ps = LD64(GA(PLAYER_STATUS_PTR));
-        LOG("[keyitems] frame %llu ps %llx ps+ac %08x save+556c %08x\n", (unsigned long long)frame, (unsigned long long)ps,
-            ps ? *(uint32_t *)(uintptr_t)(ps + 0xac) : 0, *(uint32_t *)(uintptr_t)(GA(LIVE_SAVE) + 0x556c));
-    }
-}
 
 // A level or area change of the game's own under way (Link walked through a doorway or into another area, or a warp
 // point fired): from the moment it starts, the request object the level registered (g_request) holds the destination

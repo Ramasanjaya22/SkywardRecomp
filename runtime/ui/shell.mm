@@ -63,7 +63,7 @@ static std::vector<char> s_horizontal;  // (the row's left / right change its va
 static int s_first = -1, s_focused = -1;
 static bool s_req, s_take_first;
 static int s_req_row = -1;
-static bool s_rail_req, s_rail_focused, s_dbg_forget;
+static bool s_rail_req, s_dbg_forget;
 static const char *s_shown_page[2];  // the page last drawn on each surface
 
 void sf_begin_frame(void) { s_rows.clear(), s_panes.clear(), s_horizontal.clear(), s_first = s_focused = -1; }
@@ -94,12 +94,6 @@ bool sf_take_request(int index) {
     s_req_row = -1;
     return true;
 }
-bool sf_pending(void) {
-    bool left = s_req || s_take_first;
-    s_req = s_take_first = false;
-    s_req_row = -1;
-    return left;
-}
 bool sf_nav_step(int dir) {
     int from = s_focused, n = (int)s_panes.size();  // (the frame before's rows)
     if (from < 0 || from >= n) return false;        // (the cursor isn't on an option row)
@@ -117,15 +111,12 @@ const char *sf_label(int i) { return i >= 0 && i < (int)s_rows.size() ? s_rows[i
 int sf_first(void) { return s_first; }
 int sf_focused(void) { return s_focused; }
 void sf_want_first(bool on) { s_req = on; }
-void sf_want_row(int i) { s_req_row = i; }
 void sf_request_rail(void) { s_rail_req = true; }
-bool sf_rail_focused(void) { return s_rail_focused; }
 void sf_debug_forget(void) { s_dbg_forget = true; }
 
 // ------------------------------------------------------------------ search
 static char s_search[128];
 static bool s_search_active, s_took_back;
-const char *shell_search_text(void) { return s_search; }
 void shell_search_clear(void) { s_search[0] = 0; }
 bool shell_took_back(void) { return s_took_back; }
 void shell_note_back(void) { s_took_back = true; }
@@ -326,7 +317,6 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
         rail_focused = rail_focused || focused;
         if (chosen && !disabled) shell_select(surface, p.id), cur = &p, sf_request_rail();
     }
-    s_rail_focused = rail_focused;
     // search: filters the option rows of the page (label and description)
     ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeight());
     ImGui::SetNextItemWidth(-1);

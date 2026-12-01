@@ -10,12 +10,8 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner, NavCursorVisible)
 
-extern "C" {
-#include "../cosmetic_colour.h"
-}
 #include "option_rows.h"
 #include "palette.h"
-#include "osk.h"
 #include "shell.h"
 
 static float g_scale = 1;
@@ -34,17 +30,6 @@ void opt_mark_next(void) { g_next_mark = true; }
 void opt_warn_next(void) { g_next_warn = true; }
 static int g_indent;
 static int g_pane;  // (0 the left pane, 1 opt_split's right one)
-// Focus state lives in the shell (shell.mm): the launcher and the in-game menu share one manager.
-void opt_focus_first(bool on) { sf_want_first(on); }
-void opt_focus_row(int i) { sf_want_row(i); }
-bool opt_focus_first_left(void) { return sf_pending(); }
-int opt_row_count(void) { return sf_rows(); }
-const char *opt_row_label(int i) { return sf_label(i); }
-int opt_first_row(void) { return sf_first(); }
-int opt_focused_row(void) { return sf_focused(); }
-void opt_frame_reset(void) { sf_begin_frame(); }
-// Up / Down between option rows go by the rows' order, not ImGui's spatial pick.
-bool opt_nav_step(int dir) { return sf_nav_step(dir); }
 static std::unordered_map<ImGuiID, int> g_ids;  // this page's rows so far, by id (two rows with one label)
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
@@ -124,14 +109,14 @@ static int row(const char *label, const std::string &value, bool changed, const 
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     bool off = g_next_disabled;  // (greyed out: still selectable, so its description shows, but it can't change)
-    if (sf_take_first(!off)) {  // (opt_focus_first: the first row that isn't greyed out)
+    if (sf_take_first(!off)) {  // (a pending first-row focus: the first row that isn't greyed out)
         ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
         ImGui::SetNavCursorVisible(true);
         // the page from its top when the row is in its first screen (its section title shows), else the row at the top
         if (ImGui::GetCursorPosY() < ImGui::GetWindowHeight()) ImGui::SetScrollY(0);
         else ImGui::SetScrollHereY(0);
     }
-    if (sf_take_request(idx)) {  // (opt_focus_row / opt_nav_step)
+    if (sf_take_request(idx)) {  // (the shell's row request: Up / Down stepping)
         ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
         ImGui::SetNavCursorVisible(true);
         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
@@ -274,96 +259,11 @@ bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const
 
 bool opt_button(const char *label, const char *desc) { return row(label, "", false, desc) == 2; }
 
-bool opt_radio(const char *label, bool selected, const char *desc) {
-    bool off = g_next_disabled;
-    bool chosen = row(label, "", false, desc) == 2;
-    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    float r = ImGui::GetFontSize() * 0.32f, cx = b.x - 16 * g_scale - r, cy = (a.y + b.y) * 0.5f;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImU32 col = off ? PAL_DIM : selected ? PAL_ACCENT : PAL_TEXT;
-    dl->AddCircle(ImVec2(cx, cy), r, col, 0, 2.0f);
-    if (selected) dl->AddCircleFilled(ImVec2(cx, cy), r * 0.55f, col);
-    return chosen && !selected;
-}
-
 bool opt_action(const char *label, const char *value, const char *desc, bool upper, bool changed) {
     return row(label, value ? value : "", changed, desc, upper) == 2;
 }
 
-bool opt_colour(const char *label, CosColour *c, int slot, const char *desc) {
-    int prev = c->pick;
-    const char *names[N_COL];
-    for (int i = 0; i < N_COL; i++) names[i] = g_col_names[i];
-    char seed[48];
-    int sp = col_pick(c, slot);  // (Default: the seed's own colour, shown as such)
-    if (c->pick == COL_DEFAULT && sp != COL_DEFAULT) snprintf(seed, sizeof seed, "Seed: %s", g_col_names[sp]), names[0] = seed;
-    bool changed = opt_choice(label, &c->pick, names, N_COL, COL_DEFAULT, desc);
-    if (changed && c->pick == COL_CUSTOM && prev != COL_CUSTOM)  // (Custom starts from the colour it was on)
-        c->rgb = prev > COL_DEFAULT && prev < COL_RANDOM ? g_col_rgb[prev] : (c->rgb ? c->rgb : 0xF2F0EA);
-    if (c->pick != COL_CUSTOM) return changed;
-    ImGui::PushID(label);
-    char hex[16];
-    snprintf(hex, sizeof hex, "#%06X", (unsigned)(c->rgb & 0xFFFFFF));
-    opt_indent(1);
-    bool open = opt_action("Custom color", hex, "Any color: pick its hue, saturation and brightness.", true, true);
-    opt_indent(-1);
-    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-    {   // a swatch of it, left of the value
-        float fs = ImGui::GetFontSize(), sw = fs * 1.1f, vw = ImGui::CalcTextSize(hex).x;
-        float x1 = mx.x - 16 * g_scale - vw - fs * 0.5f, y0 = (mn.y + mx.y - sw) * 0.5f;
-        ImU32 col = IM_COL32(c->rgb >> 16 & 255, c->rgb >> 8 & 255, c->rgb & 255, 255);
-        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), col, 4 * g_scale);
-        ImGui::GetWindowDrawList()->AddRect(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), PAL_WHITE_A(90),
-                                            4 * g_scale);
-    }
-    static int test_open = -1;  // LARECOMP_OPEN_PICKER=1 (test): the first Custom row's picker opens by itself
-    if (test_open < 0) test_open = getenv("LARECOMP_OPEN_PICKER") != NULL;
-    if (test_open) test_open = 0, open = true;
-    if (open) ImGui::OpenPopup("##picker");
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * g_scale, 14 * g_scale));
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 9 * g_scale);
-    ImGui::PushStyleColor(ImGuiCol_Border, PAL_ACCENT);
-    ImGui::SetNextWindowPos(ImVec2(mx.x + 12 * g_scale, mn.y), ImGuiCond_Appearing);  // (beside the row, over the description)
-    if (ImGui::BeginPopup("##picker")) {
-        float f[3] = {(c->rgb >> 16 & 255) / 255.0f, (c->rgb >> 8 & 255) / 255.0f, (c->rgb & 255) / 255.0f};
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11);
-        if (ImGui::ColorPicker3("##colour", f, ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoSidePreview |
-                                                   ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoAlpha)) {
-            c->rgb = (uint32_t)lroundf(f[0] * 255) << 16 | (uint32_t)lroundf(f[1] * 255) << 8 | (uint32_t)lroundf(f[2] * 255);
-            changed = true;
-        }
-        if (ImGui::Button("Done") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    ImGui::PopID();
-    return changed;
-}
-
 bool opt_link(const char *label, const char *desc) { return row(label, "", false, desc, true, false, true) == 2; }
-
-static ImGuiID g_text_editing;  // the text row turned into a field (one at a time)
-bool opt_text_editing(const char *label) { return g_text_editing && g_text_editing == ImGui::GetID(label); }
-
-bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const char *desc) {
-    ImGuiID &editing = g_text_editing;
-    static int focus;        // frames left to give it the keyboard focus
-    ImGuiID id = ImGui::GetID(label);
-    if (editing != id) {
-        if (row(label, buf[0] ? buf : (hint ? hint : ""), false, desc) == 2) editing = id, focus = 2;
-        return false;
-    }
-    ImGui::PushID(label);
-    ImGui::SetNextItemWidth(-1);
-    if (focus > 0) ImGui::SetKeyboardFocusHere(), focus--;
-    bool done = ui_input_text("##text", buf, cap, ImGuiInputTextFlags_EnterReturnsTrue, hint, label);
-    if (ImGui::IsItemFocused()) g_desc_focus = desc ? desc : "";
-    if (done || ui_input_text_cancelled() || (focus == 0 && !ImGui::IsItemActive() && !osk_is_open())) editing = 0;
-    ImGui::PopID();
-    return done;
-}
 
 // the left pane's end: its child window, and the description the right pane shows
 static void left_end(void) {
