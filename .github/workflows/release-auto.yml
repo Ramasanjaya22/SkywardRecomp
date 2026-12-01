@@ -352,7 +352,9 @@ jobs:
 
   publish:
     needs: [check, tests, windows, windows-arm64, linux]
-    if: needs.check.outputs.skip != 'true'
+    # (Windows ARM64 is shipped when it builds; its runner is new, so a failure there warns instead of holding back
+    # the x64 zip and the AppImages)
+    if: always() && needs.check.outputs.skip != 'true' && needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write  # (only here: the release)
@@ -375,9 +377,10 @@ jobs:
         run: |
           cd dist
           ls -la
-          [ "$(ls *-windows.zip | wc -l)" = 1 ] && [ "$(ls *-windows-aarch64.zip | wc -l)" = 1 ] &&
+          [ "$(ls *-windows.zip | wc -l)" = 1 ] &&
             [ "$(ls *-linux-x86_64.AppImage | wc -l)" = 1 ] &&
-            [ "$(ls *-linux-aarch64.AppImage | wc -l)" = 1 ] || { echo "::error::expected the Windows x64 and ARM64 zips and both AppImages"; exit 1; }
+            [ "$(ls *-linux-aarch64.AppImage | wc -l)" = 1 ] || { echo "::error::expected the Windows zip and both AppImages"; exit 1; }
+          ARM=; if ls *-windows-aarch64.zip >/dev/null 2>&1; then ARM=1; else echo "::warning::no Windows ARM64 zip (its job did not build): publishing without it"; fi
           sha256sum *.zip *.AppImage > SHA256SUMS
           cat SHA256SUMS
           # the notes: what was merged since the previous release (GitHub's own, from the pull requests), else the commits
@@ -389,7 +392,7 @@ jobs:
             echo "## Download"
             echo
             echo "* **Windows x64:** \`$(ls *-windows.zip)\`. Unzip it anywhere you can write to and run \`SkywardRecomp/skywardrecomp.exe\`."
-            echo "* **Windows ARM64 (experimental):** \`$(ls *-windows-aarch64.zip)\`. Same setup; needs a native ARM64 Windows 11 PC."
+            [ -n "$ARM" ] && echo "* **Windows ARM64 (experimental):** \`$(ls *-windows-aarch64.zip)\`. Same setup; needs a native ARM64 Windows 11 PC."
             echo "* **Linux x86_64 / aarch64 (experimental):** \`*-linux-<arch>.AppImage\`. \`chmod +x\` it and run it."
             echo
             echo "Needs a GPU with Vulkan 1.3 and, on x86-64, a CPU with AVX2 / FMA (Windows 10 / 11 x64; Linux: glibc 2.35 or newer)."
