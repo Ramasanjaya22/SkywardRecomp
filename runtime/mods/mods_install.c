@@ -362,6 +362,12 @@ static bool load_one(const char *path, ModsInstalledList *out) {
     return *m.name && (m.type == MODS_TYPE_ROMFS || m.type == MODS_TYPE_TEXTURES) && push(out, &m);
 }
 
+// readdir gives the manifests in an order that differs by filesystem and OS; name order makes the list (and every
+// order.txt it feeds) the same everywhere.
+static int by_name(const void *a, const void *b) {
+    return strcmp(((const ModsInstalled *)a)->name, ((const ModsInstalled *)b)->name);
+}
+
 bool mods_installed_load(const char *root, ModsInstalledList *out) {
     if (!out) return false;
     out->items = NULL, out->n = out->cap = 0;
@@ -381,6 +387,7 @@ bool mods_installed_load(const char *root, ModsInstalledList *out) {
         }
     }
     closedir(d);
+    if (out->n > 1) qsort(out->items, (size_t)out->n, sizeof *out->items, by_name);
     return true;
 }
 
