@@ -21,8 +21,8 @@ extern "C" {
 static float g_scale = 1;
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
+static float g_left_share = 0.56f;  // the rows pane's share of the width (Controls passes less)
 
-static const ImU32 kGold = PAL_ACCENT;
 static bool g_next_disabled;
 void opt_disable_next(void) { g_next_disabled = true; }
 static const char *g_next_reason;  // (why the next greyed-out row is: a line under it)
@@ -65,9 +65,10 @@ bool opt_reset_page(const char *desc) {
     return true;
 }
 
-void opt_begin(const char *id, float scale) {
+void opt_begin(const char *id, float scale, float left_share) {
     g_page = id;
     g_scale = scale;
+    g_left_share = left_share;
     sf_begin_page();
     {   // a new page starts on its own first row's description: the last page's text (another page's rows) was kept
         static std::string last_page;
@@ -77,7 +78,7 @@ void opt_begin(const char *id, float scale) {
     g_desc_hover.clear(), g_desc_focus.clear();
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
-    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.56f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+    ImGui::BeginChild("##rows", ImVec2(avail.x * g_left_share, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4 * scale));  // (rows close)
     g_desc_first.clear();
     g_ids.clear();
@@ -90,6 +91,9 @@ void opt_section(const char *title) {
     if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1) ImGui::Dummy(ImVec2(0, 10 * g_scale));
     if (g_ui_caption) ImGui::PushFont(g_ui_caption);
     ImGui::TextColored(PAL_DIM_V4, "%s", t.c_str());
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + 2 * g_scale),
+                                        ImVec2(ImGui::GetWindowPos().x + ImGui::GetContentRegionAvail().x,
+                                               ImGui::GetCursorScreenPos().y + 2 * g_scale), PAL_HAIRLINE, 1);
     if (g_ui_caption) ImGui::PopFont();
 }
 
@@ -115,7 +119,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     ImVec2 p = ImGui::GetCursorScreenPos();
     const char *reason = g_next_disabled ? g_next_reason : NULL;
     bool restart = g_next_restart;
-    float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * (reason ? 2.7f : 1.9f);
+    float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * (reason ? 1.9f : 1.47f);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);  // (the row's own border shows the selection)
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
@@ -159,11 +163,11 @@ static int row(const char *label, const std::string &value, bool changed, const 
     if (g_desc_first.empty() && desc) g_desc_first = desc;
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    float r = 9 * g_scale, pad = 16 * g_scale, fs = ImGui::GetFontSize();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), hov || foc ? PAL_WHITE_A(22) : PAL_BLACK_A(40), r);
-    dl->AddRect(p, ImVec2(p.x + w, p.y + h), hov || foc ? (off ? PAL_ACCENT_A(120) : kGold)
-                                             : mark ? PAL_ACCENT_A(130) : PAL_WHITE_A(off ? 18 : 38),
-                r, 0, hov || foc || mark ? 2.0f : 1.0f);
+    float r = 3 * g_scale, pad = 16 * g_scale, fs = ImGui::GetFontSize();
+    if (hov || foc) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), PAL_WHITE_A(14), r);
+    dl->AddLine(ImVec2(p.x, p.y + h), ImVec2(p.x + w, p.y + h), PAL_WHITE_A(15), 1);
+    if (foc) dl->AddRect(p, ImVec2(p.x + w, p.y + h), PAL_ACCENT, r, 0, 2 * g_scale);
+    else if (mark) dl->AddRect(p, ImVec2(p.x + w, p.y + h), PAL_ACCENT_A(130), r, 0, 1 * g_scale);
     std::string t = label;
     (void)upper;  // (labels keep their case: all capitals were hard to read; section titles stay capitals)
     float ty = reason ? p.y + fs * 0.4f : p.y + (h - fs) * 0.5f;
@@ -186,7 +190,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     if (arrows && !value.empty()) {  // ◀ value ▶, drawn (the fonts have no arrow glyphs); a click on one steps
         float aw = fs * 0.42f, gap = fs * 0.55f, cy = ty + fs * 0.52f;
         float rx = right - aw, lx = rx - gap - ImGui::CalcTextSize(value.c_str()).x - gap - aw;
-        ImU32 ac = off ? PAL_OFF : hov || foc ? kGold : PAL_DIM;
+        ImU32 ac = off ? PAL_OFF : hov || foc ? PAL_ACCENT : PAL_TEXT2;
         dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.75f), ImVec2(lx + aw, cy + aw * 0.75f), ac);
         dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.75f), ImVec2(rx, cy + aw * 0.75f), ac);
         if (clicked && !off) {
@@ -199,7 +203,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     }
     if (chevron) {  // ">", drawn (as the arrows above)
         float cw = fs * 0.2f, cy = ty + fs * 0.52f;
-        ImU32 cc = off ? PAL_OFF : hov || foc ? kGold : PAL_TEXT;
+        ImU32 cc = off ? PAL_OFF : hov || foc ? PAL_ACCENT : PAL_TEXT2;
         const ImVec2 pts[] = {ImVec2(right - cw, cy - cw * 1.1f), ImVec2(right, cy), ImVec2(right - cw, cy + cw * 1.1f)};
         dl->AddPolyline(pts, 3, cc, 0, 2.6f * g_scale);
         right -= cw + fs * 0.55f;
@@ -208,12 +212,15 @@ static int row(const char *label, const std::string &value, bool changed, const 
     if (!value.empty()) {
         float vw = ImGui::CalcTextSize(value.c_str()).x, vx = right - vw;
         dl->AddText(ImVec2(vx, ty), off ? PAL_OFF : warn ? PAL_ERR
-                                    : changed ? PAL_TEXT : PAL_TEXT, value.c_str());
+                                    : changed ? PAL_TEXT : PAL_TEXT2, value.c_str());
         if (vx < left_edge) left_edge = vx;
     }
-    if (restart && left_edge < 1e8f)
-        dl->AddText(g_ui_caption ? g_ui_caption : ImGui::GetFont(), 0,
-                    ImVec2(left_edge - tag_w + fs * 0.35f, ty), off ? PAL_OFF : PAL_DIM, "Restart");
+    if (restart && left_edge < 1e8f) {
+        float tx = left_edge - tag_w + fs * 0.35f, tw = ImGui::CalcTextSize("Restart").x;
+        dl->AddRect(ImVec2(tx - 4 * g_scale, ty + 1 * g_scale), ImVec2(tx + tw + 4 * g_scale, ty + fs * 0.95f),
+                    PAL_HAIRLINE, 3 * g_scale, 0, 1);
+        dl->AddText(g_ui_caption ? g_ui_caption : ImGui::GetFont(), 0, ImVec2(tx, ty), off ? PAL_OFF : PAL_DIM, "Restart");
+    }
     if (reason)
         dl->AddText(g_ui_caption ? g_ui_caption : ImGui::GetFont(), 0, ImVec2(p.x + pad, p.y + fs * 1.5f), PAL_DIM, reason);
     if (dup) ImGui::PopID();
@@ -273,7 +280,7 @@ bool opt_radio(const char *label, bool selected, const char *desc) {
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     float r = ImGui::GetFontSize() * 0.32f, cx = b.x - 16 * g_scale - r, cy = (a.y + b.y) * 0.5f;
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImU32 col = off ? PAL_DIM : selected ? kGold : PAL_TEXT;
+    ImU32 col = off ? PAL_DIM : selected ? PAL_ACCENT : PAL_TEXT;
     dl->AddCircle(ImVec2(cx, cy), r, col, 0, 2.0f);
     if (selected) dl->AddCircleFilled(ImVec2(cx, cy), r * 0.55f, col);
     return chosen && !selected;
@@ -315,7 +322,7 @@ bool opt_colour(const char *label, CosColour *c, int slot, const char *desc) {
     if (open) ImGui::OpenPopup("##picker");
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * g_scale, 14 * g_scale));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 9 * g_scale);
-    ImGui::PushStyleColor(ImGuiCol_Border, kGold);
+    ImGui::PushStyleColor(ImGuiCol_Border, PAL_ACCENT);
     ImGui::SetNextWindowPos(ImVec2(mx.x + 12 * g_scale, mn.y), ImGuiCond_Appearing);  // (beside the row, over the description)
     if (ImGui::BeginPopup("##picker")) {
         float f[3] = {(c->rgb >> 16 & 255) / 255.0f, (c->rgb >> 8 & 255) / 255.0f, (c->rgb & 255) / 255.0f};
@@ -375,7 +382,7 @@ static void right_begin(const char *id, ImGuiWindowFlags flags) {
     ImVec2 p = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
     float gap = 24 * g_scale;
     ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + gap * 0.5f, p.y), ImVec2(p.x + gap * 0.5f, p.y + avail.y),
-                                        PAL_ACCENT_A(110), 1.0f);
+                                        PAL_HAIRLINE, 1.0f);
     ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * g_scale, 6 * g_scale));
     ImGui::BeginChild(id, ImVec2(0, avail.y), ImGuiChildFlags_AlwaysUseWindowPadding, flags);
