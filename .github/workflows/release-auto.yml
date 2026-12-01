@@ -223,7 +223,10 @@ jobs:
         shell: pwsh
         run: |
           $os = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64' -or "$os" -ne 'Arm') { throw "not a native ARM64 host: $env:PROCESSOR_ARCHITECTURE / $os" }
+          # (Windows 11 ARM PowerShell says "Arm64"; PROCESSOR_ARCHITEW6432 is set only under x64 emulation)
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -or "$os" -notmatch '^Arm') {
+            throw "not a native ARM64 host: $env:PROCESSOR_ARCHITECTURE / $env:PROCESSOR_ARCHITEW6432 / $os"
+          }
       - name: MSYS2 CLANGARM64 toolchain and dependencies
         uses: msys2/setup-msys2@v2
         with:

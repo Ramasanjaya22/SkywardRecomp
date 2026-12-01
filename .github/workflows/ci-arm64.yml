@@ -41,7 +41,7 @@ jobs:
           Write-Host "PROCESSOR_ARCHITEW6432=$w64"
           Write-Host "OSArchitecture=$os"
           Write-Host "ProcessArchitecture=$pr"
-          if ($pa -ne 'ARM64' -or $w64 -or "$os" -ne 'Arm' -or "$pr" -ne 'Arm') {
+          if ($pa -ne 'ARM64' -or $w64 -or "$os" -notmatch '^Arm' -or "$pr" -notmatch '^Arm') {
             throw "Expected a native ARM64 host, got PROCESSOR_ARCHITECTURE=$pa OSArchitecture=$os ProcessArchitecture=$pr"
           }
           Write-Host "ARM64 CI HOST VERIFIED"
