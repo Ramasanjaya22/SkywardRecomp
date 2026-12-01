@@ -641,7 +641,7 @@ static void tab_saves(void) {
     if (msg[0]) {
         ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.5f));
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(bad ? ImVec4(1, 0.5f, 0.4f, 1) : ImVec4(0.45f, 0.95f, 0.55f, 1), "%s", msg);
+        ImGui::TextColored(bad ? PAL_ERR_V4 : PAL_OK_V4, "%s", msg);
         ImGui::PopTextWrapPos();
     }
     opt_end();
@@ -720,14 +720,14 @@ RT_ON_RESET(menu_reset) {
 }
 
 static void keyboard_draw(ImGuiIO &io, float scale) {
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, PAL_BLACK_A(120));
     float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
     ImGui::Begin("##kbd", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PushFont(g_font_big);
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Enter your name");
+    ImGui::TextColored(PAL_TEXT_V4, "Enter your name");
     ImGui::PopFont();
     static bool was_open, was_pad;
     bool pad = g_last_pad.load(), appearing = !was_open || pad != was_pad;  // (switching device: focus the new one)
@@ -958,7 +958,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowBgAlpha(0.5f * fc_a);
         ImGui::Begin("##freecam", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, fc_a));
+        ImGui::PushStyleColor(ImGuiCol_Text, PAL_WHITE_V4_A(fc_a));
         ImGui::Text("FREECAM %s", fc_act ? "ON" : "OFF");
         ImGui::PopStyleColor();
         ImGui::End();
@@ -967,7 +967,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (note) mods_toast_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
     if (open) {
         // dim the game behind the menu
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, PAL_BLACK_A(110));
         float w = fminf(io.DisplaySize.x * 0.95f, 1800 * scale), h = io.DisplaySize.y - 2 * 18 * scale;  // (all the height: a slim margin)
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);

@@ -9,6 +9,7 @@
 
 #include "imgui.h"
 #include "option_rows.h"
+#include "palette.h"
 
 extern "C" {
 #include "../gamelib.h"
@@ -94,7 +95,7 @@ extern "C" void build_page(float scale) {
     } else {
         ImGui::Dummy(ImVec2(0, 6 * scale));
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.50f, 1.0f),
+        ImGui::TextColored(PAL_WARN_V4,
                            "This copy has no build tools (generator and compiler), so game code can't be built here.");
         ImGui::PopTextWrapPos();
     }

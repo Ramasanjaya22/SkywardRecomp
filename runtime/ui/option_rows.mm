@@ -114,7 +114,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     const char *reason = g_next_disabled ? g_next_reason : NULL;
     bool restart = g_next_restart;
     float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * (reason ? 2.7f : 1.9f);
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the row's own border shows the selection)
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);  // (the row's own border shows the selection)
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     bool off = g_next_disabled;  // (greyed out: still selectable, so its description shows, but it can't change)
@@ -158,9 +158,9 @@ static int row(const char *label, const std::string &value, bool changed, const 
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     float r = 9 * g_scale, pad = 16 * g_scale, fs = ImGui::GetFontSize();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), hov || foc ? IM_COL32(255, 255, 255, 22) : IM_COL32(0, 0, 0, 40), r);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), hov || foc ? PAL_WHITE_A(22) : PAL_BLACK_A(40), r);
     dl->AddRect(p, ImVec2(p.x + w, p.y + h), hov || foc ? (off ? PAL_ACCENT_A(120) : kGold)
-                                             : mark ? PAL_ACCENT_A(130) : IM_COL32(255, 255, 255, off ? 18 : 38),
+                                             : mark ? PAL_ACCENT_A(130) : PAL_WHITE_A(off ? 18 : 38),
                 r, 0, hov || foc || mark ? 2.0f : 1.0f);
     std::string t = label;
     (void)upper;  // (labels keep their case: all capitals were hard to read; section titles stay capitals)
@@ -206,7 +206,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     if (!value.empty()) {
         float vw = ImGui::CalcTextSize(value.c_str()).x, vx = right - vw;
         dl->AddText(ImVec2(vx, ty), off ? PAL_OFF : warn ? PAL_ERR
-                                    : changed ? IM_COL32(255, 255, 255, 255) : PAL_TEXT, value.c_str());
+                                    : changed ? PAL_TEXT : PAL_TEXT, value.c_str());
         if (vx < left_edge) left_edge = vx;
     }
     if (restart && left_edge < 1e8f)
@@ -302,7 +302,7 @@ bool opt_colour(const char *label, CosColour *c, int slot, const char *desc) {
         float x1 = mx.x - 16 * g_scale - vw - fs * 0.5f, y0 = (mn.y + mx.y - sw) * 0.5f;
         ImU32 col = IM_COL32(c->rgb >> 16 & 255, c->rgb >> 8 & 255, c->rgb & 255, 255);
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), col, 4 * g_scale);
-        ImGui::GetWindowDrawList()->AddRect(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), IM_COL32(255, 255, 255, 90),
+        ImGui::GetWindowDrawList()->AddRect(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), PAL_WHITE_A(90),
                                             4 * g_scale);
     }
     static int test_open = -1;  // LARECOMP_OPEN_PICKER=1 (test): the first Custom row's picker opens by itself

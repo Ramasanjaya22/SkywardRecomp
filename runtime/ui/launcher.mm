@@ -1387,16 +1387,16 @@ extern "C" void mods_toast_draw(ImVec2 ds, ImFont *font, float sc) {
             continue;
         }
         float a = fminf(1.0f, (float)left * 2.0f);  // fade in the last half second
-        ImU32 bg = j.ok ? IM_COL32(22, 58, 34, (int)(232 * a)) : IM_COL32(72, 26, 26, (int)(232 * a));
-        ImU32 bd = j.ok ? IM_COL32(120, 200, 140, (int)(210 * a)) : IM_COL32(220, 120, 120, (int)(210 * a));
+        ImU32 bg = j.ok ? PAL_A(PAL_PANEL_U32, (int)(232 * a)) : PAL_A(PAL_PANEL_U32, (int)(232 * a));
+        ImU32 bd = j.ok ? PAL_A(PAL_OK, (int)(210 * a)) : PAL_A(PAL_ERR, (int)(210 * a));
         ImVec2 p(ds.x - pad - w, y), q(p.x + w, p.y + h);
         dl->AddRectFilled(p, q, bg, 12 * sc);
         dl->AddRect(p, q, bd, 12 * sc, 0, 2 * sc);
         char line[256];
         snprintf(line, sizeof line, "%s  %s", j.ok ? "Installed:" : "Install failed:", j.title);
-        dl->AddText(font, 26 * sc, ImVec2(p.x + 16 * sc, p.y + 12 * sc), IM_COL32(240, 240, 235, (int)(255 * a)), line);
+        dl->AddText(font, 26 * sc, ImVec2(p.x + 16 * sc, p.y + 12 * sc), PAL_A(PAL_TEXT, (int)(255 * a)), line);
         const char *sub = j.ok ? "Restart the game to use it." : (j.err[0] ? j.err : "See the Mods page.");
-        dl->AddText(font, 19 * sc, ImVec2(p.x + 16 * sc, p.y + 46 * sc), IM_COL32(208, 208, 202, (int)(225 * a)), sub);
+        dl->AddText(font, 19 * sc, ImVec2(p.x + 16 * sc, p.y + 46 * sc), PAL_A(PAL_TEXT2, (int)(225 * a)), sub);
         y -= h + 10 * sc;
     }
 }
@@ -1436,7 +1436,7 @@ void mods_tab_draw(float sc) {
     if (ImGui::Button("Refresh##mods", ImVec2(104 * sc, 0))) mods_manager_refresh();
     ImGui::EndDisabled();
 
-    if (snap.error[0]) ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.55f, 1), "%s", snap.error);
+    if (snap.error[0]) ImGui::TextColored(PAL_ERR_V4, "%s", snap.error);
     if (snap.busy) ImGui::TextWrapped("%s", snap.status);
 
     // Running installs (if any): a compact line each, with progress and one Cancel for all.
@@ -1461,9 +1461,9 @@ void mods_tab_draw(float sc) {
         const ModsJobUi &j = snap.jobs[i];
         if (!j.finished) continue;
         if (j.ok)
-            ImGui::TextColored(ImVec4(0.62f, 0.86f, 0.66f, 1), "Installed: %s — restart the game to use it.", j.title);
+            ImGui::TextColored(PAL_OK_V4, "Installed: %s — restart the game to use it.", j.title);
         else
-            ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.55f, 1), "Install failed: %s — %s", j.title,
+            ImGui::TextColored(PAL_ERR_V4, "Install failed: %s — %s", j.title,
                                j.err[0] ? j.err : "see the Mods page");
         ImGui::SameLine();
         if (ImGui::SmallButton((std::string("Dismiss##note") + std::to_string(j.slot)).c_str()))
@@ -1497,7 +1497,7 @@ void mods_tab_draw(float sc) {
         if (!cats.empty()) {
             auto chip = [&](const char *label, const std::string &value) {
                 bool on = cat_filter == value;
-                if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.93f, 0.76f, 0.33f, 0.30f));
+                if (on) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
                 if (ImGui::SmallButton((std::string(label) + "##cat" + value).c_str())) {
                     cat_filter = value, browse_page = 0;
                 }
@@ -1561,7 +1561,7 @@ void mods_tab_draw(float sc) {
                 ImGui::PopFont();
                 ImGui::TableNextColumn();
                 if (m.installed) {
-                    ImGui::TextColored(ImVec4(0.70f, 0.86f, 0.70f, 1), "Installed");
+                    ImGui::TextColored(PAL_OK_V4, "Installed");
                 } else if (mods_manager_active(m.id)) {
                     ImGui::TextDisabled("Installing…");
                 } else {
@@ -1617,7 +1617,7 @@ void mods_tab_draw(float sc) {
 #ifdef __APPLE__
         for (int i = 0; i < snap.installed_n; i++)
             if (snap.installed[i].type == MODS_TYPE_TEXTURES) {
-                ImGui::TextColored(ImVec4(1.0f, 0.76f, 0.32f, 1),
+                ImGui::TextColored(PAL_WARN_V4,
                                    "Texture packs need the Vulkan renderer; they don't load with Metal yet.");
                 break;
             }
@@ -1746,18 +1746,18 @@ static void draw_folder_example(float w) {
     w = fminf(w, fs * 15);
     float h = folder_example_height();
     ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
-    const ImU32 body = IM_COL32(14, 32, 66, 255), title = IM_COL32(26, 52, 100, 255), edge = IM_COL32(255, 255, 255, 38),
+    const ImU32 body = PAL_NAVY, title = PAL_NAVY_HI, edge = PAL_HAIRLINE,
                 text = PAL_TEXT, dim = PAL_DIM,
-                gold = PAL_ACCENT, gold_tab = IM_COL32(90, 170, 235, 255),
-                paper = IM_COL32(222, 234, 250, 255), fold = IM_COL32(140, 165, 205, 255),
-                select = IM_COL32(32, 84, 176, 255), text_sel = IM_COL32(250, 250, 255, 255);
-    dl->AddRectFilled(ImVec2(a.x, a.y + fs * 0.12f), ImVec2(b.x, b.y + fs * 0.22f), IM_COL32(0, 0, 0, 70), r);  // shadow
+                gold = PAL_ACCENT, gold_tab = PAL_ACCENT,
+                paper = PAL_TEXT2, fold = PAL_DIM,
+                select = PAL_NAVY_HI, text_sel = PAL_TEXT;
+    dl->AddRectFilled(ImVec2(a.x, a.y + fs * 0.12f), ImVec2(b.x, b.y + fs * 0.22f), PAL_BLACK_A(70), r);  // shadow
     dl->AddRectFilled(a, b, body, r);
     dl->AddRectFilled(a, ImVec2(b.x, a.y + bar), title, r, ImDrawFlags_RoundCornersTop);
-    dl->AddLine(ImVec2(a.x, a.y + bar), ImVec2(b.x, a.y + bar), IM_COL32(0, 0, 0, 90), 1.0f);
+    dl->AddLine(ImVec2(a.x, a.y + bar), ImVec2(b.x, a.y + bar), PAL_BLACK_A(90), 1.0f);
     dl->AddRect(a, b, edge, r, 0, 1.0f);
     // the title bar: three dots on the left, the folder it's in (a typical one) in the middle
-    static const ImU32 dots[] = {IM_COL32(120, 175, 235, 255), IM_COL32(120, 175, 235, 255), IM_COL32(120, 175, 235, 255)};
+    static const ImU32 dots[] = {PAL_ACCENT, PAL_ACCENT, PAL_ACCENT};
     float dr = fs * 0.21f, cy = a.y + bar * 0.5f;
     for (int i = 0; i < 3; i++) dl->AddCircleFilled(ImVec2(a.x + fs * 0.65f + i * fs * 0.62f, cy), dr, dots[i]);
     const char *t = "Documents";
@@ -1770,7 +1770,7 @@ static void draw_folder_example(float w) {
         float y = a.y + bar + pad + i * rh, my = y + rh * 0.5f;
         if (i == 0)  // the folder to choose: selected, as Finder shows it
             dl->AddRectFilled(ImVec2(a.x + fs * 0.25f, y), ImVec2(b.x - fs * 0.25f, y + rh), select, fs * 0.25f);
-        else if (i & 1) dl->AddRectFilled(ImVec2(a.x + 1, y), ImVec2(b.x - 1, y + rh), IM_COL32(255, 255, 255, 9));
+        else if (i & 1) dl->AddRectFilled(ImVec2(a.x + 1, y), ImVec2(b.x - 1, y + rh), PAL_WHITE_A(9));
         float x = a.x + fs * 0.5f + it.depth * fs * 1.25f;
         if (it.kind) {  // ▼ opened, ▶ closed
             float u = fs * 0.2f, cx = x + u;
@@ -1814,7 +1814,7 @@ static void draw_folder_example(float w) {
 static void text_fx(ImDrawList *dl, ImFont *font, float size, ImVec2 p, ImU32 top, ImU32 bottom, const char *t,
                     float shadow) {
     if (shadow > 0)
-        for (float d : {shadow, shadow * 0.5f}) dl->AddText(font, size, ImVec2(p.x + d, p.y + d), IM_COL32(4, 8, 30, 110), t);
+        for (float d : {shadow, shadow * 0.5f}) dl->AddText(font, size, ImVec2(p.x + d, p.y + d), PAL_A(PAL_SCRIM, 110), t);
     int v0 = dl->VtxBuffer.Size;
     dl->AddText(font, size, p, top, t);
     if (top == bottom) return;
@@ -1836,8 +1836,8 @@ static void sparkle(ImDrawList *dl, ImVec2 c, float r, float k, float spin) {
         float a = spin + i * 3.14159265f / 4, rr = (i & 1 ? r * 0.22f : r) * k;
         pts[i] = ImVec2(c.x + cosf(a) * rr, c.y + sinf(a) * rr);
     }
-    dl->AddCircleFilled(c, r * 0.55f * k, IM_COL32(190, 230, 255, (int)(60 * k)));  // soft glow
-    dl->AddConvexPolyFilled(pts, 8, IM_COL32(235, 248, 255, (int)(235 * k)));
+    dl->AddCircleFilled(c, r * 0.55f * k, PAL_ACCENT_A((int)(60 * k)));  // soft glow
+    dl->AddConvexPolyFilled(pts, 8, PAL_A(PAL_TEXT, (int)(235 * k)));
 }
 
 // split .. split_end: that part of the label in its own colour (PLAY's choice: Vanilla in vanilla cream)
@@ -1850,18 +1850,18 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
     ImGui::PushID(label, split ? split : label + strlen(label));
     ImVec2 sz = ImGui::CalcTextSize(label);
     // (EnableNav: otherwise an InvisibleButton can't be reached with the d-pad / arrow keys - ImGui 1.91)
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the hover band shows the selection, no box)
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);  // (the hover band shows the selection, no box)
     bool clicked = ImGui::InvisibleButton("##b", ImVec2(sz.x + 40, sz.y + 6), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     bool hot = ImGui::IsItemFocused() || ImGui::IsItemHovered();
     ImGui::PopID();
     if (hovered) *hovered = hot;
-    ImU32 col = !enabled ? IM_COL32(170, 175, 200, 140) : hot ? PAL_ACCENT : IM_COL32(250, 250, 255, 255);
+    ImU32 col = !enabled ? PAL_OFF : hot ? PAL_ACCENT : PAL_TEXT;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (hot && enabled) {  // a shadow band behind the item (like the version corner's), feathered, with a warm glow
         float x0 = ImGui::GetWindowPos().x, x1 = at.x + sz.x * 0.75f, x2 = at.x + sz.x + sz.y * 3.5f;
         float f = sz.y * 0.22f, y0 = at.y - f * 0.4f, y1 = y0 + f, y3 = at.y + sz.y + f * 0.2f, y2 = y3 - f;
-        ImU32 c = IM_COL32(6, 10, 34, 150), g = IM_COL32(120, 200, 255, 34), n = IM_COL32(6, 10, 34, 0), ng = IM_COL32(120, 200, 255, 0);
+        ImU32 c = PAL_A(PAL_SCRIM, 150), g = PAL_ACCENT_A(34), n = PAL_A(PAL_SCRIM, 0), ng = PAL_ACCENT_A(0);
         for (int pass = 0; pass < 2; pass++) {  // dark band, then the glow over it
             ImU32 a = pass ? g : c, z = pass ? ng : n;
             dl->AddRectFilledMultiColor(ImVec2(x0, y1), ImVec2(x1, y2), a, a, a, a);
@@ -1872,7 +1872,7 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
             dl->AddRectFilledMultiColor(ImVec2(x1, y2), ImVec2(x2, y3), a, z, z, z);
         }
     }
-    ImU32 col_b = hot && enabled ? IM_COL32(90, 170, 245, 255) : col;
+    ImU32 col_b = hot && enabled ? PAL_ACCENT_DIM : col;
     if (split && enabled) {
         std::string head(label, split - label);
         text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, head.c_str(), sz.y * 0.05f);
@@ -1928,11 +1928,11 @@ static void draw_home_chip(const char *text, bool ready, float s) {
     float pad = 12 * s, h = 28 * s;
     float dot = h * 0.5f, w = ImGui::CalcTextSize(text).x + 2 * pad + dot;  // (a status dot, then the one line)
     ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + h),
-                                              ready ? IM_COL32(32, 120, 190, 235) : IM_COL32(40, 64, 104, 230),
+                                              ready ? PAL_ACCENT_A(235) : PAL_A(PAL_NAVY_HI, 230),
                                               h * 0.5f);
-    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + pad + dot * 0.3f, at.y + h * 0.5f), h * 0.15f, ready ? PAL_OK : IM_COL32(250, 205, 125, 255));
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + pad + dot * 0.3f, at.y + h * 0.5f), h * 0.15f, ready ? PAL_OK : PAL_WARN);
     ImGui::SetCursorScreenPos(ImVec2(at.x + pad + dot, at.y + (h - ImGui::GetFontSize()) * 0.5f));
-    ImGui::TextColored(ImVec4(1, 1, 1, 1), "%s", text);
+    ImGui::TextColored(PAL_WHITE_V4, "%s", text);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
     ImGui::PopFont();
 }
@@ -1947,8 +1947,8 @@ static bool draw_home_primary(const char *label, float s, bool *hovered, bool en
     ImVec2 m = ImGui::GetIO().MousePos;
     bool hot = enabled && m.x >= at.x && m.x <= at.x + size.x && m.y >= at.y && m.y <= at.y + size.y;
     ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y),
-                                              !enabled ? PAL_SKY_OFF
-                                              : hot ? PAL_SKY_HI : PAL_SKY,
+                                              !enabled ? PAL_A(PAL_ACCENT_DIM, 200)
+                                              : hot ? PAL_ACCENT : PAL_ACCENT_DIM,
                                               12 * s);
     ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + size.x, at.y + size.y),
                                         PAL_ACCENT_A(170), 12 * s, 0, 2 * s);
@@ -2039,7 +2039,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
     float sc = ds.y / 1080.0f;
     ImDrawList *fg = ImGui::GetForegroundDrawList();
     ImVec2 o = ImGui::GetMainViewport()->Pos;
-    if (!g_auto_update) fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 170));  // (an update: plain)
+    if (!g_auto_update) fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), PAL_BLACK_A(170));  // (an update: plain)
     float f = test_busy && g_prep_frac < 0 ? 0.42f : prep_wait && g_prep_frac < 0 ? 0.99f : extract_progress();
     // (while the game code is built: what's happening, on whose files - runtime/gamebuild.c)
     bool preparing = g_prep_frac >= 0 || prep_wait, recompiling = g_build_frac >= 0 && !preparing;
@@ -2061,7 +2061,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
     fg->AddRect(a, b, PAL_ACCENT_A(140), 14 * sc, 0, 1.5f * sc);
     fg->AddText(g_font_menu, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + 36 * sc), PAL_ACCENT, title);
     ImVec2 ba(a.x + 48 * sc, a.y + bar_y), bb(b.x - 48 * sc, a.y + bar_y + 24 * sc);
-    fg->AddRectFilled(ba, bb, IM_COL32(255, 255, 255, 25), 12 * sc);
+    fg->AddRectFilled(ba, bb, PAL_WHITE_A(25), 12 * sc);
     if (f > 0) fg->AddRectFilled(ba, ImVec2(ba.x + (bb.x - ba.x) * f, bb.y), PAL_ACCENT, 12 * sc);
     char line[200];
     if (preparing) snprintf(line, sizeof line, "%d%%", (int)(f * 100));  // (the title says it)
@@ -2077,7 +2077,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
     if (recompiling) {  // Shader preparation has its own Skip action; cancellation only stops the game-code build.
         ImVec2 ca((a.x + b.x) * 0.5f - 150 * sc, b.y - 66 * sc), cb(ca.x + 300 * sc, ca.y + 44 * sc);
         bool hover = !g_cancel_build && ImGui::IsMouseHoveringRect(ca, cb, false);
-        fg->AddRectFilled(ca, cb, hover ? IM_COL32(40, 90, 160, 255) : IM_COL32(24, 52, 100, 255), 8 * sc);
+        fg->AddRectFilled(ca, cb, hover ? PAL_NAVY_HI : PAL_NAVY, 8 * sc);
         const char *cancel = g_cancel_build ? "Cancelling..." : "Cancel";  // (B / Circle and Esc too)
         ImVec2 cs = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, cancel);
         fg->AddText(g_font_small, sfs, ImVec2((ca.x + cb.x - cs.x) * 0.5f, (ca.y + cb.y - cs.y) * 0.5f),
@@ -2107,7 +2107,7 @@ static void draw_busy_overlay(ImVec2 ds, const std::string &job, bool test_busy,
         ImVec2 ys = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, yes), ns = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, no);
         float bw = fmaxf(ys.x, ns.x) + 64 * sc, bh = line_h + 20 * sc, gap = 24 * sc;
         float qw = fminf(fmaxf(qs.x, 2 * bw + gap) + 96 * sc, ds.x - 32 * sc), qh = 40 * sc + line_h + 32 * sc + bh + 36 * sc;
-        fg->AddRectFilled(a, b, IM_COL32(0, 0, 0, 120), 14 * sc);  // (the bar behind it dimmed)
+        fg->AddRectFilled(a, b, PAL_BLACK_A(120), 14 * sc);  // (the bar behind it dimmed)
         ImVec2 qa(o.x + (ds.x - qw) * 0.5f, o.y + (ds.y - qh) * 0.5f), qb(qa.x + qw, qa.y + qh);
         fg->AddRectFilled(qa, qb, PAL_NAVY, 14 * sc);
         fg->AddRect(qa, qb, PAL_ACCENT_A(200), 14 * sc, 0, 1.5f * sc);
@@ -2863,8 +2863,8 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
             ImGui::Dummy(ImVec2(0, 8 * sc));
             ImGui::PushFont(g_font_menu);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14 * sc);
-            ImGui::PushStyleColor(ImGuiCol_Button, can ? ImGui::ColorConvertU32ToFloat4(PAL_SKY) : ImGui::ColorConvertU32ToFloat4(PAL_SKY_OFF));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(can ? PAL_SKY_HI : PAL_SKY_OFF));
+            ImGui::PushStyleColor(ImGuiCol_Button, can ? ImGui::ColorConvertU32ToFloat4(PAL_ACCENT_DIM) : ImGui::ColorConvertU32ToFloat4(PAL_A(PAL_ACCENT_DIM, 200)));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(can ? PAL_ACCENT : PAL_A(PAL_ACCENT_DIM, 200)));
             ImGui::PushStyleColor(ImGuiCol_Border, PAL_ACCENT_V4);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, can ? 2 * sc : 0);
             if (ImGui::Button(bl, ImVec2(-1, 78 * sc)) && can) {
@@ -3180,9 +3180,9 @@ extern "C" void launcher_run(const char *root) {
     if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
     ImGuiStyle &st = ImGui::GetStyle();
     pal_apply_style(st);
-    st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
-    st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
-    st.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.14f);
+    st.Colors[ImGuiCol_Header] = PAL_CLEAR_V4;
+    st.Colors[ImGuiCol_HeaderHovered] = PAL_WHITE_V4_A(0.08f);
+    st.Colors[ImGuiCol_HeaderActive] = PAL_WHITE_V4_A(0.14f);
     st.Colors[ImGuiCol_NavCursor] = PAL_ACCENT_V4;
     st.FrameRounding = st.WindowRounding = 10;
 #ifdef __APPLE__
@@ -3449,22 +3449,22 @@ extern "C" void launcher_run(const char *root) {
                 else { float u = wa / ia; uv0.x = (1 - u) / 2; uv1.x = 1 - uv0.x; }
                 bg->AddImage(art_on ? ART_TEXID : BG_TEXID, ImVec2(0, 0), ds, uv0, uv1);
             } else if (update_only) {
-                bg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(10, 30, 70, 255));
+                bg->AddRectFilled(ImVec2(0, 0), ds, PAL_NAVY_HI);
             } else {
-                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(18, 50, 110, 255), IM_COL32(50, 110, 190, 255),
-                                            IM_COL32(10, 28, 64, 255), IM_COL32(6, 16, 40, 255));
+                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, PAL_NAVY_HI, PAL_ACCENT_DIM,
+                                            PAL_NAVY, PAL_SCRIM);
             }
             if (!update_only) {  // a shadow banner fading in from the left behind the menu (none at the bottom)
                 const float stops[][2] = {{0.0f, 150}, {0.3f, 130}, {0.44f, 90}, {0.55f, 50}, {0.64f, 18}, {0.74f, 0}};
                 for (int i = 0; i + 1 < (int)(sizeof stops / sizeof stops[0]); i++) {
-                    ImU32 a = IM_COL32(6, 10, 34, (int)stops[i][1]), b = IM_COL32(6, 10, 34, (int)stops[i + 1][1]);
+                    ImU32 a = PAL_A(PAL_SCRIM, (int)stops[i][1]), b = PAL_A(PAL_SCRIM, (int)stops[i + 1][1]);
                     bg->AddRectFilledMultiColor(ImVec2(ds.x * stops[i][0], 0), ImVec2(ds.x * stops[i + 1][0], ds.y), a, b, b, a);
                 }
             }
 
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(ds);
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, PAL_CLEAR_V4);
             ImGui::Begin("##launcher", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
             const bool waiting = g_prep_wait;  // (the menu waits under the bar)
@@ -3495,7 +3495,7 @@ extern "C" void launcher_run(const char *root) {
                 const char *title = "Skyward Sword HD";
                 ImVec2 tp = ImGui::GetCursorScreenPos();
                 text_fx(ImGui::GetWindowDrawList(), ImGui::GetFont(), ImGui::GetFontSize(), tp,
-                        IM_COL32(255, 255, 255, 255), IM_COL32(110, 190, 255, 255), title, 3 * s);
+                        PAL_TEXT, PAL_ACCENT, title, 3 * s);
                 ImGui::Dummy(ImGui::CalcTextSize(title));
                 ImGui::PopFont();
 
@@ -3582,7 +3582,7 @@ extern "C" void launcher_run(const char *root) {
                     ImVec2 ca(wp0.x + x0 - pad, wp0.y + card_top);
                     ImVec2 cb(wp0.x + std::min(x0 + cw + pad, ds.x - 20 * s), wp0.y + links_y + 70 * s);
                     card_dl->ChannelsSetCurrent(0);
-                    card_dl->AddRectFilled(ca, cb, IM_COL32(8, 22, 52, 205), 22 * s);
+                    card_dl->AddRectFilled(ca, cb, PAL_A(PAL_PANEL_U32, 205), 22 * s);
                     card_dl->AddRect(ca, cb, PAL_ACCENT_A(70), 22 * s, 0, 1.5f * s);
                     card_dl->ChannelsMerge();
                 }
@@ -3591,7 +3591,7 @@ extern "C" void launcher_run(const char *root) {
                 // loaded game say so
                 float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;  // (all the height: a slim margin)
                 ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
+                                                          ImGui::GetWindowPos().y + ds.y), PAL_BLACK_A(110));
                 ImVec2 wp = ImGui::GetWindowPos();
                 ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, PAL_PANEL_V4);
@@ -3652,7 +3652,7 @@ extern "C" void launcher_run(const char *root) {
             if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
                 const char *b = strrchr(f, '/');
                 ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + 20 * s, ImGui::GetWindowPos().y + 16 * s),
-                                                    IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
+                                                    PAL_TEXT, b ? b + 1 : f);
             }
             {  // version, and a newer release when the update check found one (lower right). The background is
                // always the title movie's still: bright clouds here, under a shadow banner from the right
@@ -3660,14 +3660,14 @@ extern "C" void launcher_run(const char *root) {
                 ImFont *font = ImGui::GetFont();
                 float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 60 * s;
                 auto text = [&](ImVec2 p, float size, ImU32 col, const char *t, bool bold) {
-                    for (float d : {2.5f, 1.5f, 0.8f}) dl->AddText(font, size, ImVec2(p.x + d * s, p.y + d * s), IM_COL32(4, 8, 30, 150), t);
+                    for (float d : {2.5f, 1.5f, 0.8f}) dl->AddText(font, size, ImVec2(p.x + d * s, p.y + d * s), PAL_A(PAL_SCRIM, 150), t);
                     dl->AddText(font, size, p, col, t);
                     if (bold) dl->AddText(font, size, ImVec2(p.x + 0.7f * s, p.y), col, t);
                 };
                 std::string ver = tag_label(LARECOMP_VERSION, true);
                 float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
                 ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
-                text(ImVec2(right - vsz.x, y), vs, IM_COL32(255, 255, 255, 255), ver.c_str(), false);
+                text(ImVec2(right - vsz.x, y), vs, PAL_TEXT, ver.c_str(), false);
                 // Support (Ko-fi) right under the version: the screen every player lands on, one click from paying
                 const char *sl = "SUPPORT";
                 float ss = fs * 0.95f;
@@ -3677,10 +3677,10 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::SetCursorScreenPos(bp);
                 bool sclick = ImGui::InvisibleButton("support_home", ImVec2(bw, bh));
                 bool shover = ImGui::IsItemHovered();
-                dl->AddRectFilled(bp, bp1, shover ? PAL_SKY_HI : PAL_SKY, 8 * s);
+                dl->AddRectFilled(bp, bp1, shover ? PAL_ACCENT : PAL_ACCENT_DIM, 8 * s);
                 dl->AddRect(bp, bp1, PAL_ACCENT_A(shover ? 220 : 120), 8 * s, 0, 1.2f * s);
                 dl->AddText(font, ss, ImVec2(bp.x + (bw - slsz.x) * 0.5f, bp.y + (bh - slsz.y) * 0.5f),
-                            IM_COL32(255, 255, 255, 255), sl);
+                            PAL_TEXT, sl);
                 if (shover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 if (sclick) SDL_OpenURL(support_kofi_url());
                 pthread_mutex_lock(&g_update_lock);
@@ -3692,13 +3692,13 @@ extern "C" void launcher_run(const char *root) {
                     float wp = font->CalcTextSizeA(fs, FLT_MAX, 0, pre.c_str()).x;
                     ImVec2 lsz = font->CalcTextSizeA(fs, FLT_MAX, 0, link.c_str());
                     ImVec2 lp(right - lsz.x, bp1.y + 8 * s);
-                    text(ImVec2(lp.x - wp, lp.y), fs, IM_COL32(200, 214, 250, 255), pre.c_str(), false);
+                    text(ImVec2(lp.x - wp, lp.y), fs, PAL_TEXT2, pre.c_str(), false);
                     ImGui::SetCursorScreenPos(lp);
                     bool click = ImGui::InvisibleButton("update", lsz);
                     bool hover = ImGui::IsItemHovered();
                     // the menu's hover colours (yellow to orange), lighter while the link itself is hovered
-                    ImU32 col = hover ? IM_COL32(220, 245, 255, 255) : PAL_ACCENT;
-                    ImU32 col_b = hover ? IM_COL32(150, 205, 255, 255) : IM_COL32(90, 170, 245, 255);
+                    ImU32 col = hover ? PAL_TEXT : PAL_ACCENT;
+                    ImU32 col_b = hover ? PAL_ACCENT : PAL_ACCENT_DIM;
                     text_fx(dl, font, fs, lp, col, col_b, link.c_str(), 1.5f * s);
                     text_fx(dl, font, fs, ImVec2(lp.x + 0.7f * s, lp.y), col, col_b, link.c_str(), 0);  // (faux bold)
                     if (hover) {

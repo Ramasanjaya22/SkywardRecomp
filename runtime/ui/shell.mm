@@ -212,7 +212,7 @@ static bool rail_item(const ShellPage *p, bool selected, bool disabled, float sc
                       bool *focused_out) {
     float h = 46 * scale, w = ImGui::GetContentRegionAvail().x;
     ImVec2 a = ImGui::GetCursorScreenPos();
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);
     ImGui::BeginDisabled(disabled);
     bool clicked = ImGui::InvisibleButton(p->id, ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::EndDisabled();
@@ -227,7 +227,7 @@ static bool rail_item(const ShellPage *p, bool selected, bool disabled, float sc
     ImDrawList *dl = ImGui::GetWindowDrawList();
     float r = 9 * scale;
     if (selected || hot)
-        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), selected ? PAL_ACCENT_A(38) : IM_COL32(255, 255, 255, 16), r);
+        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), selected ? PAL_ACCENT_A(38) : PAL_WHITE_A(16), r);
     if (selected) dl->AddRectFilled(a, ImVec2(a.x + 4 * scale, a.y + h), PAL_ACCENT, r);
     ImU32 col = disabled ? PAL_OFF : selected || hot ? PAL_ACCENT : PAL_TEXT;
     draw_icon(dl, p->icon, ImVec2(a.x + 26 * scale, a.y + h * 0.5f), 9 * scale, col);
@@ -273,19 +273,19 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
 
     // header: the page's name, and close / back at the right
     ImGui::PushFont(font_big);
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", cur->label);
+    ImGui::TextColored(PAL_TEXT_V4, "%s", cur->label);
     ImGui::PopFont();
     if (chrome & (SHELL_CHROME_CLOSE | SHELL_CHROME_BACK)) {
         float bx = 44 * scale;
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
         ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);
         bool hit = ImGui::InvisibleButton("##shell_back", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
         ImGui::PopStyleColor();
         bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-        ImU32 col = hot ? IM_COL32(236, 194, 84, 255) : IM_COL32(220, 216, 205, 255);
+        ImU32 col = hot ? PAL_ACCENT : PAL_TEXT2;
         ImDrawList *dl = ImGui::GetWindowDrawList();
-        if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * scale);
+        if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), PAL_WHITE_A(20), 8 * scale);
         float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
         if (chrome & SHELL_CHROME_BACK) {  // a left arrow
             dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx * 0.5f), col, t);

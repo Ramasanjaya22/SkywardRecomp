@@ -11,6 +11,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetFocusID, NavCursorVisible)
 #include "option_rows.h"
+#include "palette.h"
 
 extern "C" {
 #include "../input_bind.h"
@@ -187,8 +188,8 @@ static void keyboard_map(float scale) {
             if (slot >= 0) onmap[slot] = true;
             ImGui::PushID((int)sc);
             if (slot >= 0) {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.10f, 0.85f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.70f, 0.54f, 0.14f, 0.95f));
+                ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_DIM_V4);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, PAL_ACCENT_V4);
                 if (ImGui::Button(rows[r][c].lab, ImVec2(w, h))) {
                     bind_capture_cancel();
                     bind_capture_begin(BIND_DEV_KEY, slot);
@@ -377,15 +378,15 @@ static void calibrate_sticks(float scale) {
         for (int s = 0; s < 2; s++) {
             ImVec2 p = s ? p1 : p0, c(p.x + sz / 2, p.y + sz / 2);
             float R = sz / 2 - 2 * scale;
-            dl->AddCircle(c, R, IM_COL32(255, 255, 255, 60), 0, 1.5f * scale);
-            dl->AddCircle(c, R * g_settings.stick_outer_range, IM_COL32(120, 200, 255, 90), 0, 1.2f * scale);
-            dl->AddCircleFilled(c, R * inner[s], IM_COL32(255, 255, 255, 25));
-            dl->AddLine(ImVec2(c.x - R, c.y), ImVec2(c.x + R, c.y), IM_COL32(255, 255, 255, 30));
-            dl->AddLine(ImVec2(c.x, c.y - R), ImVec2(c.x, c.y + R), IM_COL32(255, 255, 255, 30));
+            dl->AddCircle(c, R, PAL_WHITE_A(60), 0, 1.5f * scale);
+            dl->AddCircle(c, R * g_settings.stick_outer_range, PAL_ACCENT_A(90), 0, 1.2f * scale);
+            dl->AddCircleFilled(c, R * inner[s], PAL_WHITE_A(25));
+            dl->AddLine(ImVec2(c.x - R, c.y), ImVec2(c.x + R, c.y), PAL_WHITE_A(30));
+            dl->AddLine(ImVec2(c.x, c.y - R), ImVec2(c.x, c.y + R), PAL_WHITE_A(30));
             ImVec2 rp(c.x + raw[s * 2] / 32767.0f * R, c.y - raw[s * 2 + 1] / 32767.0f * R);
             ImVec2 op(c.x + out[s * 2] / 32767.0f * R, c.y - out[s * 2 + 1] / 32767.0f * R);
-            dl->AddCircleFilled(rp, 3 * scale, IM_COL32(200, 200, 200, 120));
-            dl->AddCircleFilled(op, 4 * scale, IM_COL32(120, 220, 140, 255));
+            dl->AddCircleFilled(rp, 3 * scale, PAL_WHITE_A(120));
+            dl->AddCircleFilled(op, 4 * scale, PAL_OK);
         }
         ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + sz + 2 * scale));
         ImGui::TextDisabled("%s  raw %d / %d", names[0], raw[0], raw[1]);
