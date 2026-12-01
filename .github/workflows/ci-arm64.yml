@@ -93,7 +93,7 @@ jobs:
           build/zig/zig.exe version
 
       - name: LGPL FFmpeg ARM64 dependency prefix
-        run: make ARCH=aarch64 deps-windows  # (MSYS2's uname -m says x86_64 even here)
+        run: make ARCH=aarch64 deps-windows
 
       - name: Build the ARM64 app
         run: make ARCH=aarch64 -j"$(nproc)" build/skywardrecomp.exe

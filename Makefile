@@ -31,6 +31,9 @@ endif
 # shell builds natively. The generator and helpers stay on the host machine either way, so GENSIMD follows the target.
 ifeq ($(PLATFORM),windows)
 HOSTARCH := $(patsubst arm64,aarch64,$(shell uname -m))
+ifneq (,$(findstring CLANGARM64,$(MSYSTEM)))  # (MSYS2's uname -m says x86_64 even in CLANGARM64: that shell is native ARM64)
+HOSTARCH := aarch64
+endif
 ARCH     ?= $(HOSTARCH)
 ifneq ($(ARCH),$(HOSTARCH))
 CROSS    := --target=$(ARCH)-windows-gnu $(if $(SYSROOT),--sysroot=$(SYSROOT))
@@ -292,6 +295,7 @@ $(B)/rt/ui/%.o: runtime/ui/%.mm $(RT_HDRS)
 	$(CXX) $(CXXFLAGS) $(UIFLAGS) -c $< -o $@
 
 $(B)/rt/ui/launcher.o: runtime/ui/assets/backdrop_data.h
+$(B)/rt/nvn/texpatch.o: runtime/nvn/assets/prompt_icons_data.h
 
 $(B)/imgui/%.o: $(IMGUI)/%.cpp
 	@mkdir -p $(dir $@)

@@ -6,7 +6,8 @@
 // masks, BC3 / ASTC colour versions) and the pictogram font's sheet (pictogram.bffnt: RGBA8, the inline icons of
 // message text). They are recognised by content: the user's own UI archives are read once and each texture the game
 // uploads is compared with the known ones (same size, same bytes). A known glyph keeps the game's button shape and
-// colours; only its label is redrawn: the old label (the pixels inside the shape that differ from the body colour)
+// colours; only its label is redrawn. SS's glyphs are TPL textures (tr_aBtn_00, ... 88x88) in its Layout archives
+// (romfs.bin), read through runtime/nvn/ss_tpl.h and compared as decoded images. The redraw: the old label (the pixels inside the shape that differ from the body colour)
 // is painted over with the body colour and the new label (Xbox letters, PlayStation symbols, drawn here with a
 // system font / simple geometry) composited in its place. Changed 4x4 blocks are re-encoded to the original format.
 //
@@ -15,7 +16,9 @@
 // cross, X (north) = Y / triangle, Y (west) = X / square; L / R = LB / RB, L1 / R1; ZL / ZR = LT / RT, L2 / R2;
 // Plus / Minus = Menu / View, Options / Create. A button remapped on a Nintendo-style pad gets Nintendo letters; one
 // moved to a stick click / the d-pad gets LS / RS (L3 / R3) or an arrow. Stick glyphs stay. While the keyboard / mouse
-// is the last input (runtime/hle/input.c), each glyph shows the key bound to its input instead, as text (bind_prompt_key).
+// is the last input (runtime/hle/input.c), each glyph shows the key bound to its input instead, as text (bind_prompt_key),
+// or with Mouse combat the mouse button driving it as a picture (bind_prompt_mouse; the right stick's glyph: left click).
+// The pictures: Kenney's Input Prompts (CC0), runtime/nvn/assets/prompt_icons_data.h.
 #include "texpatch.h"
 
 #include <math.h>
@@ -27,20 +30,26 @@
 #include "../hle.h"
 #include "../input_bind.h"
 #include "../paths.h"
+#include "../prompt_mouse.h"
 #include "../settings.h"
+#include "assets/prompt_icons_data.h"
 #include "astc.h"
 #include "recolour.h"
 #include "skin_face.h"
+#include "ss_tpl.h"
 #include "tegra.h"
 
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "../../third_party/imgui/imstb_truetype.h"
 
-enum { K_BC5, K_BC3, K_ASTC4, K_RGBA8, K_BC1 };
+enum { K_BC5, K_BC3, K_ASTC4, K_RGBA8, K_BC1, K_RG8 };  // (K_RG8: SS's IA8 glyphs, R = intensity, G = alpha)
 enum { R_A = 1, R_B, R_X, R_Y, R_L, R_R, R_ZL, R_ZR, R_PLUS, R_MINUS, R_HERO, R_SHEET, R_BOTTLE, R_BOTTLE_MODEL, R_FAIRY_MODEL,
        R_ITEM_CURSOR, R_TUNIC, R_TUNIC_RED, R_TUNIC_BLUE, R_HEART, R_POWDER_MODEL, R_DGN_MAP, R_MAP_MODEL, R_POWER_PIECE_MODEL,
-       R_SKIN };
+       R_SKIN, R_RSTICK };
+// Ref.bhl of SS's glyphs: data is the decoded image (rows, no padding); the upload is deswizzled to compare, as the
+// padding of its GOBs holds whatever the memory held before
+#define BHL_LINEAR 0xFF
 enum { STYLE_NINTENDO, STYLE_XBOX, STYLE_PS };
 // labels: R_A..R_MINUS = the button that role is on by default; or these
 enum { L_LS = 32, L_RS, L_DUP, L_DDOWN, L_DLEFT, L_DRIGHT, L_OTHER };
@@ -53,7 +62,7 @@ typedef struct {
     char name[32];
 } Ref;
 
-static Ref g_refs[96];
+static Ref g_refs[160];
 static int g_nrefs;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
@@ -70,10 +79,45 @@ static uint8_t *read_file(const char *p, size_t *len) {
     return d;
 }
 
+#ifdef _WIN32
+#define TP_FSEEK _fseeki64  // (romfs.bin is several GB)
+#else
+#define TP_FSEEK fseeko
+#endif
+
 static uint8_t *read_all(const char *rel, size_t *len) {  // (the game's own files, never a seed's)
+    const char *romfs = g_romfs_dir ? g_romfs_dir : "extracted/romfs";
     char p[1200];
-    snprintf(p, sizeof p, "%s/%s", g_romfs_dir ? g_romfs_dir : "extracted/romfs", rel);
-    return read_file(p, len);
+    snprintf(p, sizeof p, "%s/%s", romfs, rel);
+    uint8_t *d = read_file(p, len);
+    if (d) return d;
+    // no romfs/ folder (SS): the romfs.bin image next to it, its files listed in index.json ({"path": ..., "offset":
+    // N, "size": N}, as shader_prep.c's ss_arc_read); cut "/romfs" by name: romfs/.. fails without the folder
+    static char *index;
+    static bool index_read;
+    size_t rl = strlen(romfs);
+    int base = rl >= 6 && !strcmp(romfs + rl - 6, "/romfs") ? (int)(rl - 6) : (int)rl;
+    if (!index_read) {
+        index_read = true;
+        size_t n;
+        snprintf(p, sizeof p, "%.*s%s/index.json", base, romfs, base == (int)rl ? "/.." : "");
+        char *j = (char *)read_file(p, &n), *z = j ? realloc(j, n + 1) : NULL;
+        if (z) z[n] = 0, index = z;
+        else free(j);
+    }
+    char key[300];
+    snprintf(key, sizeof key, "\"%s\"", rel);
+    char *e = index ? strstr(index, key) : NULL;
+    char *o = e ? strstr(e, "\"offset\":") : NULL, *s = e ? strstr(e, "\"size\":") : NULL;
+    if (!o || !s) return NULL;
+    long long at = strtoll(o + 9, NULL, 10), n = strtoll(s + 7, NULL, 10);
+    snprintf(p, sizeof p, "%.*s%s/romfs.bin", base, romfs, base == (int)rl ? "/.." : "");
+    FILE *f = n > 0 && n < (256 << 20) ? fopen(p, "rb") : NULL;
+    if (!f) return NULL;
+    if ((d = malloc((size_t)n)) && (TP_FSEEK(f, at, SEEK_SET) || fread(d, 1, (size_t)n, f) != (size_t)n)) free(d), d = NULL;
+    fclose(f);
+    if (d) *len = (size_t)n;
+    return d;
 }
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -114,6 +158,10 @@ static int role_of(const char *name) {
         {"Hp_00^w", R_HEART}, {"Hp_01^w", R_HEART}, {"Hp_02^w", R_HEART}, {"HeartUp^w", R_HEART},
         // the Items page's cursor brackets: identified only (hidden while the companion card has the cursor, pets.c)
         {"ItemCursor_", R_ITEM_CURSOR},
+        // SS's glyphs (TPL in the Layout archives; no separate right-stick click glyph: _00.._06 are its tilt frames)
+        {"tr_aBtn_", R_A}, {"tr_bBtn_", R_B}, {"tr_xBtn_", R_X}, {"tr_yBtn_", R_Y}, {"tr_lBtn_", R_L}, {"tr_rBtn_", R_R},
+        {"tr_zlBtn_", R_ZL}, {"tr_zrBtn_", R_ZR}, {"tr_plusBtn_", R_PLUS}, {"tr_minusBtn_", R_MINUS},
+        {"tr_rStick_", R_RSTICK},
     };
     for (unsigned i = 0; i < sizeof m / sizeof *m; i++)
         if (!strncmp(name, m[i].prefix, strlen(m[i].prefix))) return m[i].role;
@@ -177,7 +225,29 @@ static void scan_sarc(const char *rel) {
     free(d);
 }
 
+// SS: a Layout archive's glyph textures (timg/tr_*.tpl), decoded to what the game uploads
+static void on_ss_file(const char *path, const uint8_t *b, uint32_t size, void *u) {
+    (void)u;
+    int role = strncmp(path, "timg/", 5) ? 0 : role_of(path + 5);
+    uint32_t w, h, bpp;
+    uint8_t *img;
+    if (!role || ss_tpl_decode(b, size, &w, &h, &bpp, &img) < 0) return;
+    char name[32];
+    snprintf(name, sizeof name, "%.*s", (int)(strcspn(path + 5, ".")), path + 5);
+    add_ref(role, bpp == 4 ? K_RGBA8 : K_RG8, 0, w, h, 1, img, w * h * bpp, name, BHL_LINEAR);
+    free(img);
+}
+
 static void load_refs(void) {
+    static const char *const ss_arcs[] = {"DoButton", "FileSelect", "Map2D", "MenuHelp", "MenuOptions", "MenuPause",
+                                          "SeekerStone", "Shop", "SoftwareKeyboard", "System2D", "Title2D"};
+    for (int a = 0; a < (int)(sizeof ss_arcs / sizeof *ss_arcs); a++) {
+        char rel[64];
+        size_t len;
+        snprintf(rel, sizeof rel, "Layout/%s.arc", ss_arcs[a]);
+        uint8_t *d = read_all(rel, &len);
+        if (d) ss_u8_walk(d, len, on_ss_file, NULL), free(d);
+    }
     scan_sarc("region_common/ui/Game.arc");
     scan_sarc("region_common/ui/StartUp.arc");
     scan_sarc("regionUS/common/ui/GameRegionCommon.arc");
@@ -202,7 +272,7 @@ static void load_refs(void) {
             if (!memcmp(f + i, "BNTX\0\0\0\0", 8)) { scan_bntx(f + i, len - i, true); break; }
         free(f);
     }
-    LOG("[texpatch] %d known textures (button glyphs, pictogram sheet, Hero Mode icon, bottle icon / model, tunic, hearts)\n",
+    LOG("[texpatch] %d known textures (button glyphs (SS: Layout archives), pictogram sheet, Hero Mode icon, bottle icon / model, tunic, hearts)\n",
         g_nrefs);
 }
 
@@ -223,8 +293,26 @@ int texpatch_identify(const NvnTexture *t) {
     pthread_once(&g_once, load_refs);
     if (!t->addr || t->depth > 1) return -1;
     uint64_t total = tegra_total_size(&t->layout);
-    for (int i = 0; i < g_nrefs; i++) {
+    uint8_t *lin = NULL;  // (the upload's level 0 as rows, for SS's glyphs: made at the first one of its size)
+    int found = -1;
+    for (int i = 0; i < g_nrefs && found < 0; i++) {
         const Ref *r = &g_refs[i];
+        if (r->bhl == BHL_LINEAR) {
+            uint32_t bpp = r->kind == K_RGBA8 ? 4 : 2;
+            if (r->w != t->width || r->h != t->height || t->levels > 1 || !t->layout.fmt || t->layout.fmt->bpb != bpp)
+                continue;
+            if (!lin) {
+                if (t->flags & 0x10 ? (uint64_t)t->stride * (r->h - 1) + r->w * bpp > total : r->size > total) continue;
+                lin = malloc(r->size);
+                if (t->flags & 0x10)  // (pitch-linear)
+                    for (uint32_t y = 0; y < r->h; y++)
+                        memcpy(lin + y * r->w * bpp, (const uint8_t *)(uintptr_t)t->addr + (uint64_t)y * t->stride, r->w * bpp);
+                else
+                    tegra_deswizzle((const uint8_t *)(uintptr_t)t->addr, lin, r->w, r->h, 1, bpp, t->layout.block_height_log2, 0);
+            }
+            if (!memcmp(lin, r->data, r->size)) found = i;
+            continue;
+        }
         // (only the bottle model's and the tunic's maps have mip levels: compared in full, all levels)
         bool tunic = r->role == R_TUNIC || r->role == R_TUNIC_RED || r->role == R_TUNIC_BLUE;
         if (r->w != t->width || r->h != t->height || (r->role != R_POWDER_MODEL && r->role != R_MAP_MODEL &&
@@ -232,11 +320,16 @@ int texpatch_identify(const NvnTexture *t) {
             (t->levels > 1) != (r->role == R_BOTTLE_MODEL || r->role == R_FAIRY_MODEL || tunic || r->role == R_SKIN))) continue;
         uint64_t n = r->size < total ? r->size : total;
         if (!memcmp((const void *)(uintptr_t)t->addr, r->data, n)) {
-            static int nlog;
-            if (nlog++ < 64) LOG("[texpatch] %s (%ux%u fmt %#x) uploaded\n", r->name, r->w, r->h, t->format);
+            found = i;
             if (tunic) { g_tunic_layout = t->layout; g_tunic_layout_ok = true; }  // (all three: the same layout)
-            return i;
         }
+    }
+    free(lin);
+    if (found >= 0) {
+        static int nlog;
+        const Ref *r = &g_refs[found];
+        if (nlog++ < 64) LOG("[texpatch] %s (%ux%u fmt %#x) uploaded\n", r->name, r->w, r->h, t->format);
+        return found;
     }
     int rc = recolour_identify(t, total);  // (Cosmetics recolours: identified only, runtime/nvn/recolour.c)
     return rc >= 0 ? TEXPATCH_RECOLOUR_BASE + rc : -1;
@@ -302,18 +395,26 @@ static const char *key_text(int role) {
     return role >= R_A && role <= R_MINUS ? bind_prompt_key(k_slot_of_role[role]) : NULL;
 }
 
+// The mouse button a glyph shows (PROMPT_MOUSE_*): mouse combat's right click / Mouse 4 / left / middle click
+static int mouse_icon(int role) {
+    if (role >= R_A && role <= R_MINUS) return bind_prompt_mouse(k_slot_of_role[role]);
+    return role == R_RSTICK ? bind_prompt_mouse(PROMPT_SLOT_RS_TILT) : PROMPT_MOUSE_NONE;
+}
+
 static uint32_t labels_hash(void) {
     uint32_t h = 0;
     for (int r = R_A; r <= R_MINUS; r++) {
         h = h * 41 + (uint32_t)(prompt_label(r) - r + 64);
         for (const char *k = key_text(r); k && *k; k++) h = h * 41 + (uint8_t)*k;  // (a key shows; the device switch too)
     }
+    for (int r = R_A; r <= R_RSTICK; r = r == R_MINUS ? R_RSTICK : r + 1) h = h * 41 + (uint32_t)mouse_icon(r);
     return h;
 }
 
-// (a Nintendo-style glyph is only redrawn when its button was remapped, or it shows a key)
+// (a Nintendo-style glyph is only redrawn when its button was remapped, or it shows a key / mouse button)
 static bool restyled(int role, int style) {
-    return style != STYLE_NINTENDO || prompt_label(role) != role || key_text(role) != NULL;
+    return style != STYLE_NINTENDO || prompt_label(role) != role || key_text(role) != NULL ||
+           mouse_icon(role) != PROMPT_MOUSE_NONE;
 }
 
 static void cosmetics_test(void);
@@ -437,6 +538,15 @@ static void astc_encode4(const uint8_t px[16][4], bool srgb, uint8_t *b) {
 static void decode_image(const Ref *r, const uint8_t *src, uint32_t row, uint8_t *img) {
     uint32_t W = r->w, H = r->h, bw = (W + 3) / 4, bh = (H + 3) / 4;
     if (r->kind == K_RGBA8) { for (uint32_t y = 0; y < H; y++) memcpy(img + y * W * 4, src + y * row, W * 4); return; }
+    if (r->kind == K_RG8) {  // (intensity, alpha) -> grey RGBA
+        for (uint32_t y = 0; y < H; y++)
+            for (uint32_t x = 0; x < W; x++) {
+                const uint8_t *s = src + y * row + x * 2;
+                uint8_t *q = img + (y * W + x) * 4;
+                q[0] = q[1] = q[2] = s[0], q[3] = s[1];
+            }
+        return;
+    }
     if (r->kind == K_ASTC4) {
         uint8_t *blocks = malloc((size_t)bw * bh * 16);
         for (uint32_t y = 0; y < bh; y++) memcpy(blocks + y * bw * 16, src + y * row, bw * 16);
@@ -465,6 +575,15 @@ static void decode_image(const Ref *r, const uint8_t *src, uint32_t row, uint8_t
 static void encode_image(const Ref *r, const uint8_t *img, const uint8_t *dirty, uint8_t *dst, uint32_t row) {
     uint32_t W = r->w, H = r->h, bw = (W + 3) / 4, bh = (H + 3) / 4;
     if (r->kind == K_RGBA8) { for (uint32_t y = 0; y < H; y++) memcpy(dst + y * row, img + y * W * 4, W * 4); return; }
+    if (r->kind == K_RG8) {  // (the label's colour as its grey level)
+        for (uint32_t y = 0; y < H; y++)
+            for (uint32_t x = 0; x < W; x++) {
+                const uint8_t *q = img + (y * W + x) * 4;
+                uint8_t *d = dst + y * row + x * 2;
+                d[0] = (uint8_t)((q[0] + q[1] + q[2]) / 3), d[1] = q[3];
+            }
+        return;
+    }
     for (uint32_t by = 0; by < bh; by++)
         for (uint32_t bx = 0; bx < bw; bx++) {
             if (!dirty[by * bw + bx]) continue;
@@ -588,13 +707,23 @@ static bool draw_text(float *cv, const char *text) {
 }
 
 // The new label `role` (R_* / L_*, canvas coverage), or `key` (the key's name, as text) while the keyboard / mouse is
-// the last input. symbol = true: a square pictogram (fitted by its size, not cap height).
-static bool draw_label(int role, int style, const char *key, float *cv, bool *symbol) {
+// the last input, or `icon` (PROMPT_MOUSE_*: a mouse button's picture). symbol = true: a square pictogram (fitted by
+// its size, not cap height). Stick glyphs change only for an icon.
+_Static_assert(sizeof kPromptIconLmb == CV * CV, "prompt icon size");
+static bool draw_label(int role, int style, const char *key, int icon, float *cv, bool *symbol) {
     memset(cv, 0, sizeof(float) * CV * CV);
     if (key) {
         *symbol = false;
         return draw_text(cv, key);
     }
+    if (icon != PROMPT_MOUSE_NONE) {
+        const unsigned char *m = icon == PROMPT_MOUSE_LMB ? kPromptIconLmb : icon == PROMPT_MOUSE_RMB ? kPromptIconRmb :
+                                 icon == PROMPT_MOUSE_MMB ? kPromptIconMmb : kPromptIconM4;
+        for (int i = 0; i < CV * CV; i++) cv[i] = m[i] / 255.0f;
+        *symbol = true;
+        return true;
+    }
+    if (role == R_RSTICK) return false;
     *symbol = role == R_PLUS || role == R_MINUS || (style == STYLE_PS && role <= R_Y) || role >= L_DUP;
     if (role >= L_DUP && role <= L_DRIGHT) {  // d-pad: an arrow (drawn pointing up, then turned)
         static const float up[3][4] = {{128, 228, 128, 40}, {128, 34, 46, 116}, {128, 34, 210, 116}};
@@ -752,7 +881,8 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
         }
         for (int k = 0; k < 4; k++) lab[k] /= nl;
         bool symbol;
-        if (!draw_label(prompt_label(role), style, key_text(role), cv, &symbol)) goto done;
+        int icon = mouse_icon(role);
+        if (!draw_label(prompt_label(role), style, key_text(role), icon, cv, &symbol)) goto done;
         // paint the old label (and its anti-aliased fringe) over with the body colour
         for (int i = 0; i < n; i++) {
             int x = i % w, y = i / w, near = 0, in = S[i];
@@ -786,6 +916,7 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
             float s = fmaxf(lw, lh);
             if (role == R_PLUS || role == R_MINUS) s = lw;  // ("-" has almost no height)
             s = fminf(s, fminf(iw, ih) * 0.62f);
+            if (icon != PROMPT_MOUSE_NONE) s = fminf(iw, ih) * 0.80f;  // (a mouse is taller than wide: by the shape's size)
             th = s * ch / fmaxf(cw, ch);
             tcx = (sx0 + sx1 + 1) / 2.0f, tcy = (sy0 + sy1 + 1) / 2.0f;
         } else {
@@ -1127,6 +1258,7 @@ void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h
     if (style == STYLE_NINTENDO) {  // the game's own look, unless a button was remapped
         bool any = false;
         for (int rl = R_A; rl <= R_MINUS; rl++) any |= restyled(rl, style);
+        any |= restyled(R_RSTICK, style);
         if (!any) return;
     }
     static pthread_once_t font_once = PTHREAD_ONCE_INIT;

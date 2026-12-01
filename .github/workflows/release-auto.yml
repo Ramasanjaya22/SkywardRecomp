@@ -269,7 +269,7 @@ jobs:
           env ZIG_TARGET=aarch64-windows bash tools/fetch_zig.sh
           python3 tools/arm64_pe_audit.py --file build/zig/zig.exe
       - name: LGPL FFmpeg ARM64 dependency prefix
-        run: make ARCH=aarch64 deps-windows  # (MSYS2's uname -m says x86_64 even here)
+        run: make ARCH=aarch64 deps-windows
       - uses: actions/cache/save@v4
         if: steps.deps.outputs.cache-hit != 'true'
         with:

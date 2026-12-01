@@ -397,6 +397,7 @@ bool input_user_blocked(const SDL_Event *e) {
 // the cursor's deadzone makes it the controller again. It starts as the controller: the game's own look.
 static _Atomic bool kbm_last;
 bool input_kbm_last(void) { return kbm_last; }
+bool input_mouse_aim(void) { return mouse_btns.aim; }  // (the ZL glyph follows it: Mouse 4 holds ZL while aiming)
 static void note_last_device(const SDL_Event *e) {
     static float nudge;  // (points the mouse moved since the last controller input)
     switch (e->type) {
