@@ -86,7 +86,7 @@ echo "bundled: $(ls "$APPDIR/usr/lib" | tr '\n' ' ')"
 
 # ---- AppImage (appimagetool runs extracted: no FUSE in the container)
 fetch() {  # url sha256 file
-    [ -f "build/linux/src/$3" ] || { curl -fsSL -o "build/linux/src/$3.part" "$1" && mv "build/linux/src/$3.part" "build/linux/src/$3"; }
+    [ -f "build/linux/src/$3" ] || { curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "build/linux/src/$3.part" "$1" && mv "build/linux/src/$3.part" "build/linux/src/$3"; }
     echo "$2  build/linux/src/$3" | sha256sum -c --quiet
 }
 # (appimagetool for the machine this runs on - the container's arch, not necessarily the AppImage's)
