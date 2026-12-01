@@ -209,5 +209,21 @@ with tempfile.TemporaryDirectory() as directory:
                        check=True, capture_output=True)
         assert 'skip_launcher = ' + expected + chr(10) in ini.read_text(), ini.read_text()
         count += 1
+    # SS HD cheats: a toggle round-trips, the speed rows clamp to 1.00..2.00 (nan and out-of-range too)
+    for lines, expected in [
+        ([], ('0', '1.00', '1.00', '1.00')),
+        (['cheat_stamina = 1', 'cheat_move_speed = 1.50', 'cheat_run_speed = 2.00', 'cheat_game_speed = 1.25'],
+         ('1', '1.50', '2.00', '1.25')),
+        (['cheat_stamina = 0', 'cheat_move_speed = 0.1', 'cheat_run_speed = 9.0', 'cheat_game_speed = nan'],
+         ('0', '1.00', '2.00', '1.00')),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'ss-cheats', *expected], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        for key, value in zip(('cheat_stamina', 'cheat_move_speed', 'cheat_run_speed', 'cheat_game_speed'), expected):
+            assert f'{key} = {value}\n' in saved, (lines, saved)
+        count += 1
 
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

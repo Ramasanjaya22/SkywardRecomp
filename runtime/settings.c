@@ -60,6 +60,7 @@ Settings g_settings = {
     .diff_damage = 1.0f,
     .walk_speed = 1.0f,
     .walk_speed_dungeons = false,
+    .cheat_move_speed = 1.0f, .cheat_run_speed = 1.0f, .cheat_game_speed = 1.0f,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
     .sharpen = false,
@@ -167,6 +168,16 @@ void settings_reset_video(void) {  // (the window's own state - fullscreen, moni
 void settings_reset_audio(void) {
     g_settings.volume = g_defaults.volume, g_settings.reverb = g_defaults.reverb;
     g_settings.movie_audio = g_defaults.movie_audio;
+}
+
+void settings_reset_cheats(void) {  // (one-time writes - max hearts, wallet, shield - are actions, not settings)
+    Settings *d = &g_defaults, *s = &g_settings;
+    s->cheat_hearts = d->cheat_hearts, s->cheat_ammo = d->cheat_ammo, s->cheat_rupees = d->cheat_rupees;
+    s->cheat_stamina = d->cheat_stamina, s->cheat_invincible = d->cheat_invincible;
+    s->cheat_skyward_strike = d->cheat_skyward_strike, s->cheat_hit_range = d->cheat_hit_range;
+    s->cheat_moonjump = d->cheat_moonjump, s->cheat_loftwing = d->cheat_loftwing, s->cheat_beetle = d->cheat_beetle;
+    s->cheat_move_speed = d->cheat_move_speed, s->cheat_run_speed = d->cheat_run_speed;
+    s->cheat_game_speed = d->cheat_game_speed;
 }
 
 void settings_reset_controls(void) {  // (what the player measured - stick centres, gyro bias - and the bindings stay)
@@ -302,6 +313,16 @@ void settings_load(void) {
         else if (!strcmp(key, "cheat_hearts")) g_settings.cheat_hearts = atoi(val) != 0;
         else if (!strcmp(key, "cheat_ammo")) g_settings.cheat_ammo = atoi(val) != 0;
         else if (!strcmp(key, "cheat_rupees")) g_settings.cheat_rupees = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_stamina")) g_settings.cheat_stamina = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_invincible")) g_settings.cheat_invincible = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_skyward_strike")) g_settings.cheat_skyward_strike = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_hit_range")) g_settings.cheat_hit_range = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_moonjump")) g_settings.cheat_moonjump = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_loftwing")) g_settings.cheat_loftwing = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_beetle")) g_settings.cheat_beetle = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_move_speed")) g_settings.cheat_move_speed = (float)atof(val);
+        else if (!strcmp(key, "cheat_run_speed")) g_settings.cheat_run_speed = (float)atof(val);
+        else if (!strcmp(key, "cheat_game_speed")) g_settings.cheat_game_speed = (float)atof(val);
         else if (!strcmp(key, "cheat_hookshot")) g_settings.cheat_hookshot = atoi(val) != 0;
         else if (!strcmp(key, "no_buff_drops")) g_settings.no_buff_drops = atoi(val) != 0;
         else if (!strcmp(key, "diff_damage")) g_settings.diff_damage = (float)atof(val);
@@ -367,6 +388,12 @@ void settings_load(void) {
     for (int i = 0; i < 3; i++)
         if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
+    float *cheat_speeds[] = {&g_settings.cheat_move_speed, &g_settings.cheat_run_speed, &g_settings.cheat_game_speed};
+    for (size_t i = 0; i < sizeof cheat_speeds / sizeof *cheat_speeds; i++) {
+        if (!isfinite(*cheat_speeds[i])) *cheat_speeds[i] = 1.0f;
+        if (*cheat_speeds[i] < 1.0f) *cheat_speeds[i] = 1.0f;
+        if (*cheat_speeds[i] > 2.0f) *cheat_speeds[i] = 2.0f;
+    }
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -458,5 +485,12 @@ void settings_save(void) {
     fprintf(f, "vsync = %d\n", g_settings.vsync);
     fprintf(f, "fullscreen_monitor = %d\n", g_settings.fullscreen_monitor);
     fprintf(f, "anti_lag = %d\n", g_settings.anti_lag);
+    // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
+    fprintf(f, "cheat_stamina = %d\ncheat_invincible = %d\ncheat_skyward_strike = %d\ncheat_hit_range = %d\n",
+            g_settings.cheat_stamina, g_settings.cheat_invincible, g_settings.cheat_skyward_strike, g_settings.cheat_hit_range);
+    fprintf(f, "cheat_moonjump = %d\ncheat_loftwing = %d\ncheat_beetle = %d\n",
+            g_settings.cheat_moonjump, g_settings.cheat_loftwing, g_settings.cheat_beetle);
+    fprintf(f, "cheat_move_speed = %.2f\ncheat_run_speed = %.2f\ncheat_game_speed = %.2f\n",
+            g_settings.cheat_move_speed, g_settings.cheat_run_speed, g_settings.cheat_game_speed);
     fclose(f);
 }

@@ -31,6 +31,9 @@ FROZEN_KEYS = (
     "vsync", "fullscreen_monitor", "anti_lag",
     "lstick_deadzone", "rstick_deadzone", "stick_outer_range", "stick_center",
     "motion_controls", "motion_sens", "motion_bias",
+    "cheat_stamina", "cheat_invincible", "cheat_skyward_strike", "cheat_hit_range",
+    "cheat_moonjump", "cheat_loftwing", "cheat_beetle",
+    "cheat_move_speed", "cheat_run_speed", "cheat_game_speed",
 )
 
 # Saved strings per key, in write order. Table names are C tables in

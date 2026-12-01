@@ -90,10 +90,20 @@ typedef struct {
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
-    // cheats (no menu page or code applies these any more: kept so saved files keep loading)
-    bool cheat_hearts;   // health kept full
-    bool cheat_ammo;     // bombs / arrows / magic powder kept full (for the bags Link owns)
-    bool cheat_rupees;   // rupees kept at 9999
+    // cheats (runtime/ui/cheats.mm), applied every presented frame (SS has no in-play signal yet: hle/warp.c)
+    bool cheat_hearts;   // health kept at 20 hearts (RAM)
+    bool cheat_ammo;     // Slingshot seeds kept at 99 (RAM)
+    bool cheat_rupees;   // rupees kept at 9999 (RAM)
+    bool cheat_stamina;        // stamina kept full (RAM)
+    bool cheat_invincible;     // the damage function is skipped (code patch)
+    bool cheat_skyward_strike; // the Skyward Strike stays charged (RAM)
+    bool cheat_hit_range;      // sword reach (no verified site yet: the row is greyed)
+    bool cheat_moonjump;       // hold L + A to float up (RAM)
+    bool cheat_loftwing;       // Loftwing charges stay at 3 (RAM)
+    bool cheat_beetle;         // Beetle flight timer stays full (code patch)
+    float cheat_move_speed;    // walk speed, 1.0x..2.0x (code patch)
+    float cheat_run_speed;     // sprint speed, 1.0x..2.0x (code patch)
+    float cheat_game_speed;    // game speed, 1.0x..2.0x (frame timestep)
     bool cheat_hookshot; // hookshot latches onto any surface (Gameplay tab; runtime/hle/hookshot.c; seeds made with it: always)
     bool no_buff_drops;  // no Guardian Acorns / Pieces of Power (Gameplay tab; runtime/hle/qol.c; seeds made with it: always)
     // difficulty (runtime/ui/difficulty.mm)
@@ -133,6 +143,7 @@ void settings_save(void);
 void settings_reset_video(void);
 void settings_reset_audio(void);
 void settings_reset_controls(void);
+void settings_reset_cheats(void);
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match

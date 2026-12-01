@@ -127,6 +127,12 @@ int main(int argc, char **argv) {
         g_settings.lod_bias = -1.0f, g_settings.res_mode = 3, g_settings.res_auto = false, g_settings.fullscreen = true;
         g_settings.mouse_sens = 2.0f, g_settings.mouse_combat = true, g_settings.rumble = false, g_settings.motion_sens = 200;
         g_settings.stick_center[0] = 123, g_settings.motion_bias[1] = 0.5f;
+        g_settings.cheat_hearts = true, g_settings.cheat_stamina = true, g_settings.cheat_invincible = true;
+        g_settings.cheat_move_speed = 2.0f, g_settings.cheat_run_speed = 1.75f, g_settings.cheat_game_speed = 1.5f;
+        settings_reset_cheats();
+        assert(!g_settings.cheat_hearts && !g_settings.cheat_stamina && !g_settings.cheat_invincible);
+        assert(g_settings.cheat_move_speed == 1.0f && g_settings.cheat_run_speed == 1.0f && g_settings.cheat_game_speed == 1.0f);
+        assert(g_settings.volume == 0.5f && g_settings.vsync && g_settings.mouse_sens == 2.0f);  // (cheats left the other pages alone)
         settings_reset_audio();
         assert(g_settings.volume == 1.0f && g_settings.reverb && g_settings.movie_audio);
         assert(g_settings.vsync && g_settings.anisotropy == 4);  // (audio left the video rows alone)
@@ -138,6 +144,15 @@ int main(int argc, char **argv) {
         settings_reset_controls();
         assert(!g_settings.mouse_combat && g_settings.mouse_sens == 1.0f && g_settings.rumble && g_settings.motion_sens == 100);
         assert(g_settings.stick_center[0] == 123 && g_settings.motion_bias[1] == 0.5f);  // (what the player measured stays)
+        return 0;
+    }
+    if (argc == 6 && !strcmp(argv[1], "ss-cheats")) {  // the SS HD cheats: toggles round-trip, speeds clamp to 1.0x..2.0x
+        settings_load();
+        assert(g_settings.cheat_stamina == (atoi(argv[2]) != 0));
+        assert(fabsf(g_settings.cheat_move_speed - (float)atof(argv[3])) < 0.005f);
+        assert(fabsf(g_settings.cheat_run_speed - (float)atof(argv[4])) < 0.005f);
+        assert(fabsf(g_settings.cheat_game_speed - (float)atof(argv[5])) < 0.005f);
+        settings_save();
         return 0;
     }
     assert(argc == 3);
