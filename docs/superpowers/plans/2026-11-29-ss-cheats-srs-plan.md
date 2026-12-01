@@ -144,3 +144,4 @@ Shipped in the v0.8.5 tree against the community master list for both build IDs 
 - 1.0.1's max-pickup offset (`00B808A8`) reads as a `ret` in the real main, and enemy-suicide (`00FD4530`) as
   an epilogue; both would corrupt the stack, so neither is used. Infinite stamina and hearts use the catalog's RAM
   codes (`06244B58`, `05AF005A`) instead of the NOP / RET variants.
+- User confirmed in game on 2026-12-01: the cheats run safely.
