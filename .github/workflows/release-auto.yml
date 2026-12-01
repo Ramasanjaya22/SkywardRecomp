@@ -1,5 +1,5 @@
-# SkywardRecomp's automatic release: push a tag v* (or beta_*) and this builds the Windows x64 and ARM64 zips and the
-# Linux x86_64 / aarch64 AppImages, tests and smoke-checks them, and PUBLISHES them on a GitHub release with a
+# SkywardRecomp's automatic release: push a tag v* (or beta_*) and this builds the Windows x64 and ARM64 zips, the macOS .dmg and
+# the Linux x86_64 / aarch64 AppImages, tests and smoke-checks them, and PUBLISHES them on a GitHub release with a
 # SHA256SUMS file and notes
 # (the merged pull requests since the previous release). Nothing is published unless every test, build and package
 # check passed. None of the files holds game code or game files (the start screen builds the game code from the
@@ -13,8 +13,8 @@
 #     also the way to re-run a release whose run failed (a re-run of the same tag replaces its files and notes)
 #   - a release published by hand on GitHub: the files are added to it, its own notes stay on top
 # A real release (not test-* / ci-test-*) must be built from a commit on main. Tags test-* / ci-test-* make a prerelease
-# (ci-test-*: may differ from LARECOMP_VERSION, a dry run of this file). The macOS .dmg needs the self-hosted VM, so it
-# stays in release.yml, by hand.
+# (ci-test-*: may differ from LARECOMP_VERSION, a dry run of this file). release.yml keeps its own macOS job on the
+# maintainer's Tart VM, by hand.
 name: Release (auto)
 on:
   release:
@@ -360,10 +360,68 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # The macOS .dmg, on a GitHub-hosted Apple Silicon runner (release.yml's copy runs it on the maintainer's Tart VM
+  # by hand; this one keeps the auto release complete). Its deps come from tools/build_deps_macos.sh: LGPL FFmpeg.
+  macos:
+    needs: [check, tests]
+    if: needs.check.outputs.skip != 'true'
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - name: Packages
+        run: brew install ninja
+      - name: Deps cache
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/deps
+            !build/deps/src
+          key: deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_macos.sh') }}
+      - name: Deps (SDL3, LGPL FFmpeg, keystone, Python)
+        run: make deps
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/deps
+            !build/deps/src
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: pip cache  # (keystone-engine has no macOS arm64 wheel: pip builds it)
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
+      - name: Generator helpers
+        run: make gen-helper
+      - name: Compiler for the player's machine
+        run: tools/fetch_zig.sh
+      - name: App and disk image
+        run: make -j"$(sysctl -n hw.ncpu)" dmg
+      - name: No game code
+        run: |
+          A="build/SkywardRecomp.app"
+          bad=$(find "$A" -type d \( -name extracted -o -name 'generated*' -o -name exefs -o -name romfs \);
+                find "$A" -name '*.c' ! -path '*/zig/lib/*' ! -path '*/gamelib-src/gamelib_entry.c'; find "$A" -name 'skywardgame*')
+          [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
+          find "$A" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) | while read -r f; do
+            if nm "$f" 2>/dev/null | grep ' _\{0,1\}f_70' >/dev/null; then echo "::error::game code in $f"; exit 1; fi
+          done
+          ls -la build/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: build/dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    needs: [check, tests, windows, windows-arm64, linux]
-    # (Windows ARM64 is shipped when it builds; its runner is new, so a failure there warns instead of holding back
-    # the x64 zip and the AppImages)
+    needs: [check, tests, windows, windows-arm64, linux, macos]
+    # (Windows ARM64 and the macOS .dmg are shipped when they build; both are new to the auto release, so a failure
+    # there warns instead of holding back the Windows x64 zip and the AppImages)
     if: always() && needs.check.outputs.skip != 'true' && needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -391,7 +449,9 @@ jobs:
             [ "$(ls *-linux-x86_64.AppImage | wc -l)" = 1 ] &&
             [ "$(ls *-linux-aarch64.AppImage | wc -l)" = 1 ] || { echo "::error::expected the Windows zip and both AppImages"; exit 1; }
           ARM=; if ls *-windows-aarch64.zip >/dev/null 2>&1; then ARM=1; else echo "::warning::no Windows ARM64 zip (its job did not build): publishing without it"; fi
-          sha256sum *.zip *.AppImage > SHA256SUMS
+          MAC=; if ls *.dmg >/dev/null 2>&1; then MAC=1; else echo "::warning::no macOS .dmg (its job did not build): publishing without it"; fi
+          sha256sum *.zip *.AppImage $( [ -n "$MAC" ] && echo *.dmg ) > SHA256SUMS
+          FILES=(*.zip *.AppImage SHA256SUMS); [ -n "$MAC" ] && FILES+=(*.dmg)
           cat SHA256SUMS
           # the notes: what was merged since the previous release (GitHub's own, from the pull requests), else the commits
           if ! CHANGES=$(gh api -X POST "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$SHA" --jq .body); then
@@ -404,6 +464,7 @@ jobs:
             echo "* **Windows x64:** \`$(ls *-windows.zip)\`. Unzip it anywhere you can write to and run \`SkywardRecomp/skywardrecomp.exe\`."
             [ -n "$ARM" ] && echo "* **Windows ARM64 (experimental):** \`$(ls *-windows-aarch64.zip)\`. Same setup; needs a native ARM64 Windows 11 PC."
             echo "* **Linux x86_64 / aarch64 (experimental):** \`*-linux-<arch>.AppImage\`. \`chmod +x\` it and run it."
+            [ -n "$MAC" ] && echo "* **macOS (Apple Silicon, experimental):** \`$(ls *.dmg)\`. Open it and drag SkywardRecomp into Applications; it is not code-signed, so right-click -> Open the first time."
             echo
             echo "Needs a GPU with Vulkan 1.3 and, on x86-64, a CPU with AVX2 / FMA (Windows 10 / 11 x64; Linux: glibc 2.35 or newer)."
             echo "You need your own legally obtained copy of *The Legend of Zelda: Skyward Sword HD* (Switch, v1.0.0 or v1.0.1)."
@@ -422,7 +483,7 @@ jobs:
           } > ../notes.md
           cat ../notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber *.zip *.AppImage SHA256SUMS
+            gh release upload "$TAG" --clobber "${FILES[@]}"
             if [ "$EVENT" = release ]; then  # (published by hand: its own notes stay on top)
               { gh release view "$TAG" --json body -q .body; echo; echo "---"; echo; cat ../notes.md; } > ../body.md
             else  # (a re-run: the same notes again, not a second copy)
@@ -431,6 +492,6 @@ jobs:
             gh release edit "$TAG" --notes-file ../body.md
           else
             FLAGS=(--latest); [[ $TAG == test-* || $TAG == ci-test-* ]] && FLAGS=(--prerelease --latest=false)
-            gh release create "$TAG" --target "$SHA" --title "SkywardRecomp $TAG" --notes-file ../notes.md "${FLAGS[@]}" *.zip *.AppImage SHA256SUMS
+            gh release create "$TAG" --target "$SHA" --title "SkywardRecomp $TAG" --notes-file ../notes.md "${FLAGS[@]}" "${FILES[@]}"
           fi
           gh release view "$TAG" --json url,isDraft,isPrerelease,assets -q '.url, .isDraft, .isPrerelease, (.assets[] | "\(.name) \(.size)")'

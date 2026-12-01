@@ -18,7 +18,7 @@ AppImages, checks the packages, and publishes them on a GitHub release with a `S
    ```
 4. Watch *Actions -> Release (auto)*. When it is green the release is live (marked *latest*) with:
    `SkywardRecomp-v0.8.1-windows.zip`, `...-windows-aarch64.zip` (Windows ARM64, experimental),
-   `...-linux-x86_64.AppImage`, `...-linux-aarch64.AppImage`, `SHA256SUMS`, and notes
+   `...-linux-x86_64.AppImage`, `...-linux-aarch64.AppImage`, `...-macOS.dmg` (unsigned), `SHA256SUMS`, and notes
    (the merged PRs since the previous release, the download table, the checksums).
 
 ## What the workflow does
@@ -30,6 +30,7 @@ AppImages, checks the packages, and publishes them on a GitHub release with a `S
 | `windows` | the same tests under MSYS2 (real junctions), `make dist`, no-game-code scan, package smoke check |
 | `windows-arm64` | native `windows-11-arm`: `make ARCH=aarch64 dist`, `tools/arm64_pe_audit.py` on the app, helpers and the whole package, smoke check (a failure here warns and the release still publishes without its zip) |
 | `linux` (x86_64 + aarch64) | `make appimage`, no-game-code scan, package smoke check on the unpacked AppImage |
+| `macos` | GitHub-hosted `macos-15`: `make deps`, `make dmg`, no-game-code scan (a failure here warns and the release publishes without its .dmg) |
 | `publish` | only when all of the above passed: `SHA256SUMS`, generated notes, `gh release create` |
 
 The package smoke check is `tools/smoke_package.sh`: the shipped generator starts, and the shipped `zig` compiles the
