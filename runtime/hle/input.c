@@ -464,6 +464,7 @@ void input_cursor_show(void) {
 // hint makes the system ask for Input Monitoring - reading HID input for a background app - so it was taken out as a
 // default there; the player opts in here.)
 SDL_JoystickID input_active_pad(void) { return pad ? SDL_GetGamepadID(pad) : 0; }
+bool input_pad_has_gyro(void) { return pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO); }  // (Controls tab: Motion controls)
 void input_apply_background(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, g_settings.bg_input ? "1" : "0");
 }

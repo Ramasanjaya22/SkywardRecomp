@@ -73,7 +73,7 @@ See [Saving and transferring data](docs/saves.md) for backups and emulator save 
 
 ## Keyboard + mouse
 
-Controls tab → **Keyboard + Mouse** applies the preset and turns on Mouse camera, Mouse combat and Free camera look (the mouse camera needs Free camera). Mouse sensitivity, slash deadzone and diagonal snap are on the same page, with the RMB shield bash toggle.
+Controls tab → **Keyboard and mouse** → **Keyboard + Mouse preset** applies the preset and turns on Mouse camera, Mouse combat and Free camera look (the mouse camera needs Free camera). Mouse sensitivity appears under them; with Mouse combat on, so do slash deadzone, diagonal snap and the RMB shield bash toggle. **Keyboard map** shows the bound keys on a layout.
 
 | Input | Action |
 |---|---|

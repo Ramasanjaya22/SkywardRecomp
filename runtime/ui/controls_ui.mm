@@ -21,6 +21,8 @@ SDL_JoystickID input_active_pad(void);   // runtime/hle/input.c: the controller 
 void input_apply_background(void);
 bool input_raw_sticks(int32_t raw[4], int32_t out[4]);  // live axes and their filtered output (false: no controller)
 int input_capture_stick_center(int32_t out[4]);         // 1 taken, 2 a stick is off-centre, 0 no controller
+bool input_pad_has_gyro(void);                          // the controller the game reads has a gyro
+bool input_capture_motion_bias(float out[3]);
 }
 
 // ------------------------------------------------------------------ Configure inputs: what's on it
@@ -80,16 +82,17 @@ static int list_devices(Device *d, int cap) {
 }
 
 // ------------------------------------------------------------------ state
-enum { SUB_NONE, SUB_CONFIGURE, SUB_CALIBRATE };
+enum { SUB_NONE, SUB_CONFIGURE, SUB_CALIBRATE, SUB_KEYMAP };
 static int g_sub;                  // SUB_*: the page on top of the tab (Configure inputs, Calibrate sticks)
 static void calibrate_sticks(float scale);
+static void keymap_page(float scale);
 static int g_cat = CAT_BUTTONS;    // the category shown on the right
 static bool g_dev_pad = true;      // the device chosen: a controller (g_dev_id) or the keyboard
 static SDL_JoystickID g_dev_id;
 static bool g_in_right;            // the cursor is on a binding (last frame)
 static int g_last_frame = -10;     // (a frame without this tab: the page starts over)
 static int g_back_frame = -10;     // the frame B / Esc went back a step here (the menu mustn't close on it)
-enum { FOCUS_NONE, FOCUS_CONFIGURE, FOCUS_DEVICE, FOCUS_CAT, FOCUS_RIGHT };
+enum { FOCUS_NONE, FOCUS_CONFIGURE, FOCUS_DEVICE, FOCUS_CAT, FOCUS_RIGHT, FOCUS_KEYMAP };
 static int g_focus;                // put the cursor on this row when it's drawn
 
 // B / Esc this frame went back a step on the Configure inputs page (menu.mm / launcher.mm: don't close too)
@@ -167,20 +170,24 @@ static void keyboard_map(float scale) {
          {SDL_SCANCODE_UP, "Up"}, {SDL_SCANCODE_DOWN, "Dn"}, {SDL_SCANCODE_LEFT, "Lft"},
          {SDL_SCANCODE_RIGHT, "Rgt"}, {SDL_SCANCODE_UNKNOWN, nullptr}},
     };
-    ImGui::Spacing();
-    ImGui::TextDisabled("Keyboard layout - bound keys are lit; click one to rebind it");
+    ImGui::TextDisabled("Lit keys are bound: click one to rebind it. Hover a key to see what it does.");
     const float h = ImGui::GetTextLineHeight() + 8 * scale;
     float w = ImGui::CalcTextSize("Cap").x + 10 * scale;  // (the longest key label above, plus padding)
+    bool onmap[BIND_KEY_COUNT] = {false};
     for (int r = 0; r < 5; r++) {
         for (int c = 0; rows[r][c].lab; c++) {
             SDL_Scancode sc = rows[r][c].sc;
             int slot = key_slot_for(sc);
+            if (slot >= 0) onmap[slot] = true;
             ImGui::PushID((int)sc);
             if (slot >= 0) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.10f, 0.85f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.70f, 0.54f, 0.14f, 0.95f));
                 if (ImGui::Button(rows[r][c].lab, ImVec2(w, h))) {
                     bind_capture_cancel();
                     bind_capture_begin(BIND_DEV_KEY, slot);
                 }
+                ImGui::PopStyleColor(2);
             } else {
                 ImGui::BeginDisabled();
                 ImGui::Button(rows[r][c].lab, ImVec2(w, h));
@@ -192,6 +199,30 @@ static void keyboard_map(float scale) {
             if (rows[r][c + 1].lab) ImGui::SameLine(0, 1 * scale);
         }
     }
+    // (a key bound to something this layout doesn't draw - F-keys, the right Shift - would otherwise be invisible)
+    int hidden = 0;
+    for (int sl = 0; sl < BIND_KEY_COUNT; sl++) hidden += !onmap[sl] && g_bind_key[sl] > 0;
+    if (hidden)
+        ImGui::TextDisabled("%d more bound key%s not drawn here: see Remap buttons and keys.", hidden, hidden == 1 ? "" : "s");
+}
+
+// The Keyboard map page: the way to remap on the left, the layout on the right (B / Esc goes back)
+static void keymap_page(float scale) {
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        g_back_frame = ImGui::GetFrameCount();
+        g_sub = SUB_NONE, g_focus = FOCUS_KEYMAP;
+        return;
+    }
+    opt_begin("##keymap", scale);
+    opt_section("Keyboard map");
+    if (opt_link("Remap buttons and keys", "Opens the list of every input with its key, to change them one by one.")) {
+        pick_device(true);
+        g_sub = SUB_CONFIGURE, g_focus = FOCUS_DEVICE, g_in_right = false;
+    }
+    if (opt_action("Back", "", "Back to the Controls tab.")) g_sub = SUB_NONE, g_focus = FOCUS_KEYMAP;
+    opt_split();
+    keyboard_map(scale);
+    opt_split_end();
 }
 
 static void configure_inputs(float scale) {
@@ -221,7 +252,7 @@ static void configure_inputs(float scale) {
         g_focus = FOCUS_CAT;
 
     opt_begin("##configure", scale);
-    opt_section("Configure inputs");
+    opt_section("Remap buttons and keys");
     const char *names[9];
     for (int i = 0; i < nd; i++) names[i] = devs[i].name;
     int ndi = di;
@@ -245,32 +276,6 @@ static void configure_inputs(float scale) {
     }
     // (the cursor or the mouse on a row with a description: it shows on the right instead of the bindings)
     bool desc_right = ImGui::IsItemHovered() || nav_on_item();
-    if (!g_dev_pad) {  // the keyboard's preset and mouse rows (the mouse camera needs Free Camera, which the preset turns on too)
-        if (opt_action("Keyboard + Mouse", "", "WASD keys plus the mouse for the camera and the sword. Turns Mouse camera, Mouse combat and "
-                                                "Free camera look on.")) {
-            bind_capture_cancel();
-            bind_apply_kbm_preset();
-        }
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-        opt_toggle("Mouse camera", &g_settings.mouse_camera, false,
-                   "The mouse turns the camera. Needs Free camera look on.");
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-        opt_toggle("Mouse combat", &g_settings.mouse_combat, false,
-                   "Left click slashes, middle click thrusts, right click raises the shield, side button aims.");
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-        opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
-                   "How fast the mouse turns the camera and aims. The camera needs Free camera look on.");
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-        opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
-                   "Minimum mouse motion before LMB changes slash direction. Higher values ignore small hand jitter.");
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-        opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
-                   "Higher values widen cardinal (up/down/left/right) sectors to prevent accidental diagonals.");
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-        opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
-                   "A fresh RMB press pulses shield bash (LS click) while raising your shield. Turn off for plain shield + target.");
-        desc_right |= ImGui::IsItemHovered() || nav_on_item();
-    }
     desc_right = desc_right && g_focus != FOCUS_RIGHT;
     opt_split();
     if (desc_right) {
@@ -420,11 +425,15 @@ extern "C" void controls_tab_draw(float scale) {
         calibrate_sticks(scale);
         return;
     }
+    if (g_sub == SUB_KEYMAP) {
+        keymap_page(scale);
+        if (g_sub) return;
+    }
 
     opt_begin("##controls", scale);
     opt_section("Inputs");
-    if (opt_link("Configure inputs", "Choose the buttons and keys for the game. The menu always opens with F1, Esc, "
-                                     "Home or Back + Start, so no binding can lock you out.")) {
+    if (opt_link("Remap buttons and keys", "Choose the buttons and keys for the game. The menu always opens with F1, Esc, "
+                                           "Home or Back + Start, so no binding can lock you out.")) {
         pick_device(keyboard_pressed());
         g_sub = SUB_CONFIGURE, g_focus = FOCUS_DEVICE, g_in_right = false;
     }
@@ -434,24 +443,87 @@ extern "C" void controls_tab_draw(float scale) {
                    "permission."))
         input_apply_background();
 
-    opt_section("Keyboard");
-    keyboard_map(scale);
-
-    opt_section("Movement");
-    opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
-    opt_toggle("360-degree movement", &g_settings.move_360, false,
-               "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
+    opt_section("Keyboard and mouse");
+    if (opt_action("Keyboard + Mouse preset", "", "WASD keys plus the mouse for the camera and the sword. Turns Mouse camera, "
+                                                  "Mouse combat and Free camera look on, and sets the keys.")) {
+        bind_capture_cancel();
+        bind_apply_kbm_preset();
+        settings_save();
+    }
+    if (opt_link("Keyboard map", "The keyboard's layout with each bound key lit. Click a key to rebind it."))
+        g_sub = SUB_KEYMAP;
+    take_focus(FOCUS_KEYMAP);
+    if (opt_toggle("Mouse camera", &g_settings.mouse_camera, false,
+                   "The mouse turns the camera. Turns Free camera look on too, which it needs."))
+        if (g_settings.mouse_camera) g_settings.free_cam = true;
+    opt_toggle("Mouse combat", &g_settings.mouse_combat, false,
+               "Left click slashes, middle click thrusts, right click raises the shield, side button aims.");
+    if (g_settings.mouse_camera || g_settings.mouse_combat)
+        opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
+                   "How fast the mouse turns the camera and aims.");
+    if (g_settings.mouse_combat) {
+        opt_indent(1);
+        opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
+                   "Minimum mouse motion before a left click changes slash direction. Higher ignores small hand jitter.");
+        opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
+                   "Higher widens the up / down / left / right sectors, so a slash is less often diagonal by accident.");
+        opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
+                   "A fresh right click pulses a shield bash (left stick click) while raising the shield. Off: plain shield "
+                   "and target.");
+        opt_indent(-1);
+    }
 
     opt_section("Sword and camera");
-    opt_toggle("Free camera look", &g_settings.free_cam, false,
-               "Move the camera with the right stick without holding L. Tap L to switch it on/off for this session.");
+    if (opt_toggle("Free camera look", &g_settings.free_cam, false,
+                   "Move the camera with the right stick without holding L. Tap L to switch it on/off for this session."))
+        if (!g_settings.free_cam) g_settings.mouse_camera = false;  // (the mouse camera is built on it)
     if (g_settings.free_cam)
         opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
                    "Camera-only right-stick speed.");
     opt_toggle("ZR sword jab", &g_settings.zr_attack, false,
                "A tap of ZR jabs with the sword (the right-stick click). Hold ZR still opens the item wheel.");
 
+    opt_section("Movement");
+    opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
+    opt_toggle("360-degree movement", &g_settings.move_360, false,
+               "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
+
     opt_section("Controller");
+    {
+        char d[256];
+        snprintf(d, sizeof d, "Left %.0f%%, right %.0f%%, outer range %.0f%%. Set the deadzones, see the sticks move and "
+                              "take their resting position as the centre.",
+                 g_settings.lstick_deadzone * 100.0f, g_settings.rstick_deadzone * 100.0f,
+                 g_settings.stick_outer_range * 100.0f);
+        if (opt_link("Stick deadzones and calibration", d)) g_sub = SUB_CALIBRATE;
+    }
+    {   // Motion controls (SKY-64): a gyro pad's swings become sword swings
+        char d[320];
+        bool gyro = input_pad_has_gyro();
+        snprintf(d, sizeof d, "A controller with a gyro swings the sword: turn or tilt it. The sticks still work.%s",
+                 gyro ? "" : " No controller with a gyro (Joy-Con, DualSense, Switch Pro) is connected now.");
+        if (opt_toggle("Motion controls", &g_settings.motion_controls, false, d)) settings_save();
+        if (g_settings.motion_controls) {
+            static double done_at;
+            static bool done_ok;
+            float ms_ = (float)g_settings.motion_sens;
+            opt_indent(1);
+            if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
+                           "How big a swing starts it. Lower is more sensitive."))
+                g_settings.motion_sens = (int)(ms_ + 0.5f);
+            bool fresh = ImGui::GetTime() - done_at < 3.0;
+            if (!gyro) opt_disable_next();
+            if (opt_action("Calibrate motion", fresh ? (done_ok ? "Done" : "No gyro") : "",
+                           "Put the controller down and hold it still: takes the gyro's resting values so a still "
+                           "controller doesn't swing on its own.")) {
+                float b[3];
+                done_ok = input_capture_motion_bias(b);
+                done_at = ImGui::GetTime();
+                if (done_ok) memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
+            }
+            opt_indent(-1);
+        }
+    }
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
     if (g_settings.rumble) {
         static const char *const pct[] = {"25%", "50%", "75%", "100%"};
@@ -463,42 +535,6 @@ extern "C" void controls_tab_draw(float scale) {
         opt_indent(-1);
     }
     opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
-    {
-        // Analog sticks (#25, runtime/stick.h): separate radial deadzones, an outer range and a calibrated centre
-        const float dzmax = STICK_DZ_MAX * 100.0f, dzdef = STICK_DZ_DEFAULT * 100.0f;
-        float ldz = g_settings.lstick_deadzone * 100.0f, rdz = g_settings.rstick_deadzone * 100.0f;
-        float orr = g_settings.stick_outer_range * 100.0f;
-        if (opt_slider("Left stick deadzone", &ldz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
-                       "Ignores left stick movement under this share of its range, so a drifting stick rests."))
-            g_settings.lstick_deadzone = ldz / 100.0f, settings_save();
-        if (opt_slider("Right stick deadzone", &rdz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
-                       "Ignores right stick movement under this share of its range (sword and camera drift)."))
-            g_settings.rstick_deadzone = rdz / 100.0f, settings_save();
-        if (opt_slider("Stick outer range", &orr, STICK_OUTER_MIN * 100.0f, 100.0f, 1.0f, 100.0f, "%.0f%%",
-                       "How far the stick must go for full speed. Lower lets a worn stick still reach the edges."))
-            g_settings.stick_outer_range = orr / 100.0f, settings_save();
-        if (opt_link("Calibrate sticks", "See the sticks move, set their deadzones and take their resting position as "
-                                         "the centre."))
-            g_sub = SUB_CALIBRATE;
-        // Motion controls (SKY-64): a gyro pad's swings become sword swings
-        extern bool input_capture_motion_bias(float out[3]);
-        if (opt_toggle("Motion controls", &g_settings.motion_controls, false,
-                       "A controller with a gyro swings the sword: turn or tilt it. Needs a sensor (Joy-Con, DualSense, "
-                       "Switch Pro). The sticks still work."))
-            settings_save();
-        if (g_settings.motion_controls) {
-            float ms_ = (float)g_settings.motion_sens;
-            if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
-                           "How big a swing starts it. Lower is more sensitive."))
-                g_settings.motion_sens = (int)(ms_ + 0.5f);
-            if (opt_action("Calibrate motion", "", "Hold the controller still: takes the gyro's resting values so a "
-                                                   "still controller doesn't swing on its own.")) {
-                float b[3];
-                if (input_capture_motion_bias(b))
-                    memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
-            }
-        }
-    }
     {
         static const char *const fam[] = {"Nintendo", "Xbox", "PlayStation"};
         char autol[64];
