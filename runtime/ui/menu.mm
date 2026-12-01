@@ -424,6 +424,7 @@ static void tab_display(void) {
             g_want_fullscreen_apply.store(true);
         }
     }
+    opt_section("Performance");
     if (opt_toggle("V-Sync", &g_settings.vsync, false,
                    "On: the picture waits for the display (no tearing). Off: as fast as the display allows. "
                    "Applies on the next launch."))
@@ -447,7 +448,7 @@ static void tab_display(void) {
     }
     // (Free camera and ZR sword rows live on the Controls tab: rows are grouped by topic, SKY-13)
 
-    opt_section("Rendering");
+    opt_section("Resolution and upscaling");
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
@@ -550,6 +551,7 @@ static void tab_display(void) {
             g_settings.sharpen = v != 0;
     }
     static const char *aa[] = {"Off", "SMAA"};
+    opt_section("Image quality");
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
                "Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
                "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
@@ -573,6 +575,7 @@ static void tab_display(void) {
     opt_slider("Texture LOD bias", &g_settings.lod_bias, -2.0f, 0.0f, 0.25f, 0.0f, "%.2f",
                "Added to the game's mip level of detail. Negative is sharper, with more shimmer at a distance.");
 #endif
+    opt_section("Look");
     opt_toggle("Remove screen blur", &g_settings.blur_removal, false,
                "No tilt-shift blur at the top and bottom of the screen.");
     opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false, "No Hero Mode icon on the HUD.");

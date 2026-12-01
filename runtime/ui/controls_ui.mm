@@ -460,32 +460,38 @@ extern "C" void controls_tab_draw(float scale) {
         g_sub = SUB_KEYMAP;
     take_focus(FOCUS_KEYMAP);
     if (opt_toggle("Mouse camera", &g_settings.mouse_camera, false,
-                   "The mouse turns the camera. Turns Free camera look on too, which it needs."))
+                   "The mouse turns the camera. Needs Free camera look, so it is switched on with this."))
         if (g_settings.mouse_camera) g_settings.free_cam = true;
     opt_toggle("Mouse combat", &g_settings.mouse_combat, false,
                "Left click slashes, middle click thrusts, right click raises the shield, side button aims.");
-    if (g_settings.mouse_camera || g_settings.mouse_combat)
-        opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
-                   "How fast the mouse turns the camera and aims.");
-    if (g_settings.mouse_combat) {
-        opt_indent(1);
-        opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
-                   "Minimum mouse motion before a left click changes slash direction. Higher ignores small hand jitter.");
-        opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
-                   "Higher widens the up / down / left / right sectors, so a slash is less often diagonal by accident.");
-        opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
-                   "A fresh right click pulses a shield bash (left stick click) while raising the shield. Off: plain shield "
-                   "and target.");
-        opt_indent(-1);
-    }
+    opt_indent(1);
+    if (!(g_settings.mouse_camera || g_settings.mouse_combat)) opt_disable_next();
+    opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
+               "How fast the mouse turns the camera and aims. Needs Mouse camera or Mouse combat.");
+    if (!g_settings.mouse_combat) opt_disable_next();
+    opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
+               "How far the mouse must move before a slash goes that way. Raise it if small hand shakes change your "
+               "slash. Needs Mouse combat.");
+    if (!g_settings.mouse_combat) opt_disable_next();
+    opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
+               "Raise it to get fewer accidental diagonal slashes: up, down, left and right win more often. "
+               "Needs Mouse combat.");
+    if (!g_settings.mouse_combat) opt_disable_next();
+    opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
+               "A new right click also bashes with the shield while you hold the shield up. Off: right click only raises "
+               "the shield and targets. Needs Mouse combat.");
+    opt_indent(-1);
 
     opt_section("Sword and camera");
     if (opt_toggle("Free camera look", &g_settings.free_cam, false,
-                   "Move the camera with the right stick without holding L. Tap L to switch it on/off for this session."))
+                   "Move the camera with the right stick without holding L. Tap L to switch it on or off for this session. "
+                   "Mouse camera needs this: turning it off turns Mouse camera off too."))
         if (!g_settings.free_cam) g_settings.mouse_camera = false;  // (the mouse camera is built on it)
-    if (g_settings.free_cam)
-        opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
-                   "Camera-only right-stick speed.");
+    opt_indent(1);
+    if (!g_settings.free_cam) opt_disable_next();
+    opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
+                   "How fast the right stick turns the camera. Needs Free camera look.");
+    opt_indent(-1);
     opt_toggle("ZR sword jab", &g_settings.zr_attack, false,
                "A tap of ZR jabs with the sword (the right-stick click). Hold ZR still opens the item wheel.");
 
@@ -497,8 +503,8 @@ extern "C" void controls_tab_draw(float scale) {
     opt_section("Controller");
     {
         char d[256];
-        snprintf(d, sizeof d, "Left %.0f%%, right %.0f%%, outer range %.0f%%. Set the deadzones, see the sticks move and "
-                              "take their resting position as the centre.",
+        snprintf(d, sizeof d, "Deadzone ignores tiny stick movements so Link doesn't drift when you let go. Now: left %.0f%%, right "
+                              "%.0f%%, outer range %.0f%%. Opens a page to adjust them and calibrate the centre.",
                  g_settings.lstick_deadzone * 100.0f, g_settings.rstick_deadzone * 100.0f,
                  g_settings.stick_outer_range * 100.0f);
         if (opt_link("Stick deadzones and calibration", d)) g_sub = SUB_CALIBRATE;
@@ -506,37 +512,37 @@ extern "C" void controls_tab_draw(float scale) {
     {   // Motion controls (SKY-64): a gyro pad's swings become sword swings
         char d[320];
         bool gyro = input_pad_has_gyro();
-        snprintf(d, sizeof d, "A controller with a gyro swings the sword: turn or tilt it. The sticks still work.%s",
+        snprintf(d, sizeof d, "Swing the controller to swing the sword. Works with a controller that has a gyro; the sticks still work.%s",
                  gyro ? "" : " No controller with a gyro (Joy-Con, DualSense, Switch Pro) is connected now.");
         if (opt_toggle("Motion controls", &g_settings.motion_controls, false, d)) settings_save();
-        if (g_settings.motion_controls) {
-            static double done_at;
-            static bool done_ok;
-            float ms_ = (float)g_settings.motion_sens;
-            opt_indent(1);
-            if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
-                           "How big a swing starts it. Lower is more sensitive."))
-                g_settings.motion_sens = (int)(ms_ + 0.5f);
-            bool fresh = ImGui::GetTime() - done_at < 3.0;
-            if (!gyro) opt_disable_next();
-            if (opt_action("Calibrate motion", fresh ? (done_ok ? "Done" : "No gyro") : "",
-                           "Put the controller down and hold it still: takes the gyro's resting values so a still "
-                           "controller doesn't swing on its own.")) {
-                float b[3];
-                done_ok = input_capture_motion_bias(b);
-                done_at = ImGui::GetTime();
-                if (done_ok) memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
-            }
-            opt_indent(-1);
+        static double done_at;
+        static bool done_ok;
+        float ms_ = (float)g_settings.motion_sens;
+        opt_indent(1);
+        if (!g_settings.motion_controls) opt_disable_next();
+        if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
+                       "How big a swing must be to count. Lower is more sensitive. Needs Motion controls."))
+            g_settings.motion_sens = (int)(ms_ + 0.5f);
+        bool fresh = ImGui::GetTime() - done_at < 3.0;
+        if (!g_settings.motion_controls || !gyro) opt_disable_next();
+        if (opt_action("Calibrate motion", fresh ? (done_ok ? "Done" : "No gyro") : "",
+                       "Put the controller down and hold it still, then press. This stops a controller at rest from "
+                       "swinging the sword by itself. Needs Motion controls and a controller with a gyro.")) {
+            float b[3];
+            done_ok = input_capture_motion_bias(b);
+            done_at = ImGui::GetTime();
+            if (done_ok) memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
         }
+        opt_indent(-1);
     }
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
-    if (g_settings.rumble) {
+    {
         static const char *const pct[] = {"25%", "50%", "75%", "100%"};
         int i = g_settings.rumble_strength / 25 - 1;
         if (i < 0 || i > 3) i = 3;
         opt_indent(1);
-        if (opt_choice("Intensity", &i, pct, 4, 3, "How strong the vibration is.", false))
+        if (!g_settings.rumble) opt_disable_next();
+        if (opt_choice("Rumble strength", &i, pct, 4, 3, "How strong the vibration is. Needs Rumble.", false))
             g_settings.rumble_strength = (i + 1) * 25;
         opt_indent(-1);
     }

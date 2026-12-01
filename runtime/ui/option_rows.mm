@@ -138,8 +138,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
                                              : mark ? PAL_ACCENT_A(130) : IM_COL32(255, 255, 255, off ? 18 : 38),
                 r, 0, hov || foc || mark ? 2.0f : 1.0f);
     std::string t = label;
-    if (upper)
-        for (char &c : t) c = (char)toupper((unsigned char)c);
+    (void)upper;  // (labels keep their case: all capitals were hard to read; section titles stay capitals)
     float ty = p.y + (h - fs) * 0.5f;
     ImU32 label_col = off ? PAL_OFF : PAL_TEXT;  // (greyed out: clearly dim)
     {   // a label that would run into the value is cut short with "..." (the description shows the whole row)
