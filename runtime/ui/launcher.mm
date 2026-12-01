@@ -1311,7 +1311,7 @@ static std::vector<std::string> list_seeds() {
 }
 
 // ------------------------------------------------------------------ screen
-static ImFont *g_font_title, *g_font_menu, *g_font_small;
+static ImFont *g_font_title, *g_font_menu, *g_font_small, *g_font_big, *g_font_busy;
 enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the shell (in-game menu pages, Game Files, Build); SETUP: a refocus token
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
 static bool g_files_req;  // the next Settings draw opens the shell's Game Files page
@@ -1627,7 +1627,7 @@ void mods_tab_draw(float sc) {
 
 // A big menu line: gold + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
 static bool g_menu_small;  // sub pages: buttons in the small font
-bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), void (*save_data)(float), void (*files)(float));  // menu.mm
+bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, ImFont *font_caption, bool in_game, void (*prelaunch)(float), void (*save_data)(float), void (*files)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
 void menu_tabs_focus_tab(int id);
 extern int g_tab_request_ext;
@@ -1661,7 +1661,6 @@ static bool aspect_prompt(float s) {
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
     if (open) {
-        ImGui::SetWindowFontScale(1.25f);
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted("How would you like to play?");
         ImGui::Spacing();
@@ -1700,7 +1699,6 @@ static bool menu_tip(float s) {
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
     if (open) {
-        ImGui::SetWindowFontScale(1.25f);
         // the controller's home button first (what players reach for: the PS button on a DualSense), the combo second
         static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
         static const char *const pad[] = {"Minus + Plus", "View + Menu", "Create + Options"};
@@ -3160,7 +3158,7 @@ extern "C" void launcher_run(const char *root) {
     io.IniFilename = NULL;
     // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
     // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
+    g_font_small = g_font_menu = g_font_title = g_font_big = g_font_busy = NULL;
     // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
     char baloo[1024];
     std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
@@ -3170,14 +3168,14 @@ extern "C" void launcher_run(const char *root) {
     static const ImWchar ranges[] = {0x20, 0xFF, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};  // + ‹ › → ✓ ▸
     for (const char *p : fonts) {
         if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        // the title font (the biggest by far: ~210 px) draws only "Skyward Sword HD": a few glyphs, not the whole range
+        g_font_small = io.Fonts->AddFontFromFileTTF(p, 34, NULL, ranges);
+        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 51, NULL, ranges);
+        g_font_big = io.Fonts->AddFontFromFileTTF(p, 69, NULL, ranges);
+        g_font_busy = io.Fonts->AddFontFromFileTTF(p, 101, NULL, ranges);
         static const ImWchar title_ranges[] = {0x20, 0x20, 0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A, 0};
-        g_font_title = io.Fonts->AddFontFromFileTTF(p, 92 * (b2 ? 2.3f : 1), NULL, title_ranges);
+        g_font_title = io.Fonts->AddFontFromFileTTF(p, 160, NULL, title_ranges);
     }
-    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
+    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = g_font_big = g_font_busy = io.Fonts->AddFontDefault();
     ImGuiStyle &st = ImGui::GetStyle();
     pal_apply_style(st);
     st.Colors[ImGuiCol_Header] = PAL_CLEAR_V4;
@@ -3606,7 +3604,7 @@ extern "C" void launcher_run(const char *root) {
                     menu_tabs_focus(false);
                     g_files_req = false;
                 }
-                bool back = menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab, save_data_tab, setup_page_sc);
+                bool back = menu_tabs_draw(sc, g_font_menu, g_font_big, g_font_small, false, prelaunch_tab, save_data_tab, setup_page_sc);
                 // (a setup in progress keeps its page: the old page hid its close button while busy)
                 if (back && launcher_busy_now() && !strcmp(shell_selected(SHELL_LAUNCHER), "files")) back = false;
                 int cap_dev;

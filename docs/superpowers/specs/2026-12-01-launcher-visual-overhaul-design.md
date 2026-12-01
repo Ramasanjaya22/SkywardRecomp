@@ -54,8 +54,8 @@ All values are **effective px at 1080p**. `palette.h` is the only place they liv
 | `T1` | 26 | 34 | 34 | 26 | meta, badges, hints, reason lines, version |
 | `T2` | 38 | 50 | 51 | 38 | rows, body, links, buttons, descriptions |
 | `T3` | 52 | 68 | 69 | 52 | page and dialog titles, PLAY label |
-| `T4` | 76 | 100 | 101 | 76 | status headline, busy title |
-| `T5` | 120 | 156 | 160 | - | Home title only |
+| `T4` | 76 | 100 | 101 | - | launcher only: busy title |
+| `T5` | 120 | 156 | 160 | - | launcher only: Home title |
 
 Delete every `FontSize * n` draw size and every `SetWindowFontScale`.
 

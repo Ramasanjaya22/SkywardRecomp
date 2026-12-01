@@ -81,7 +81,7 @@
 - Modify: `runtime/ui/launcher.mm` (font init ~3170-3180, Home title/primary, version block), `runtime/ui/menu.mm` (font init ~340-360), `runtime/ui/shell.mm`, `runtime/ui/option_rows.mm`, `runtime/ui/osk.mm`
 
 - [ ] **Step 1: Launcher atlas:** register 34 / 51 / 69 / 101 / 160 px (T1-T5, `÷ 0.75`); keep the restricted glyph range on T5 and the existing fallback chain; `FontGlobalScale = s * 0.5f` stays.
-- [ ] **Step 2: Menu / shell atlas:** register 26 / 38 / 52 / 76 px (T1-T4) for both the default family and Baloo (`g_font`, `g_font_big`, `g_menu_font`, `g_menu_font_big`); `FontGlobalScale = scale` stays.
+- [ ] **Step 2: Menu / shell atlas:** register 26 / 38 / 52 px (T1-T3) for both the default family and Baloo (`g_font`, `g_font_big`, `g_menu_font`, `g_menu_font_big`); `FontGlobalScale = scale` stays.
 - [ ] **Step 3: Replace every `FontSize * n` draw and every `SetWindowFontScale`** with the token font: reason lines and badges T1; description T2; dialog body T2; busy job T2 and title T4; toast T1; version T1; title T5.
 - [ ] **Step 4: Delete faux bold**: the `0.7f * s` second `AddText` (`launcher.mm:3702`) and the `bold` parameter of the local `text` lambda.
 - [ ] **Step 5: Build** `make build/rt/ui/launcher.o build/rt/ui/menu.o build/rt/ui/shell.o build/rt/ui/option_rows.o build/rt/ui/osk.o`.

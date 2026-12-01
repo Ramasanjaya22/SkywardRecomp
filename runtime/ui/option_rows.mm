@@ -88,7 +88,9 @@ void opt_section(const char *title) {
     std::string t = title;
     for (char &c : t) c = (char)toupper((unsigned char)c);
     if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1) ImGui::Dummy(ImVec2(0, 10 * g_scale));
+    if (g_ui_caption) ImGui::PushFont(g_ui_caption);
     ImGui::TextColored(PAL_DIM_V4, "%s", t.c_str());
+    if (g_ui_caption) ImGui::PopFont();
 }
 
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right) or 0.
@@ -210,8 +212,10 @@ static int row(const char *label, const std::string &value, bool changed, const 
         if (vx < left_edge) left_edge = vx;
     }
     if (restart && left_edge < 1e8f)
-        dl->AddText(ImVec2(left_edge - tag_w + fs * 0.35f, ty), off ? PAL_OFF : PAL_DIM, "Restart");
-    if (reason) dl->AddText(ImGui::GetFont(), fs * 0.75f, ImVec2(p.x + pad, p.y + fs * 1.5f), PAL_DIM, reason);
+        dl->AddText(g_ui_caption ? g_ui_caption : ImGui::GetFont(), 0,
+                    ImVec2(left_edge - tag_w + fs * 0.35f, ty), off ? PAL_OFF : PAL_DIM, "Restart");
+    if (reason)
+        dl->AddText(g_ui_caption ? g_ui_caption : ImGui::GetFont(), 0, ImVec2(p.x + pad, p.y + fs * 1.5f), PAL_DIM, reason);
     if (dup) ImGui::PopID();
     ImGui::PopID();
     return step;
@@ -379,11 +383,9 @@ static void right_begin(const char *id, ImGuiWindowFlags flags) {
 }
 
 void opt_desc_text(void) {
-    ImGui::SetWindowFontScale(1.15f);  // (the description reads at a glance)
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(g_desc_shown.c_str());
     ImGui::PopTextWrapPos();
-    ImGui::SetWindowFontScale(1.0f);
 }
 
 extern "C" bool input_kbm_last(void);  // runtime/hle/input.c: the keyboard or mouse was used last (not a controller)

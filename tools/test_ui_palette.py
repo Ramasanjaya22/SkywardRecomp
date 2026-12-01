@@ -73,7 +73,7 @@ for path in sorted(UI.glob("*.mm")):
 LAUNCHER = (UI / "launcher.mm").read_text(encoding="utf-8")
 MENU = (UI / "menu.mm").read_text(encoding="utf-8")
 for name, text, want in (("launcher.mm", LAUNCHER, ("34", "51", "69", "101", "160")),
-                         ("menu.mm", MENU, ("26", "38", "52", "76"))):
+                         ("menu.mm", MENU, ("26", "38", "52"))):
     sizes = re.findall(r"AddFontFromFileTTF\([^,]+, (\d+(?:\.\d+)?)", text)
     for w in want:
         if w not in sizes:

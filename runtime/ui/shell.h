@@ -5,6 +5,8 @@
 #pragma once
 #include "imgui.h"
 
+extern ImFont *g_ui_caption;  // T1 of the surface being drawn (menu.mm sets it each frame)
+
 enum { SHELL_LAUNCHER = 1u << 0, SHELL_IN_GAME = 1u << 1 };
 enum { SHELL_PAGE_NEEDS_GAME = 1 << 0 };  // greyed out on the start screen
 enum {

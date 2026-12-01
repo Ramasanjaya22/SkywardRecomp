@@ -303,7 +303,8 @@ void menu_apply_window_requests(void *win) {
 static bool g_inited;
 static ImGuiContext *g_ctx;  // ours: the start screen (back to it after a reboot) has its own context
 static ImFont *g_font, *g_font_big;
-static ImFont *g_menu_font, *g_menu_font_big;  // the menu window (Baloo 2); everything else keeps g_font
+static ImFont *g_menu_font, *g_menu_font_big, *g_menu_caption;  // the menu window (Baloo 2); everything else keeps g_font
+ImFont *g_ui_caption;  // T1 on the current surface: section titles, badges, reason lines (option_rows reads it)
 int g_tab_request_ext = -1;  // (test hook: LARECOMP_MENU_TAB / launcher settings:<tab>: a legacy page id)
 
 // Focus requests from outside the shell (the menu opening, the start screen's Settings): applied on the next draw.
@@ -345,20 +346,22 @@ static void init(void) {
         if (!p) continue;
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
-        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b); }
+        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 38, &cfg);
+        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = io.Fonts->AddFontFromFileTTF(p, 52, &b); }
     }
     // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
     // FPS counter, overlays and on-screen keyboard keep the fonts above
     char baloo[1024];
     if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
     if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
-        g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg);
-        g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg);
+        g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 38, &cfg);
+        g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 52, &cfg);
+        g_menu_caption = io.Fonts->AddFontFromFileTTF(baloo, 26, &cfg);
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
     if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+    if (!g_menu_caption) g_menu_caption = g_menu_font;
     style_init();
 #ifdef __APPLE__
     ImGui_ImplMetal_Init(dev);
@@ -821,10 +824,10 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     return shell_draw(surface, scale, font, font_big, SHELL_CHROME_CLOSE);
 }
 
-bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
+bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, ImFont *font_caption, bool in_game, void (*prelaunch)(float),
                     void (*save_data)(float), void (*files)(float)) {
     ImFont *f0 = g_font, *f1 = g_font_big;
-    g_font = font, g_font_big = font_big;
+    g_font = font, g_font_big = font_big, g_ui_caption = font_caption;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)
     style_init();
     ImGui::GetStyle().ScaleAllSizes(scale);
@@ -974,6 +977,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::Begin("##menu", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
         g_font_big = g_menu_font_big;
+        g_ui_caption = g_menu_caption;
         ImGui::PushFont(g_menu_font);
         // the shell's header (title + close X) and rail, then the page
         bool back = tabs_body(scale, g_menu_font, g_menu_font_big, true, NULL, NULL, NULL);
