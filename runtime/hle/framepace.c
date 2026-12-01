@@ -90,4 +90,7 @@ float rt_frame_timestep(float game_value) {
 
 // the frame period in ms the controller stores next (FRAME_TIMESTEP + 4): its readers add rate x period every frame,
 // so it is the timestep's time (1/30 s units)
-float rt_frame_period(float game_ms) { return rt_fps_target() == FPS_AUTO ? game_ms : frame_step * (1000.0f / 30); }
+float rt_frame_period(float game_ms) {  // (the game-speed cheat scales the timestep and its period together)
+    float speed = ss_speed(g_settings.cheat_game_speed);
+    return rt_fps_target() == FPS_AUTO ? game_ms * speed : frame_step * (1000.0f / 30);
+}
