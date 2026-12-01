@@ -125,7 +125,7 @@ jobs:
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics
         run: tools/test_translate_ops.sh
-      - name: SkywardRecomp tests (shader records and index, shadows, temporal inputs and chains, ZR tap, audio downmix, texture packs)
+      - name: SkywardRecomp tests (shader records and index, shadows, temporal inputs and chains, ZR tap, audio downmix, fatal timeout, texture packs)
         run: |
           python3 tools/test_shader_rec.py
           python3 tools/test_shader_index.py
@@ -139,6 +139,7 @@ jobs:
           python3 tools/test_stick.py
           python3 tools/test_ss_cheats.py
           python3 tools/test_audio_downmix.py
+          python3 tools/test_fatal_timeout.py
           make test_texpack
       - name: Mod browser (JSON, install mapper, HTTPS transport, safe zip/7z/rar)
         run: |

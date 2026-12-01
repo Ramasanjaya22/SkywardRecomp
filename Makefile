@@ -470,7 +470,7 @@ appimages:
 smoketest:
 	tools/linux/smoketest.sh
 
-.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest test_texpack test_audio_downmix
+.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest test_texpack test_audio_downmix test_fatal_timeout
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c
@@ -479,6 +479,10 @@ test_audio_downmix:
 	mkdir -p build
 	clang -O1 -std=gnu11 -Wall -I. -o build/test_audio_downmix tools/test_audio_downmix.c -lm
 	./build/test_audio_downmix
+
+# (the harness checks the kill was the watchdog's own and came within seconds, which make cannot see in an exit code)
+test_fatal_timeout:
+	python3 tools/test_fatal_timeout.py
 
 test_texpack:
 	mkdir -p build
