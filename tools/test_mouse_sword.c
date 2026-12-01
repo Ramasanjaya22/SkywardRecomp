@@ -516,5 +516,17 @@ int main(void) {
         o = mouse_sword_step(&m, none2, cfg, t + 2);  // released: camera drives again
         assert(!o.no_cam);
     }
+    // RMB + LMB together: ZL stays, R (shield) drops while the swing is on, returns after LMB is released.
+    {
+        MouseSword m = {0};
+        MouseCfg cfg = {true, true, 1.0f, 4.0f, 0.4142f, false};
+        MouseBtns both = {.lmb = true, .rmb = true}, rmb_only = {.rmb = true};
+        o = mouse_sword_step(&m, rmb_only, cfg, 1000);
+        assert(o.zl && o.r);
+        o = mouse_sword_step(&m, both, cfg, 1010);
+        assert(o.zl && !o.r);
+        o = mouse_sword_step(&m, rmb_only, cfg, 1200);
+        assert(o.zl && o.r);
+    }
     return 0;
 }

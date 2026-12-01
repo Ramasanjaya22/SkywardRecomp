@@ -285,5 +285,7 @@ static inline MouseOut mouse_sword_step(MouseSword *m, MouseBtns b, MouseCfg c, 
         o.rx = ms_i32(sx * k);
         o.ry = ms_i32(-sy * k);
     }
+    // RMB + LMB together: the shield (R) drops for the swing, ZL keeps the target; R returns once LMB is up.
+    if (c.combat && (b.lmb || now_ms < m->flick_until)) o.r = false;
     return o;
 }
