@@ -146,7 +146,7 @@ bool shell_search_match(const char *label, const char *desc) {
 
 // ------------------------------------------------------------------ rail
 static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
-    const float t = fmaxf(1.6f, r * 0.22f);
+    const float t = fmaxf(1.4f, r * 0.16f);
     switch (icon) {
     case SHELL_ICON_VIDEO:
         dl->AddRect(ImVec2(c.x - r, c.y - r * 0.72f), ImVec2(c.x + r, c.y + r * 0.72f), col, r * 0.25f, 0, t);
@@ -162,7 +162,8 @@ static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
         dl->AddCircle(c, r * 0.78f, col, 0, t);
         dl->AddLine(ImVec2(c.x - r * 0.38f, c.y), ImVec2(c.x - r * 0.05f, c.y), col, t);
         dl->AddLine(ImVec2(c.x - r * 0.215f, c.y - r * 0.17f), ImVec2(c.x - r * 0.215f, c.y + r * 0.17f), col, t);
-        dl->AddCircleFilled(ImVec2(c.x + r * 0.3f, c.y), r * 0.13f, col);
+        dl->AddCircle(ImVec2(c.x + r * 0.32f, c.y - r * 0.12f), r * 0.11f, col, 0, t);
+        dl->AddCircle(ImVec2(c.x + r * 0.12f, c.y + r * 0.2f), r * 0.11f, col, 0, t);
         break;
     case SHELL_ICON_SLIDER:  // three settings lines with a knob
         for (int i = -1; i <= 1; i++) {
@@ -174,8 +175,8 @@ static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
     case SHELL_ICON_SAVE:
         dl->AddRect(ImVec2(c.x - r * 0.85f, c.y - r * 0.85f), ImVec2(c.x + r * 0.85f, c.y + r * 0.85f), col,
                     r * 0.15f, 0, t);
-        dl->AddRectFilled(ImVec2(c.x - r * 0.45f, c.y - r * 0.85f), ImVec2(c.x + r * 0.45f, c.y - r * 0.15f), col,
-                          r * 0.08f);
+        dl->AddRect(ImVec2(c.x - r * 0.45f, c.y - r * 0.8f), ImVec2(c.x + r * 0.45f, c.y - r * 0.15f), col,
+                    r * 0.08f, 0, t * 0.85f);
         break;
     case SHELL_ICON_MOD:  // a box
         dl->AddRect(ImVec2(c.x - r * 0.8f, c.y - r * 0.8f), ImVec2(c.x + r * 0.8f, c.y + r * 0.8f), col, r * 0.2f,
@@ -198,12 +199,17 @@ static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
         dl->AddLine(ImVec2(c.x - r * 0.7f, c.y + r * 0.7f), ImVec2(c.x + r * 0.25f, c.y - r * 0.25f), col, t * 1.4f);
         dl->AddCircle(ImVec2(c.x + r * 0.45f, c.y - r * 0.45f), r * 0.35f, col, 0, t * 1.3f);
         break;
-    case SHELL_ICON_HEART:  // two lobes and a point
-        dl->AddCircleFilled(ImVec2(c.x - r * 0.38f, c.y - r * 0.22f), r * 0.42f, col);
-        dl->AddCircleFilled(ImVec2(c.x + r * 0.38f, c.y - r * 0.22f), r * 0.42f, col);
-        dl->AddTriangleFilled(ImVec2(c.x - r * 0.78f, c.y), ImVec2(c.x + r * 0.78f, c.y),
-                              ImVec2(c.x, c.y + r * 0.85f), col);
+    case SHELL_ICON_HEART: {  // the classic heart curve, outlined like the rest
+        ImVec2 pts[14];
+        for (int i = 0; i < 14; i++) {
+            float a = (float)i / 14.0f * 6.2831853f;
+            float hx = 16 * sinf(a) * sinf(a) * sinf(a);
+            float hy = 13 * cosf(a) - 5 * cosf(2 * a) - 2 * cosf(3 * a) - cosf(4 * a);
+            pts[i] = ImVec2(c.x + hx * r / 17.0f, c.y - hy * r / 17.0f);
+        }
+        dl->AddPolyline(pts, 14, col, ImDrawFlags_Closed, t);
         break;
+    }
     }
 }
 
@@ -225,14 +231,15 @@ static bool rail_item(const ShellPage *p, bool selected, bool disabled, float sc
         ImGui::SetNavCursorVisible(true);
     }
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    float r = 9 * scale;
-    if (selected || hot)
-        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), selected ? PAL_ACCENT_A(38) : PAL_WHITE_A(16), r);
-    if (selected) dl->AddRectFilled(a, ImVec2(a.x + 4 * scale, a.y + h), PAL_ACCENT, r);
-    ImU32 col = disabled ? PAL_OFF : selected || hot ? PAL_ACCENT : PAL_TEXT;
-    draw_icon(dl, p->icon, ImVec2(a.x + 26 * scale, a.y + h * 0.5f), 9 * scale, col);
+    float r = 3 * scale;
+    if (selected) dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), PAL_WHITE_A(16), r);
+    else if (hot) dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), PAL_WHITE_A(10), r);
+    if (selected) dl->AddRectFilled(a, ImVec2(a.x + 2 * scale, a.y + h), PAL_ACCENT, r);
+    ImU32 col = disabled ? PAL_OFF : selected || hot ? PAL_TEXT : PAL_TEXT2;
+    ImU32 icol = disabled ? PAL_OFF : selected ? PAL_ACCENT : col;
+    draw_icon(dl, p->icon, ImVec2(a.x + 28 * scale, a.y + h * 0.5f), 12 * scale, icol);
     float fs = ImGui::GetFontSize(), ty = a.y + (h - fs) * 0.5f;
-    dl->AddText(ImVec2(a.x + 48 * scale, ty), col, p->label);
+    dl->AddText(ImVec2(a.x + 56 * scale, ty), col, p->label);
     return clicked;
 }
 
@@ -276,7 +283,7 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
     ImGui::TextColored(PAL_TEXT_V4, "%s", cur->label);
     ImGui::PopFont();
     if (chrome & (SHELL_CHROME_CLOSE | SHELL_CHROME_BACK)) {
-        float bx = 44 * scale;
+        float bx = 32 * scale;
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);
@@ -285,8 +292,8 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
         bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
         ImU32 col = hot ? PAL_ACCENT : PAL_TEXT2;
         ImDrawList *dl = ImGui::GetWindowDrawList();
-        if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), PAL_WHITE_A(20), 8 * scale);
-        float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
+        if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), PAL_WHITE_A(16), 3 * scale);
+        float m = bx * 0.32f, t = 2 * scale;
         if (chrome & SHELL_CHROME_BACK) {  // a left arrow
             dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx * 0.5f), col, t);
             dl->AddLine(ImVec2(p.x + m, p.y + bx * 0.5f), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
@@ -295,9 +302,13 @@ bool shell_draw(unsigned surface, float scale, ImFont *font, ImFont *font_big, u
             dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
         }
         if (hit) back = true;
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(ImGui::GetWindowPos().x, p.y + bx + 4 * scale),
+                                            ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(), p.y + bx + 4 * scale),
+                                            PAL_HAIRLINE, 1);
+        ImGui::Dummy(ImVec2(0, 10 * scale));
     }
 
-    float rail_w = fminf(230 * scale, ImGui::GetContentRegionAvail().x * 0.32f);
+    float rail_w = fminf(216 * scale, ImGui::GetContentRegionAvail().x * 0.32f);
     ImGui::PushFont(font);
     ImGui::BeginChild("##rail", ImVec2(rail_w, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     // The cursor starts (and returns, after a page switch) on the selected rail entry: ImGui's default is the window
