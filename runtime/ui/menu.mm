@@ -20,6 +20,7 @@
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "pad_nav.h"
+#include "cursor.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -996,6 +997,12 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     }
 
     if (kbd) keyboard_draw(io, scale);
+    if (open) {
+        ui_cursor_use(true);
+        ui_cursor_draw(scale);
+    } else {
+        ui_cursor_use(false);
+    }
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
 #ifdef __APPLE__

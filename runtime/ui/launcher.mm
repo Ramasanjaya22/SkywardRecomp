@@ -33,6 +33,7 @@
 #include "extract_current.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "cursor.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -3763,6 +3764,11 @@ extern "C" void launcher_run(const char *root) {
             mods_toast_draw(ds, g_font_small, s);  // an install finished: tell the player wherever they are
             typed_before = ui_text_busy();
 
+            {
+                bool ui_focus = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+                ui_cursor_use(ui_focus);
+                if (ui_focus) ui_cursor_draw(ds.y / 1080.0f);
+            }
             ImGui::Render();
 #ifdef __APPLE__
             ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
@@ -3793,6 +3799,7 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: remember the choice, hand the window to the game
+    ui_cursor_use(false);
 #ifndef __APPLE__
     vk_antilag_pause(false);
 #endif
