@@ -153,6 +153,26 @@ void settings_resolve_defaults(bool integrated) {
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
 
+int g_gpu_tier = GPU_TIER_MID;
+const char *const g_gpu_tier_names[3] = {"Low", "Mid", "High"};
+
+// shortcut: tiers come from memory size alone (<4 GB or integrated: low, <8 GB: mid), not from a GPU database; upgrade
+// if a 6 GB card is found to be too slow for High.
+void settings_set_gpu(const char *name, bool integrated, unsigned long long vram_mb) {
+    g_gpu_tier = integrated || vram_mb < 4096 ? GPU_TIER_LOW : vram_mb < 8192 ? GPU_TIER_MID : GPU_TIER_HIGH;
+    LOG("[settings] gpu %s: %llu MB, tier %s\n", name, vram_mb, g_gpu_tier_names[g_gpu_tier]);
+}
+
+void settings_apply_recommended(int t) {
+    Settings *s = &g_settings;
+    s->upscaler_auto = true, s->upscaler = g_default_upscaler;
+    s->res_auto = true, s->res_mode = g_default_res_mode;
+    s->antialias = t == GPU_TIER_LOW ? AA_OFF : AA_SMAA;
+    s->shadow_quality = t == GPU_TIER_HIGH ? SHADOW_HIGH : SHADOW_DEFAULT;
+    s->ao_quality = t == GPU_TIER_HIGH ? AO_HIGH : AO_SWITCH;
+    s->anisotropy = t == GPU_TIER_LOW ? 4 : t == GPU_TIER_MID ? 8 : 16;
+}
+
 static Settings g_defaults;  // g_settings as built, before the file: what the menu's "Reset this page" goes back to
 
 void settings_reset_video(void) {  // (the window's own state - fullscreen, monitor, aspect - is left as it is)
@@ -206,7 +226,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) return;
     char line[256];
-    bool tip_key = false, aspect_key = false;
+    bool tip_key = false, aspect_key = false, look_key = false;
     bool have_lstick = false, have_rstick = false;
     int old_stick_deadzone = -1;  // (v0.8.4 had one deadzone for both sticks, in percent)
     while (fgets(line, sizeof line, f)) {
@@ -304,6 +324,7 @@ void settings_load(void) {
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
+        else if (!strcmp(key, "look_asked")) g_settings.look_asked = atoi(val) != 0, look_key = true;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -352,6 +373,7 @@ void settings_load(void) {
         g_settings.lstick_deadzone = g_settings.rstick_deadzone = old_stick_deadzone / 100.0f;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
+    if (!look_key) g_settings.look_asked = g_settings.aspect_asked;  // (a file from before it: asked only on a first launch)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!isfinite(g_settings.free_cam_sens)) g_settings.free_cam_sens = 1.0f;  // a hand-edited nan/inf must not reach the ini
@@ -448,6 +470,7 @@ void settings_save(void) {
     fprintf(f, "tracker = %d\n", g_settings.tracker);
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
+    fprintf(f, "look_asked = %d\n", g_settings.look_asked);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
     // Saved value names/positions frozen in tools/test_settings_keys.py: append only.

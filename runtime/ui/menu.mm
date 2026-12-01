@@ -396,6 +396,18 @@ extern "C" double output_scale_dynamic_factor(void);
 static void tab_display(void) {
     float scale = ImGui::GetFontSize() / 34;
     opt_begin("##video", scale);
+    opt_section("Recommended");
+    {   // picking a tier applies it at once; the detected one is the default (a later change to single rows isn't tracked)
+        static int tier = -1;
+        if (tier < 0) tier = g_gpu_tier;
+        char d[400];
+        snprintf(d, sizeof d, "Sets resolution, upscaler, anti-aliasing, shadows, ambient occlusion and anisotropic "
+                 "filtering in one go. This PC's graphics card is detected as %s. Low: lightest. High: sharpest shadows "
+                 "and ambient occlusion. The screen filter and the window are left as they are.",
+                 g_gpu_tier_names[g_gpu_tier]);
+        if (opt_choice("Quality preset", &tier, g_gpu_tier_names, 3, g_gpu_tier, d, false))
+            settings_apply_recommended(tier), settings_save();
+    }
     opt_section("Display");
     const char *aspects[] = {"Unlocked", "Original 16:9"};
     opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,

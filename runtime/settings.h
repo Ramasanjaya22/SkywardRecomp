@@ -89,6 +89,7 @@ typedef struct {
     int tracker_filters; // its filter bar (runtime/ui/tracker_overlay.mm bits), -1 = the defaults; no menu row
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
+    bool look_asked;     // the start screen's one-time "original or Vivid?" question was answered (also applies the recommended video settings)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every presented frame (SS has no in-play signal yet: hle/warp.c)
@@ -149,6 +150,14 @@ void settings_reset_cheats(void);
 // display. A player's own choice is kept. Anti-aliasing is off by default everywhere. LARECOMP_INTEGRATED=0/1 (test):
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
+// The GPU's class for the "Recommended" video settings: from integrated / dedicated memory (GPU_TIER_*). Unknown: mid.
+enum { GPU_TIER_LOW = 0, GPU_TIER_MID = 1, GPU_TIER_HIGH = 2 };
+void settings_set_gpu(const char *name, bool integrated, unsigned long long vram_mb);
+extern int g_gpu_tier;
+extern const char *const g_gpu_tier_names[3];  // "Low", "Mid", "High"
+// Puts the video rows that cost GPU time (anti-aliasing, shadows, ambient occlusion, anisotropy, resolution, upscaler)
+// at what this GPU's tier handles; the screen filter and the window's own state stay as they are.
+void settings_apply_recommended(int tier);  // GPU_TIER_*
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

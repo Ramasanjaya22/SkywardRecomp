@@ -1737,6 +1737,48 @@ static bool aspect_prompt(float s) {
     return done;
 }
 
+// First PLAY ever, after the aspect question: the original look or Vivid (a matter of taste). Either answer also puts
+// the video settings at what this PC's GPU handles (Settings > Video > Apply recommended).
+static bool look_prompt(float s) {
+    bool done = false;
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 560 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * s, 24 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 7 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_V4);
+    bool open = ImGui::BeginPopupModal("##look", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (open) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted("How should the game look?");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Vivid deepens the mid-tones and makes dull colours richer. Original is the game's own look. "
+                            "Change it any time in Settings > Video > Screen filter.");
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        float bw = 300 * s, gap = 20 * s;
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
+        int pick = -1;
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Original", ImVec2(bw, 48 * s))) pick = 0;
+        ImGui::SameLine(0, gap);
+        if (ImGui::Button("Vivid", ImVec2(bw, 48 * s))) pick = 2;  // (g_screen_filters[2])
+        if (pick >= 0) {
+            g_settings.screen_filter = pick;
+            settings_apply_recommended(g_gpu_tier);
+            g_settings.look_asked = true;
+            settings_save();
+            ImGui::CloseCurrentPopup();
+            done = true;
+        }
+        ImGui::EndPopup();
+    }
+    return done;
+}
+
 static bool menu_tip(float s) {
     bool go = false;
     ImVec2 ds = ImGui::GetIO().DisplaySize;
@@ -3531,6 +3573,7 @@ extern "C" void launcher_run(const char *root) {
 
                 if (pressed && ready) {
                     if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                    else if (!g_settings.look_asked) ImGui::OpenPopup("##look");
                     else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                     else play = true;
                 } else if (pressed) {
@@ -3538,6 +3581,11 @@ extern "C" void launcher_run(const char *root) {
                 }
                 if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
                 if (aspect_prompt(s)) {
+                    if (!g_settings.look_asked) ImGui::OpenPopup("##look");
+                    else if (g_settings.menu_tip_seen) play = true;
+                    else ImGui::OpenPopup("##menutip");
+                }
+                if (look_prompt(s)) {
                     if (g_settings.menu_tip_seen) play = true;
                     else ImGui::OpenPopup("##menutip");
                 }
