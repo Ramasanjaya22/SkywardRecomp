@@ -1686,7 +1686,6 @@ void mods_tab_draw(float sc) {
                 if (!shown) ImGui::TextDisabled("No shared files.");
             }
             opt_split_end();
-            opt_end();
         }
 #ifdef __APPLE__
         for (int i = 0; i < snap.installed_n; i++)
