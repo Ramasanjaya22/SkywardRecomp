@@ -1585,36 +1585,109 @@ void mods_tab_draw(float sc) {
         if (ImGui::Button("Next >##pg")) browse_page++;
         ImGui::EndDisabled();
     } else {
-        if (!snap.installed_n) ImGui::TextDisabled("No mods installed. Install one from Browse or from a file.");
-        else if (ImGui::BeginTable("##installed_table", 3,
-                                   ImGuiTableFlags_RowBg | ImGuiTableFlags_NoBordersInBody |
-                                       ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Mod", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 150 * sc);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 260 * sc);
-            ImGui::TableHeadersRow();
+        static ModsConflicts conf;
+        static int conf_n = -1;
+        static bool conf_dirty = true;
+        if (conf_dirty || conf_n != snap.installed_n) {
+            mods_conflicts(rt_data_root(), &conf);
+            conf_n = snap.installed_n, conf_dirty = false;
+        }
+        static bool only_conflicts;
+        static int sel;
+        static std::string armed;
+        static double armed_at;
+        ImGui::Checkbox("Conflicts only##mods", &only_conflicts);
+        ImGui::SameLine();
+        static const SDL_DialogFileFilter mod_f2[] = {{"Mod archives (zip, 7z, rar)", "zip;7z;rar"}};
+        if (ImGui::Button("Install from file...##mods2"))
+            SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f2, 1, NULL, false);
+        ImGui::TextDisabled("On/off, order and installs take effect when the game restarts.");
+        ImGui::Separator();
+        if (!snap.installed_n) {
+            ImGui::TextDisabled("No mods installed. Browse, or install a .zip from disk.");
+        } else {
+            if (sel >= snap.installed_n) sel = 0;
+            opt_begin("##installed", sc);
             for (int i = 0; i < snap.installed_n; i++) {
                 const ModsUiItem &m = snap.installed[i];
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextWrapped("%s%s", m.title, m.enabled ? "" : "  (off)");
-                ImGui::TableNextColumn();
-                ImGui::PushFont(mods_small_font());
-                ImGui::TextDisabled("%s", m.type == MODS_TYPE_TEXTURES ? "Texture pack" : "RomFS mod");
-                ImGui::PopFont();
-                ImGui::TableNextColumn();
-                ImGui::BeginDisabled(mods_manager_active(m.id));
-                if (ImGui::Button((std::string(m.enabled ? "Turn off##" : "Turn on##") + m.name).c_str(),
-                                  ImVec2(120 * sc, 0)))
-                    mods_manager_toggle(m.name, !m.enabled);
+                int wins = 0, loses = 0;
+                for (int k = 0; k < conf.mods_n; k++)
+                    if (!strcmp(conf.mods[k].name, m.name)) wins = conf.mods[k].wins, loses = conf.mods[k].loses;
+                if (only_conflicts && !loses) continue;
+                ImGui::PushID(m.name);
+                bool en = m.enabled;
+                if (ImGui::Checkbox("##on", &en)) {
+                    mods_manager_toggle(m.name, en);
+                    conf_dirty = true;
+                }
                 ImGui::SameLine();
-                if (ImGui::Button((std::string("Remove##") + m.name).c_str(), ImVec2(110 * sc, 0)))
-                    mods_manager_remove(m.name);
-                ImGui::EndDisabled();
+                char val[96];
+                if (loses) snprintf(val, sizeof val, "%s  %d shared", m.type == MODS_TYPE_TEXTURES ? "Textures" : "Files", loses);
+                else snprintf(val, sizeof val, "%s", m.type == MODS_TYPE_TEXTURES ? "Textures" : "Files");
+                if (i == sel) opt_mark_next();
+                if (loses) opt_warn_next();
+                if (opt_action(m.title, val, loses ? "It loses shared files to a mod above it." : "Select for its order, folder and files.", false))
+                    sel = i;
+                ImGui::PopID();
             }
-            ImGui::EndTable();
+            opt_split();
+            if (sel < snap.installed_n) {
+                const ModsUiItem &m = snap.installed[sel];
+                ImGui::PushFont(mods_small_font());
+                ImGui::TextWrapped("%s", m.title);
+                ImGui::PopFont();
+                if (m.author[0]) ImGui::TextDisabled("by %s", m.author);
+                bool en = m.enabled;
+                if (opt_toggle("Enabled", &en, true, "A turned-off mod is not read when the game starts.")) {
+                    mods_manager_toggle(m.name, en);
+                    conf_dirty = true;
+                }
+                if (opt_action("Move up", "", "Its files win over the mod below it.")) {
+                    mods_order_move(rt_data_root(), m.name, -1);
+                    conf_dirty = true;
+                }
+                if (opt_action("Move down", "", "Its files lose to the mod above it.")) {
+                    mods_order_move(rt_data_root(), m.name, 1);
+                    conf_dirty = true;
+                }
+                if (opt_action("Open folder", "", "Opens the mod's folder, as the emulators' Open Mod Data Location does.")) {
+                    char dir[1100];
+                    mods_installed_dir(rt_data_root(), m.name, dir, sizeof dir);
+                    mkdir(dir, 0755);
+                    SDL_OpenURL(("file:///" + std::string(dir)).c_str());
+                }
+                int wins = 0, loses = 0;
+                for (int k = 0; k < conf.mods_n; k++)
+                    if (!strcmp(conf.mods[k].name, m.name)) wins = conf.mods[k].wins, loses = conf.mods[k].loses;
+                char summary[64];
+                snprintf(summary, sizeof summary, "%d of %d files win", wins, wins + loses);
+                if (opt_action("Shared files", summary, "Paths another enabled mod also places. The higher mod wins.", true, loses > 0)) {
+                }
+                if (armed == m.name && ImGui::GetTime() - armed_at < 3.0) {
+                    if (opt_action("Remove: press again", "", "Deletes this mod's folder now.")) {
+                        mods_manager_remove(m.name);
+                        conf_dirty = true;
+                        armed.clear();
+                    }
+                } else if (opt_action("Remove", "", "Deletes the mod's folder. The game files are untouched.")) {
+                    armed = m.name, armed_at = ImGui::GetTime();
+                }
+                opt_section("Shared files");
+                int shown = 0;
+                for (int k = 0; k < conf.paths_n && shown < 40; k++) {
+                    const ModsConflictPath &cp = conf.paths[k];
+                    if (strcmp(cp.winner, m.name) && strcmp(cp.loser, m.name)) continue;
+                    bool win = !strcmp(cp.winner, m.name);
+                    ImGui::PushFont(mods_small_font());
+                    ImGui::TextColored(win ? PAL_ACCENT_V4 : PAL_DIM_V4, "%s %s", win ? "win " : "lose", cp.path);
+                    ImGui::PopFont();
+                    shown++;
+                }
+                if (!shown) ImGui::TextDisabled("No shared files.");
+            }
+            opt_split_end();
+            opt_end();
         }
-        ImGui::TextDisabled("Enable, disable and install need a game restart.");
 #ifdef __APPLE__
         for (int i = 0; i < snap.installed_n; i++)
             if (snap.installed[i].type == MODS_TYPE_TEXTURES) {
