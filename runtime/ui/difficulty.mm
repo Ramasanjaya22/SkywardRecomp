@@ -46,8 +46,8 @@ extern "C" int32_t rt_damage(int32_t dmg, int32_t shift) {
 
 // Plain levers, each at the game's own value by default (Default, off), as option rows (option_rows.h).
 extern "C" void difficulty_draw(float scale) {
-    opt_begin("##gameplay", scale);
-    opt_section("General");
+    opt_begin("##general", scale);
+    opt_section("Game");
     {
         // what the game is told the console's language is: its text follows this (runtime/settings.c)
         char autol[64];
@@ -64,6 +64,8 @@ extern "C" void difficulty_draw(float scale) {
         settings_save();
     if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false, "Start the game directly on launch."))
         settings_save();
+    opt_section("On screen");
+    opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.");
     // (LA's levers - hookshot, Guardian Acorns, walk speed, damage, timer, LiveSplit - are gone: their
     // patch sites are LA addresses, 0 in SS)
     opt_end();

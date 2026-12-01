@@ -2,7 +2,7 @@
 // the right (brighter when it isn't the default) - and the selected (controller) or hovered (mouse) row's description on
 // the right, instead of tooltips. A / click changes a row (toggle / next value), left / right step it.
 //
-//   opt_begin("##gameplay", scale);
+//   opt_begin("##general", scale);
 //   opt_section("Difficulty");
 //   if (opt_toggle("One-hit KO", &g_settings.diff_ohko, false, "Any hit defeats Link.")) settings_save();
 //   opt_end();

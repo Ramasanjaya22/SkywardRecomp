@@ -499,7 +499,7 @@ extern "C" void controls_tab_draw(float scale) {
     opt_toggle("360-degree movement", &g_settings.move_360, false,
                "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
 
-    opt_section("Controller");
+    opt_section("Sticks and motion");
     {
         char d[256];
         snprintf(d, sizeof d, "Deadzone ignores tiny stick movements so Link doesn't drift when you let go. Now: left %.0f%%, right "
@@ -535,6 +535,7 @@ extern "C" void controls_tab_draw(float scale) {
         }
         opt_indent(-1);
     }
+    opt_section("Feedback");
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
     {
         static const char *const pct[] = {"25%", "50%", "75%", "100%"};
@@ -551,6 +552,7 @@ extern "C" void controls_tab_draw(float scale) {
         char autol[64];
         snprintf(autol, sizeof autol, "Auto (%s)", fam[input_pad_family() % 3]);
         const char *names[] = {autol, "Nintendo", "Xbox", "PlayStation"};
+        opt_section("Prompts");
         opt_choice("Button icons", &g_settings.prompts, names, 4, PROMPTS_AUTO,
                    "The button icons the game shows. Auto: the connected controller's.");
     }

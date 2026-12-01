@@ -434,7 +434,6 @@ static void tab_display(void) {
     if (opt_toggle("AMD Anti-Lag 2", &g_settings.anti_lag, false,
                    "Lower input latency on AMD Vulkan GPUs. Applies on the next launch."))
         settings_save();
-    opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.");
     {   // display order -> FPS_* (settings.h)
         static const char *fps[] = {"Auto", "30", "60", "90 (experimental)", "120 (experimental)", "Unlocked (experimental)"};
         static const int fps_value[] = {FPS_AUTO, FPS_30, FPS_60, FPS_90, FPS_120, FPS_UNLOCKED};
@@ -795,7 +794,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     if (!in_game && files) add_page(surface, "files", "Game Files", SHELL_ICON_FOLDER, files, 0, -2);
     add_page(surface, "video", "Video", SHELL_ICON_VIDEO, page_video, 0, 0);
     add_page(surface, "audio", "Audio", SHELL_ICON_AUDIO, page_audio, 0, 1);
-    add_page(surface, "gameplay", "Gameplay", SHELL_ICON_SLIDER, difficulty_draw, 0, 6);
+    add_page(surface, "general", "General", SHELL_ICON_SLIDER, difficulty_draw, 0, 6);
     add_page(surface, "controls", "Controls", SHELL_ICON_GAMEPAD, controls_tab_draw, 0, 8);
     if (in_game) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, page_saves, 0, 10);
     else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
