@@ -425,10 +425,12 @@ static void tab_display(void) {
         }
     }
     opt_section("Performance");
+    opt_restart_next();
     if (opt_toggle("V-Sync", &g_settings.vsync, false,
                    "On: the picture waits for the display (no tearing). Off: as fast as the display allows. "
                    "Applies on the next launch."))
         settings_save();
+    opt_restart_next();
     if (opt_toggle("AMD Anti-Lag 2", &g_settings.anti_lag, false,
                    "Lower input latency on AMD Vulkan GPUs. Applies on the next launch."))
         settings_save();

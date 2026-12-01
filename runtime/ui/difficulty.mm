@@ -55,6 +55,7 @@ extern "C" void difficulty_draw(float scale) {
         const char *names[N_LANGUAGES];
         names[0] = autol;
         for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
+        opt_restart_next();
         if (opt_choice("Language", &g_settings.language, names, N_LANGUAGES, LANG_AUTO,
                        "The game's text language, as its own system setting. Applies when the game restarts."))
             settings_save();

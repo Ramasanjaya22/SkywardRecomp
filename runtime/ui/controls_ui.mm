@@ -465,21 +465,20 @@ extern "C" void controls_tab_draw(float scale) {
     opt_toggle("Mouse combat", &g_settings.mouse_combat, false,
                "Left click slashes, middle click thrusts, right click raises the shield, side button aims.");
     opt_indent(1);
-    if (!(g_settings.mouse_camera || g_settings.mouse_combat)) opt_disable_next();
+    if (!(g_settings.mouse_camera || g_settings.mouse_combat)) opt_disable_next("Needs Mouse camera or Mouse combat");
     opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
-               "How fast the mouse turns the camera and aims. Needs Mouse camera or Mouse combat.");
-    if (!g_settings.mouse_combat) opt_disable_next();
+               "How fast the mouse turns the camera and aims.");
+    if (!g_settings.mouse_combat) opt_disable_next("Needs Mouse combat");
     opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
                "How far the mouse must move before a slash goes that way. Raise it if small hand shakes change your "
-               "slash. Needs Mouse combat.");
-    if (!g_settings.mouse_combat) opt_disable_next();
+               "slash.");
+    if (!g_settings.mouse_combat) opt_disable_next("Needs Mouse combat");
     opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
-               "Raise it to get fewer accidental diagonal slashes: up, down, left and right win more often. "
-               "Needs Mouse combat.");
-    if (!g_settings.mouse_combat) opt_disable_next();
+               "Raise it to get fewer accidental diagonal slashes: up, down, left and right win more often.");
+    if (!g_settings.mouse_combat) opt_disable_next("Needs Mouse combat");
     opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
                "A new right click also bashes with the shield while you hold the shield up. Off: right click only raises "
-               "the shield and targets. Needs Mouse combat.");
+               "the shield and targets.");
     opt_indent(-1);
 
     opt_section("Sword and camera");
@@ -488,9 +487,9 @@ extern "C" void controls_tab_draw(float scale) {
                    "Mouse camera needs this: turning it off turns Mouse camera off too."))
         if (!g_settings.free_cam) g_settings.mouse_camera = false;  // (the mouse camera is built on it)
     opt_indent(1);
-    if (!g_settings.free_cam) opt_disable_next();
+    if (!g_settings.free_cam) opt_disable_next("Needs Free camera look");
     opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
-                   "How fast the right stick turns the camera. Needs Free camera look.");
+                   "How fast the right stick turns the camera.");
     opt_indent(-1);
     opt_toggle("ZR sword jab", &g_settings.zr_attack, false,
                "A tap of ZR jabs with the sword (the right-stick click). Hold ZR still opens the item wheel.");
@@ -519,15 +518,16 @@ extern "C" void controls_tab_draw(float scale) {
         static bool done_ok;
         float ms_ = (float)g_settings.motion_sens;
         opt_indent(1);
-        if (!g_settings.motion_controls) opt_disable_next();
+        if (!g_settings.motion_controls) opt_disable_next("Needs Motion controls");
         if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
-                       "How big a swing must be to count. Lower is more sensitive. Needs Motion controls."))
+                       "How big a swing must be to count. Lower is more sensitive."))
             g_settings.motion_sens = (int)(ms_ + 0.5f);
         bool fresh = ImGui::GetTime() - done_at < 3.0;
-        if (!g_settings.motion_controls || !gyro) opt_disable_next();
+        if (!g_settings.motion_controls || !gyro)
+            opt_disable_next(!g_settings.motion_controls ? "Needs Motion controls" : "No controller with a gyro");
         if (opt_action("Calibrate motion", fresh ? (done_ok ? "Done" : "No gyro") : "",
                        "Put the controller down and hold it still, then press. This stops a controller at rest from "
-                       "swinging the sword by itself. Needs Motion controls and a controller with a gyro.")) {
+                       "swinging the sword by itself.")) {
             float b[3];
             done_ok = input_capture_motion_bias(b);
             done_at = ImGui::GetTime();
@@ -541,8 +541,8 @@ extern "C" void controls_tab_draw(float scale) {
         int i = g_settings.rumble_strength / 25 - 1;
         if (i < 0 || i > 3) i = 3;
         opt_indent(1);
-        if (!g_settings.rumble) opt_disable_next();
-        if (opt_choice("Rumble strength", &i, pct, 4, 3, "How strong the vibration is. Needs Rumble.", false))
+        if (!g_settings.rumble) opt_disable_next("Needs Rumble");
+        if (opt_choice("Rumble strength", &i, pct, 4, 3, "How strong the vibration is.", false))
             g_settings.rumble_strength = (i + 1) * 25;
         opt_indent(-1);
     }

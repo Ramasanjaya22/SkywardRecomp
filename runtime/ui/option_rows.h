@@ -41,6 +41,10 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
 bool opt_text_editing(const char *label);
 // the next row is shown greyed out and can't be changed (e.g. forced by the seed)
 void opt_disable_next(void);
+// the same, with the reason shown in a small line under the row (e.g. "Needs Mouse combat"; the string must outlive the frame)
+void opt_disable_next(const char *reason);
+// the next row's setting applies on the next launch: a "Restart" tag left of its value
+void opt_restart_next(void);
 // the next row is drawn as chosen (a dimmer gold border without the cursor: the list shown beside it)
 void opt_mark_next(void);
 // the next row's value in red (a problem: e.g. the same button bound twice)
