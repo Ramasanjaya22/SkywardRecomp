@@ -470,10 +470,15 @@ appimages:
 smoketest:
 	tools/linux/smoketest.sh
 
-.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest test_texpack
+.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest test_texpack test_audio_downmix
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c
+
+test_audio_downmix:
+	mkdir -p build
+	clang -O1 -std=gnu11 -Wall -I. -o build/test_audio_downmix tools/test_audio_downmix.c -lm
+	./build/test_audio_downmix
 
 test_texpack:
 	mkdir -p build
