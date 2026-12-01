@@ -28,6 +28,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: App builds
         run: make -j"$(nproc)" build/skywardrecomp DEPS="/opt/sdl3"
+      # the start screen's extractor (tools/test_prepare.py runs it): a source checkout runs tools/extract.py with
+      # tools/venv, as docs/linux.md sets it up (make tools-venv skips itself under CI)
+      - name: Extractor's Python packages
+        run: python3 -m venv tools/venv && tools/venv/bin/pip install -q lz4 capstone unicorn cryptography
       - name: Build cache and resume tests
         run: |
           python3 tools/test_build_cache.py
@@ -165,6 +169,9 @@ jobs:
         run: brew install sdl3 ffmpeg libarchive
       - name: App builds
         run: make -j"$(sysctl -n hw.ncpu)" build/skywardrecomp
+      # (as in the linux job: tools/test_prepare.py runs the source checkout's extractor, which uses tools/venv)
+      - name: Extractor's Python packages
+        run: python3 -m venv tools/venv && tools/venv/bin/pip install -q lz4 capstone unicorn cryptography
       - name: SIMD rounding and host-state regression
         run: |
           clang -std=gnu11 -O1 -pthread tools/test_simd_rounding.c -o build/test-simd-rounding
