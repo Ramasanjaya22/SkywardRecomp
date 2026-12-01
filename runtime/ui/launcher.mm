@@ -3746,6 +3746,9 @@ extern "C" void launcher_run(const char *root) {
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
-    g_bg = 0;
+    // The textures belong to the device this run used. Quit to Start Screen runs launcher_run again in the same process on a
+    // new device: a stale g_art made load_art return early and drew nothing (no backdrop), and stale thumbnails the same.
+    g_bg = 0, g_art = 0, g_bg_w = g_bg_h = g_art_w = g_art_h = 0;
+    g_mod_thumbs.clear();
     g_start_screen = 0;
 }
