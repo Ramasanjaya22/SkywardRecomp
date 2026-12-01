@@ -64,6 +64,7 @@ jobs:
             mingw-w64-clang-aarch64-shaderc
             mingw-w64-clang-aarch64-spirv-headers
             mingw-w64-clang-aarch64-spirv-tools
+            mingw-w64-clang-aarch64-libarchive
 
       - uses: actions/setup-python@v5
         id: py
@@ -96,7 +97,7 @@ jobs:
         run: make ARCH=aarch64 deps-windows
 
       - name: Build the ARM64 app
-        run: make ARCH=aarch64 -j"$(nproc)" build/skywardrecomp.exe
+        run: make ARCH=aarch64 DEPS="$PWD/build/deps-win-aarch64" -j"$(nproc)" build/skywardrecomp.exe  # (the LGPL FFmpeg from the ARM64 deps)
       - name: ARM64 app architecture
         run: python3 tools/arm64_pe_audit.py --file build/skywardrecomp.exe
 
