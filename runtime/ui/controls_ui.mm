@@ -170,9 +170,15 @@ static void keyboard_map(float scale) {
          {SDL_SCANCODE_UP, "Up"}, {SDL_SCANCODE_DOWN, "Dn"}, {SDL_SCANCODE_LEFT, "Lft"},
          {SDL_SCANCODE_RIGHT, "Rgt"}, {SDL_SCANCODE_UNKNOWN, nullptr}},
     };
+    ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("Lit keys are bound: click one to rebind it. Hover a key to see what it does.");
+    ImGui::PopTextWrapPos();
     const float h = ImGui::GetTextLineHeight() + 8 * scale;
-    float w = ImGui::CalcTextSize("Cap").x + 10 * scale;  // (the longest key label above, plus padding)
+    // the widest row has 12 keys: the keys shrink to fit the pane (they were cut off at its right edge), but not past
+    // what the longest label ("Cap", "Lft") needs
+    float w = (ImGui::GetContentRegionAvail().x - 11 * 1 * scale) / 12;
+    float wmax = ImGui::CalcTextSize("Cap").x + 10 * scale, wmin = ImGui::CalcTextSize("Lft").x + 4 * scale;
+    w = w > wmax ? wmax : w < wmin ? wmin : w;
     bool onmap[BIND_KEY_COUNT] = {false};
     for (int r = 0; r < 5; r++) {
         for (int c = 0; rows[r][c].lab; c++) {

@@ -52,7 +52,7 @@ void opt_begin(const char *id, float scale) {
     g_desc_hover.clear(), g_desc_focus.clear();
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
-    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.56f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4 * scale));  // (rows close)
     g_desc_first.clear();
     g_ids.clear();
@@ -138,6 +138,16 @@ static int row(const char *label, const std::string &value, bool changed, const 
         for (char &c : t) c = (char)toupper((unsigned char)c);
     float ty = p.y + (h - fs) * 0.5f;
     ImU32 label_col = off ? PAL_OFF : PAL_TEXT;  // (greyed out: clearly dim)
+    {   // a label that would run into the value is cut short with "..." (the description shows the whole row)
+        float fsz = ImGui::GetFontSize(), reserve = ImGui::CalcTextSize(value.c_str()).x + (value.empty() ? 0 : fsz);
+        if (arrows && !value.empty()) reserve += fsz * 0.42f * 2 + fsz * 0.55f * 3;
+        if (chevron) reserve += fsz * 0.75f;
+        float room = w - 2 * pad - reserve;
+        if (room > fsz && ImGui::CalcTextSize(t.c_str()).x > room) {
+            while (t.size() > 1 && ImGui::CalcTextSize((t + "...").c_str()).x > room) t.pop_back();
+            t += "...";
+        }
+    }
     dl->AddText(ImVec2(p.x + pad, ty), label_col, t.c_str());
     float right = p.x + w - pad;  // (the value's right edge)
     if (arrows && !value.empty()) {  // ◀ value ▶, drawn (the fonts have no arrow glyphs); a click on one steps
