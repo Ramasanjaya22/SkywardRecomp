@@ -1296,21 +1296,6 @@ static void load_art(GpuDevice dev) {
     }
 }
 
-// ------------------------------------------------------------------ seeds
-static std::vector<std::string> list_seeds() {
-    std::vector<std::string> out;
-    if (DIR *d = opendir("rando")) {
-        while (struct dirent *e = readdir(d)) {
-            if (e->d_name[0] == '.') continue;
-            std::string dir = std::string("rando/") + e->d_name;
-            if (file_exists(dir + "/settings.json") && file_exists(dir + "/romfs")) out.push_back(e->d_name);
-        }
-        closedir(d);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
 // ------------------------------------------------------------------ screen
 static ImFont *g_font_title, *g_font_menu, *g_font_small, *g_font_big, *g_font_busy;
 enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the shell (in-game menu pages, Game Files, Build); SETUP: a refocus token
@@ -1708,8 +1693,6 @@ extern "C" void menu_apply_window_requests(void *sdl_window);
 extern "C" void input_cursor_event(const SDL_Event *e);  // runtime/hle/input.c
 extern "C" bool input_cursor_hidden(void);
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
-static std::string g_play_seed;
-static bool g_play_seed_req, g_play_pending;
 static float g_menu_gap = 0.35f;  // space under each item, in line heights
 
 // The first PLAY ever (settings.menu_tip_seen): a note on opening the SkywardRecomp menu in game (it isn't obvious),
@@ -1882,7 +1865,7 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
     ImGui::PushFont(g_menu_small ? g_font_small : g_font_menu);
     ImGui::BeginDisabled(!enabled);
     ImVec2 at = ImGui::GetCursorScreenPos();
-    // (the ID from the label's fixed part: PLAY's changes with the seed shown, and a new ID loses the selection)
+    // (the ID from the label's fixed part: a label that changes would get a new ID and lose the selection)
     ImGui::PushID(label, split ? split : label + strlen(label));
     ImVec2 sz = ImGui::CalcTextSize(label);
     // (EnableNav: otherwise an InvisibleButton can't be reached with the d-pad / arrow keys - ImGui 1.91)
@@ -2032,7 +2015,7 @@ static bool launcher_pad_event(const SDL_Event &e) {
     }
 }
 
-// Returns when PLAY is chosen (seed stored in g_settings.rando_seed); QUIT exits.
+// Returns when PLAY is chosen; QUIT exits.
 // Settings' first tab, on the start screen only: the extracted game files (size, delete) and the user's own Switch
 // fonts (import / back to the substitute)
 // Open a folder in Finder / Explorer (relative paths are in the data root, the working directory)
@@ -2280,7 +2263,7 @@ static void data_folder_popup(float s) {
             close = ImGui::Button("Cancel", bw) || esc;
         } else {
             bool room = t.free >= t.need;
-            ImGui::Text("Move your saves, seeds, settings and game files (%.1f GB) there, or start fresh?", t.bytes / 1e9);
+            ImGui::Text("Move your saves, settings and game files (%.1f GB) there, or start fresh?", t.bytes / 1e9);
             if (!room) ImGui::TextColored(red, "Not enough free space there to move them (%.1f GB free).", t.free / 1e9);
             ImGui::Spacing();
             ImGui::BeginDisabled(!room);
@@ -2352,7 +2335,7 @@ static void prelaunch_tab(float sc) {
         ImGui::TextColored(PAL_WARN_V4, "Are you sure?");
         ImGui::PopFont();
         ImGui::Text("This deletes SkywardRecomp's copy of the game files (%.1f GB).", gb);
-        ImGui::TextDisabled("Saves, seeds and settings are kept. Your own game files aren't touched.");
+        ImGui::TextDisabled("Saves and settings are kept. Your own game files aren't touched.");
         if (rt_dev_mode()) {  // (a source checkout: the files are the project's own extracted/)
             bool abs = !g_root.empty() && (g_root[0] == '/' || (g_root.size() > 1 && g_root[1] == ':'));
             std::string where = abs ? g_root : std::string(rt_data_root()) + "/" + g_root;
@@ -2619,7 +2602,7 @@ static void save_data_ui(float sc, bool busy) {
         ImGui::TextDisabled("Saves: %s/save", rt_data_root());
         ImGui::PopTextWrapPos();
         ImGui::PopFont();
-        if (opt_action("Back up now", "", "Copies your saves (and each randomizer seed's) to the backups "
+        if (opt_action("Back up now", "", "Copies your saves to the backups "
                        "folder. An unchanged save is not backed up twice; the newest 20 are kept.", true)) {
             bool ok = save_backup_create(rt_data_root(), made, sizeof made, why, sizeof why);
             if (ok) set_job("Saves backed up."); else set_job("Could not back up the saves.", true, why);
@@ -2933,14 +2916,14 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
         files_gb = -1;  // (re-measured after a setup)
     } else {
         // DELETE: frees SkywardRecomp's copy (runtime/paths.c removes only what the setup made, only inside
-        // the data root). Saves, seeds, settings and the user's own files stay.
+        // the data root). Saves, settings and the user's own files stay.
         if (files_gb < 0) files_gb = rt_game_files_size(g_root.c_str()) / 1e9;
         char gb[32];
         snprintf(gb, sizeof gb, "%.1f GB", files_gb);
         opt_section("Game files");
         if (!g_confirm_delete) {
             if (opt_action("Delete game files", gb, "Frees the space SkywardRecomp's copy of the game files takes. "
-                           "Saves, seeds and settings are kept, and your own game files aren't touched: you can "
+                           "Saves and settings are kept, and your own game files aren't touched: you can "
                            "set the game files up again from them.", true))
                 g_confirm_delete = true;
         } else {
@@ -2962,7 +2945,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
     if (ImGui::CollapsingHeader("More")) {  // storage, build cache and saves: not part of the first run
     {  // where all of it is kept: another folder (a bigger drive)
         const char *fixed = rt_data_root_fixed();
-        std::string d = std::string("Where SkywardRecomp keeps game files, saves, seeds and settings.\n\n") +
+        std::string d = std::string("Where SkywardRecomp keeps game files, saves and settings.\n\n") +
                         rt_data_root() + (fixed ? std::string("\n\n") + fixed : "");
         opt_section("Storage");
         if (busy || fixed) opt_disable_next();
@@ -3258,12 +3241,6 @@ extern "C" void launcher_run(const char *root) {
     // the title movie's still is only drawn when there is no artwork (and the bundled art is always there): don't hold
     // a second full-size texture for nothing
     if (!g_art && check_copied_files(g_root).empty()) load_background(dev);  // (also behind an update of the game code)
-    std::vector<std::string> seeds = list_seeds();
-    std::vector<std::string> choices = {"Vanilla"};
-    choices.insert(choices.end(), seeds.begin(), seeds.end());
-    int choice = 0;
-    for (size_t i = 0; i < seeds.size(); i++)
-        if (seeds[i] == g_settings.rando_seed) choice = (int)i + 1;
     Page page = MAIN;  // Home first for everyone; "Set Up Game" is the way into SETUP
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: settings[:<tab>] / askdelete / setup / extracting / preparing
@@ -3384,25 +3361,10 @@ extern "C" void launcher_run(const char *root) {
         }
         if (play) break;
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
-        // the seed PLAY would start, kept current (Settings > Gameplay greys out what that seed forces)
-        snprintf(g_settings.rando_seed, sizeof g_settings.rando_seed, "%s", choice ? choices[choice].c_str() : "");
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             g_setup_status = check_game_files(g_root);
             if (!g_setup_status.empty()) { g_bg = 0; bind_capture_cancel(); settings_save(); page = SETTINGS, g_files_req = true; }
-        }
-        if (g_play_seed_req) {  // the Randomizer tab's Play: that seed, then PLAY as if pressed (first-launch questions)
-            g_play_seed_req = false;
-            seeds = list_seeds();
-            choices = {"Vanilla"};
-            choices.insert(choices.end(), seeds.begin(), seeds.end());
-            choice = 0;
-            for (size_t i = 0; i < seeds.size(); i++)
-                if (seeds[i] == g_play_seed) choice = (int)i + 1;
-            bind_capture_cancel();
-            settings_save();
-            page = MAIN;
-            g_play_pending = true;
         }
         // Idle: nothing moves unless an event, a held key / button, a text cursor or a background job asks for it, so
         // draw ~10 fps (~4 fps unfocused; none minimized / hidden) and wake at once on any event. The start screen
@@ -3525,7 +3487,7 @@ extern "C" void launcher_run(const char *root) {
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
             const bool waiting = g_prep_wait;  // (the menu waits under the bar)
             ImGui::BeginDisabled(waiting);
-            ImGui::SetScrollX(0);  // (the start screen never scrolls; a long seed name or a stray nav move mustn't shift it)
+            ImGui::SetScrollX(0);  // (the start screen never scrolls; a stray nav move mustn't shift it)
             ImGui::SetScrollY(0);
             float x0 = 90 * s;
             // typing in a text field / the on-screen keyboard (osk.h): B / Esc are for it, not "back" (from the frame
@@ -3567,7 +3529,6 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::SetCursorPosX(x0);
                 bool pressed = draw_home_primary(action, s, &hov, !busy);
 
-                if (g_play_pending && ready) pressed = true, g_play_pending = false;
                 if (pressed && ready) {
                     if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
                     else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
@@ -3672,13 +3633,6 @@ extern "C" void launcher_run(const char *root) {
                     shell_search_clear();
                     settings_save();
                     page = MAIN, g_refocus = !strcmp(shell_selected(SHELL_LAUNCHER), "files") ? SETUP : SETTINGS;
-                    std::string cur = choices[choice];  // seeds made / renamed / deleted in the Randomizer tab
-                    seeds = list_seeds();
-                    choices = {"Vanilla"};
-                    choices.insert(choices.end(), seeds.begin(), seeds.end());
-                    choice = 0;
-                    for (size_t i = 0; i < choices.size(); i++)
-                        if (choices[i] == cur) choice = (int)i;
                 }
             } else if (update_only) {
                 pthread_mutex_lock(&g_lock);
@@ -3791,12 +3745,11 @@ extern "C" void launcher_run(const char *root) {
 #endif
         }
     }
-    // play: remember the choice, hand the window to the game
+    // play: hand the window to the game
     ui_cursor_use(false);
 #ifndef __APPLE__
     vk_antilag_pause(false);
 #endif
-    snprintf(g_settings.rando_seed, sizeof g_settings.rando_seed, "%s", choice ? choices[choice].c_str() : "");
     settings_save();
 #ifdef __APPLE__
     ImGui_ImplMetal_Shutdown();

@@ -37,13 +37,8 @@ void col_format(const CosColour *c, char *out, size_t n) {
     else snprintf(out, n, "%s", g_col_names[c->pick >= 0 && c->pick < N_COL ? c->pick : 0]);
 }
 
-int (*g_col_seed_pick)(int slot);
-
 int col_pick(const CosColour *c, int slot) {
-    if (c->pick == COL_DEFAULT && g_col_seed_pick) {
-        int p = g_col_seed_pick(slot);
-        if (p > COL_DEFAULT && p < COL_RANDOM) return p;
-    }
+    (void)slot;
     return c->pick;
 }
 

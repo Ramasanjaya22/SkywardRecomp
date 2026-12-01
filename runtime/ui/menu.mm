@@ -619,7 +619,7 @@ static void tab_saves(void) {
     static bool bad;
     opt_begin("##saves", ImGui::GetFontSize() / 34);
     opt_section("Save data");
-    if (opt_action("Back up now", "", "Copies your saves (and each randomizer seed's) to the backups folder. "
+    if (opt_action("Back up now", "", "Copies your saves to the backups folder. "
                    "The newest 20 are kept.", true)) {
         char made[64], why[400];
         bad = !save_backup_create(rt_data_root(), made, sizeof made, why, sizeof why);

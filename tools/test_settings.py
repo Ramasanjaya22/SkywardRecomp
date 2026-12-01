@@ -137,19 +137,19 @@ with tempfile.TemporaryDirectory() as directory:
         count += 1
     for newline in ['\n', '\r\n']:
         for setting, locale, code in cases:
-            for seed in ['Regression seed', '']:
-                ini = directory / 'test.ini'
-                lines = [f'language = {setting}', 'aspect = original', 'upscaler = bilinear',
-                         'prompts = xbox', 'volume = 1.25', 'volume =', 'language =', f'rando_seed = {seed}']
-                ini.write_bytes((newline.join(lines) + newline).encode())
-                env = dict(os.environ, LARECOMP_SETTINGS=str(ini), LC_ALL='', LC_MESSAGES='', LANG='C')
-                env.update(locale)
-                subprocess.run([str(exe), code, seed], env=env, check=True, capture_output=True)
-                saved = ini.read_text()
-                expected = 'auto' if setting in ['auto', 'unknown'] else code
-                assert f'language = {expected}\n' in saved
-                assert f'rando_seed = {seed}\n' in saved
-                count += 1
+            ini = directory / 'test.ini'
+            # (rando_seed / rando_options: LA's randomizer keys, gone - an older file still loads and drops them)
+            lines = [f'language = {setting}', 'aspect = original', 'upscaler = bilinear', 'prompts = xbox',
+                     'volume = 1.25', 'volume =', 'language =', 'rando_seed = X', 'rando_options = 50000-00004']
+            ini.write_bytes((newline.join(lines) + newline).encode())
+            env = dict(os.environ, LARECOMP_SETTINGS=str(ini), LC_ALL='', LC_MESSAGES='', LANG='C')
+            env.update(locale)
+            subprocess.run([str(exe), code], env=env, check=True, capture_output=True)
+            saved = ini.read_text()
+            expected = 'auto' if setting in ['auto', 'unknown'] else code
+            assert f'language = {expected}\n' in saved
+            assert 'rando_' not in saved, saved
+            count += 1
     # the upscaler's default follows the GPU until the player picks one (settings_resolve_defaults)
     for lines, mode in [(['upscaler = auto'], 'upscaler-auto'), (['volume = 1'], 'upscaler-auto'),
                         (['upscaler = fsr1'], 'upscaler-chosen'), (['upscaler = metalfx'], 'upscaler-chosen')]:
@@ -191,16 +191,6 @@ with tempfile.TemporaryDirectory() as directory:
     for line in ['tunic = Gold', 'hearts = Pink', 'hair = #12AB34', 'shield = Default', 'skin = Random']:
         assert line + '\n' in saved, (line, saved)
     count += 1
-    # the Randomizer tab's New seed options: an older file without the key stays without it (the defaults)
-    for lines, value in [(['rando_options = 50000-00004-20000-40G20-04000-0G11R', 'rando_seed = X'],
-                          '50000-00004-20000-40G20-04000-0G11R'), (['rando_seed = X'], '')]:
-        ini = directory / 'test.ini'
-        ini.write_text('\n'.join(lines) + '\n')
-        subprocess.run([str(exe), 'rando-options', value], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
-                       capture_output=True)
-        saved = ini.read_text()
-        assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
-        count += 1
     # Skip start screen: persisted bool round-trips, defaults off.
     ini = directory / 'test.ini'
     for desired, expected in [([], '0'), (['skip_launcher = 1'], '1')]:

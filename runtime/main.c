@@ -12,7 +12,6 @@
 #include "settings.h"
 #include "hle.h"
 #include "kernel.h"
-#include "rando.h"
 #include "save_backup.h"
 
 const char *g_romfs_dir;
@@ -64,11 +63,11 @@ __attribute__((constructor(101))) static void reserve_guest_space(void) {
 }
 
 // ------------------------------------------------------------------ boot / in-place reboot
-// Switching seeds (or vanilla) and going back to the start screen reboot the game inside this process: the window,
+// Going back to the start screen (or LARECOMP_REBOOT_AT) reboots the game inside this process: the window,
 // GPU device, settings and shader caches stay. rt_request_reboot (menu, any thread) makes ui_run return on the
 // main thread, which then: stops every guest thread (kernel_stop_threads: each unwinds at its next svc / HLE call /
 // wait), resets the renderer (textures, address-keyed caches) and all per-boot host state (RT_ON_RESET hooks:
-// services, HLE features, seed data, audio), empties the kernel, wipes guest memory, and boots again.
+// services, HLE features, audio), empties the kernel, wipes guest memory, and boots again.
 static _Atomic int g_reboot;
 void rt_request_reboot(int kind) {
     LOG("[reboot] requested (%s)\n", kind == RT_REBOOT_TITLE ? "start screen" : "boot");
@@ -76,8 +75,8 @@ void rt_request_reboot(int kind) {
 }
 int rt_reboot_requested(void) { return g_reboot; }
 
-// LARECOMP_REBOOT_AT=<frame>:<seed | vanilla | title>[,...] (test): at that presented frame, switch to the seed /
-// vanilla in place, or go back to the start screen (with LARECOMP_LAUNCHER_AUTOPLAY it plays the saved choice).
+// LARECOMP_REBOOT_AT=<frame>:<vanilla | title>[,...] (test): at that presented frame, reboot the game in place, or go
+// back to the start screen (with LARECOMP_LAUNCHER_AUTOPLAY it plays again).
 // Frames count on across reboots. Called by the presenter every frame.
 void reboot_test_frame(uint64_t frame) {
     static const char *next;
@@ -89,9 +88,6 @@ void reboot_test_frame(uint64_t frame) {
     next = strchr(next, ',');
     if (next) next++;
     if (!strcmp(what, "title")) { rt_request_reboot(RT_REBOOT_TITLE); return; }
-    // (a test run: the next boot's seed without saving it - skywardrecomp.ini is the player's choice)
-    strlcpy(g_settings.rando_seed, strcmp(what, "vanilla") ? what : "", sizeof g_settings.rando_seed);
-    unsetenv("LARECOMP_RANDO_SEED");
     rt_request_reboot(RT_REBOOT_GAME);
 }
 
@@ -155,7 +151,6 @@ static void boot(const char *root) {
     if (!game_version_select(root, why, sizeof why)) FATAL("%s\n", why);  // (the address table: game_addresses.h)
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     loader_load(exefs);
-    rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
     kernel_init();
     dispatch_init();

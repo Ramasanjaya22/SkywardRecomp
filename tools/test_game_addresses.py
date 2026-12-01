@@ -3,11 +3,8 @@
 Optional:
   --game KEY=FOLDER (repeatable, e.g. --game v1_0_0=extracted --game v1_0_1=/path/to/1.0.1): extracted game files of
     that version. Every RomFS file must be one of that version's (romfs_files.h), every patch's instruction check and
-    every hook word then runs on that version's main program, the
-    randomizer's patch sites (tools/rando/patch_variants.json, and --seeds) must hold the same original bytes in every
-    given version, the start screen's release label is checked, and with v1_0_0 and another version the committed
+    every hook word then runs on that version's main program, the start screen's release label is checked, and with v1_0_0 and another version the committed
     tables must equal tools/version_map.py's output.
-  --seeds FOLDER: randomizer seeds (rando/), whose exefs/1.0.0.pchtxt patch sites are checked like patch_variants.json.
   --compare-generated BEFORE AFTER: compares two complete generation directories made from the same player-provided
     exefs before/after a change.
 """
@@ -15,7 +12,6 @@ import argparse
 import ast
 import hashlib
 import importlib
-import json
 import os
 from pathlib import Path
 import re
@@ -36,7 +32,6 @@ MAIN_BASE = 0x7000000000
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--compare-generated', type=Path, nargs=2, metavar=('BEFORE', 'AFTER'))
 parser.add_argument('--game', action='append', default=[], metavar='KEY=FOLDER')
-parser.add_argument('--seeds', type=Path)
 args = parser.parse_args()
 
 # ---- every version: the same names, one header each, distinct non-zero values
@@ -352,11 +347,9 @@ if games:
         print(f'{key}: {len(files) - len(copies)} RomFS files, all the game\'s' +
               (f' ({len(copies)} copies of the game code at the root, ignored)' if copies else ''))
     from nso import Nso
-    images = {}
     for key, folder in games.items():
         n = Nso(str(folder/'exefs/main'))
         assert version_for_build_id(n.build_id) == key, f'{folder}: not {key}'
-        images[key] = n
         select_version(key)
         p = importlib.reload(patches)
         gen = SimpleNamespace(nso=n, base=MAIN_BASE)
@@ -367,28 +360,6 @@ if games:
         print(f'{key}: {len(p.PATCHES)} patch checks and {len(p.HOOKS)} hook words pass on {folder}')
     select_version('v1_0_0')
     patches = importlib.reload(patches)
-    # the randomizer: the same original bytes at every patch site (rando.c reads 1.0.0.pchtxt on every version)
-    variants = json.loads((ROOT/'tools/rando/patch_variants.json').read_text())
-    sites = {int(a, 16): 4 for a in variants['code']} | {int(a, 16): 16 for a in variants['data']}
-    if args.seeds:
-        for pch in sorted(args.seeds.glob('*/exefs/1.0.0.pchtxt')):
-            enabled = False
-            for line in pch.read_text(encoding='utf-8', errors='replace').splitlines():
-                if line.startswith('@enabled'):
-                    enabled = True
-                elif line.startswith('@stop'):
-                    enabled = False
-                elif enabled and re.match(r'[0-9A-Fa-f]{8} ', line):
-                    off, data = line.split(None, 1)
-                    n = len(data.split('"')[1]) + 1 if data.startswith('"') else len(bytes.fromhex(data.split()[0]))
-                    sites[int(off, 16)] = max(sites.get(int(off, 16), 0), n)
-    first = next(iter(images.values()))
-    for key, n in images.items():
-        for off, size in sorted(sites.items()):
-            assert bytes(first.image[off:off + size]) == bytes(n.image[off:off + size]), \
-                f'{key}: the randomizer patch site main+{off:#x} differs'
-    if len(images) > 1:
-        print(f'{len(sites)} randomizer patch sites hold the same bytes in {", ".join(images)}')
     # the start screen's release label from the real files
     for key, folder in games.items():
         label = ' '.join(native('label', folder/'exefs'))

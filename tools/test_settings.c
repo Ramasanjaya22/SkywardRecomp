@@ -109,12 +109,6 @@ int main(int argc, char **argv) {
         settings_save();  // rewrite for the test to check
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "rando-options")) {  // the New seed options (an opaque seed ID), kept as saved
-        settings_load();
-        assert(!strcmp(g_settings.rando_options, argv[2]));
-        settings_save();
-        return 0;
-    }
     if (argc == 3 && strcmp(argv[1], "skip-launcher") == 0) { // saved skip-start-screen bool
         settings_load();
         assert(g_settings.skip_launcher == (atoi(argv[2]) != 0));
@@ -155,11 +149,10 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
-    assert(argc == 3);
+    assert(argc == 2);
     settings_load();
     assert(!g_settings.upscaler_auto);
     assert(!strcmp(settings_language(), argv[1]));
-    assert(!strcmp(g_settings.rando_seed, argv[2]));
     assert(g_settings.aspect == ASPECT_ORIGINAL);
     assert(g_settings.upscaler == UPSCALE_BILINEAR);
     assert(g_settings.prompts == PROMPTS_XBOX);

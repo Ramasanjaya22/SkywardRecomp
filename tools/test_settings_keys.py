@@ -27,7 +27,7 @@ FROZEN_KEYS = (
     "diff_ohko", "diff_hero", "walk_speed", "walk_speed_dungeons",
     "timer_position", "timer", "livesplit", "livesplit_host",
     "tunic", "hearts", "hair", "shield", "skin", "leaves", "grass", "sand",
-    "enemy_colours", "screen_filter", "rando_seed", "rando_options",
+    "enemy_colours", "screen_filter",
     "vsync", "fullscreen_monitor", "anti_lag",
     "lstick_deadzone", "rstick_deadzone", "stick_outer_range", "stick_center",
     "motion_controls", "motion_sens", "motion_bias",

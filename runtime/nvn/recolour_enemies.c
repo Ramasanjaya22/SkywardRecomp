@@ -1,7 +1,7 @@
 // Cosmetics: Random enemy colours (Cosmetics tab "Enemy colors": Off / Random per seed / Random every load), live. Each
 // enemy species gets its own hue shift (its colour maps, actor/Enemy<species>.bfres, are recognised: recolour.c), the
-// same for every enemy of that species; greys and whites (bones, eyes, teeth) stay. Per seed: the shifts follow the
-// randomizer seed's name (vanilla: one fixed set). Every load: new shifts whenever a new level loads (a house, a cave,
+// same for every enemy of that species; greys and whites (bones, eyes, teeth) stay. Per seed: one fixed set (the LA
+// randomizer's seeds are gone). Every load: new shifts whenever a new level loads (a house, a cave,
 // a dungeon, back to the overworld).
 //
 // Never recoloured - species whose colour tells strength, type or what to do (their variants differ by colour only):
@@ -71,17 +71,10 @@ static uint32_t load_seed(void) {
     return seed;
 }
 
-static uint32_t seed_seed(void) {  // Per seed: the randomizer seed's name (vanilla: "")
-    uint32_t h = 2166136261u;
-    for (const char *p = g_settings.rando_seed; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-    return h;
-}
-
 static bool tint(int cls, float t[8]) {
-    extern bool cosmetics_seed_on(void);  // (Off: a seed with its own cosmetics has them per seed)
-    int mode = g_settings.enemy_colours ? g_settings.enemy_colours : cosmetics_seed_on() ? 1 : 0;
+    int mode = g_settings.enemy_colours;
     if (mode <= 0 || mode >= N_ENEMY_COLOUR_MODES || cls < E_BASE || cls >= E_BASE + N_SPECIES) return false;
-    uint32_t h = mix32((mode == 2 ? load_seed() : seed_seed()) ^ (uint32_t)(cls - E_BASE) * 0x27D4EB2Fu);
+    uint32_t h = mix32((mode == 2 ? load_seed() : 2166136261u)  /* (1: fixed - the hash of an empty seed name, as ever) */ ^ (uint32_t)(cls - E_BASE) * 0x27D4EB2Fu);
     float shift = 0.12f + (h >> 8) / 16777216.0f * 0.76f;  // (12-88% of the wheel: always clearly another colour)
     recolour_pack(t, shift, 1, 1, 0, 0.5f, 0.15f, 1);
     return true;
