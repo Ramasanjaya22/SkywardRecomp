@@ -253,9 +253,8 @@ jobs:
         run: |
           $py = '${{ steps.py.outputs.python-path }}'
           & $py -c "import platform, struct; print('python', platform.python_version(), platform.machine(), struct.calcsize('P')*8)"
-          if ((& $py -c "import platform; raise SystemExit(0 if platform.machine().lower() in ('arm64','aarch64') else 1)") -ne 0) {
-            throw "Python is not ARM64"
-          }
+          & $py -c "import platform; raise SystemExit(0 if platform.machine().lower() in ('arm64','aarch64') else 1)"
+          if ($LASTEXITCODE -ne 0) { throw "Python is not ARM64" }
           "PY=$($py -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Deps cache
         id: deps
