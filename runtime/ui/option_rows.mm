@@ -386,10 +386,27 @@ void opt_desc_text(void) {
     ImGui::SetWindowFontScale(1.0f);
 }
 
+extern "C" bool input_kbm_last(void);  // runtime/hle/input.c: the keyboard or mouse was used last (not a controller)
+
+// The keys for the device in use, at the bottom of the description pane.
+static void key_hints(void) {
+    const char *t = input_kbm_last() ? "Click or Enter: change    Left / Right: step    Esc: back"
+                                     : "A: change    Left / Right: step    B: back";
+    float wrap = ImGui::GetContentRegionAvail().x, h = ImGui::CalcTextSize(t, NULL, false, wrap).y;
+    float y = ImGui::GetWindowHeight() - h - 10 * g_scale;
+    if (y > ImGui::GetCursorPosY()) ImGui::SetCursorPosY(y);  // (a long description pushes it down instead)
+    ImGui::PushStyleColor(ImGuiCol_Text, PAL_DIM_V4);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(t);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+}
+
 void opt_end(void) {
     left_end();
     right_begin("##desc", ImGuiWindowFlags_NoNav);
     opt_desc_text();
+    key_hints();
     ImGui::EndChild();
     ImGui::PopID();
 }

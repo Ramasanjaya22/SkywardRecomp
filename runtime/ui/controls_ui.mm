@@ -506,7 +506,7 @@ extern "C" void controls_tab_draw(float scale) {
                               "%.0f%%, outer range %.0f%%. Opens a page to adjust them and calibrate the centre.",
                  g_settings.lstick_deadzone * 100.0f, g_settings.rstick_deadzone * 100.0f,
                  g_settings.stick_outer_range * 100.0f);
-        if (opt_link("Stick deadzones and calibration", d)) g_sub = SUB_CALIBRATE;
+        if (opt_link("Stick deadzones", d)) g_sub = SUB_CALIBRATE;
     }
     {   // Motion controls (SKY-64): a gyro pad's swings become sword swings
         char d[320];
