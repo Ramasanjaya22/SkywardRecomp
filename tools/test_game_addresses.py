@@ -116,7 +116,7 @@ except AssertionError:
     pass
 else:
     raise AssertionError('the camera culling aspect patch accepted a different instruction')
-assert addr_text('f_@HAS_ITEM@(c);') == f'f_{ADDRESS.HAS_ITEM:x}(c);'
+assert addr_text('f_@FRAME_CTRL_INTERVAL_SITE@(c);') == f'f_{ADDRESS.FRAME_CTRL_INTERVAL_SITE:x}(c);'
 try:
     addr_text('@UNKNOWN_ADDRESS@')
 except AttributeError:
@@ -164,7 +164,7 @@ if (argc == 3 && !strcmp(argv[1], "select")) {  // select <game folder>
     char why[256] = "";
     int ok = game_version_select(argv[2], why, sizeof why);
     printf("%d %s %s\n", ok, ok ? game_version()->key : "-", why);
-    if (ok && GA(HAS_ITEM) != g_ga->HAS_ITEM) return 1;
+    if (ok && GA(FRAME_CTRL_INTERVAL_SITE) != g_ga->FRAME_CTRL_INTERVAL_SITE) return 1;
     return 0;
 }
 if ((argc == 3 || argc == 4) && !strcmp(argv[1], "romfs")) {
@@ -289,10 +289,10 @@ shutil.copyfile(TABLE_DIR/'versions.h', bundled/'versions.h')
 for key in VERSIONS:
     shutil.copyfile(table_path(key), bundled/table_path(key).name)
 check = ('import sys; sys._MEIPASS=sys.argv[1]; sys.path.insert(0,sys.argv[2]); '
-         'import game_addresses as g; g.select_build_id(sys.argv[3]); print(g.ADDRESS.HAS_ITEM)')
+         'import game_addresses as g; g.select_build_id(sys.argv[3]); print(g.ADDRESS.FRAME_CTRL_INTERVAL_SITE)')
 for key, (label, bid) in VERSIONS.items():
     output = subprocess.check_output([sys.executable, '-c', check, str(tmp/'bundle'), str(ROOT/'tools'), bid])
-    assert int(output) == tables[key][0]['HAS_ITEM']
+    assert int(output) == tables[key][0]['FRAME_CTRL_INTERVAL_SITE']
 bad = tmp/'bad.h'
 for content in ('', 'GA_ADDR(BAD, 123)\n', 'GA_ADDR(DUP, 0x123)\n'*2):
     bad.write_text(content)
