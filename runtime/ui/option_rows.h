@@ -34,6 +34,8 @@ void opt_disable_next(const char *reason);
 void opt_restart_next(void);
 // the next row is drawn as chosen (a dimmer gold border without the cursor: the list shown beside it)
 void opt_mark_next(void);
+// the next row stands out: gold fill, border and label (a call to action, e.g. Sponsor)
+void opt_highlight_next(void);
 // the next row's value in red (a problem: e.g. the same button bound twice)
 void opt_warn_next(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above

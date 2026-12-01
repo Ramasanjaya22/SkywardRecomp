@@ -13,6 +13,7 @@ extern "C" void support_draw(float scale) {
     if (opt_action("Ko-fi", "One-time tip", "Tip once, any amount ($3 and $5 are the suggested ones). "
                    "SkywardRecomp stays free."))
         SDL_OpenURL(support_kofi_url());
+    opt_highlight_next();
     if (opt_action("GitHub Sponsors", "Monthly or one-time", "Sponsor through GitHub, monthly or once. "
                    "No release is ever locked behind a payment."))
         SDL_OpenURL("https://github.com/sponsors/Ramasanjaya22");

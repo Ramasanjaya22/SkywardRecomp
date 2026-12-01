@@ -25,8 +25,9 @@ static const char *g_next_reason;  // (why the next greyed-out row is: a line un
 void opt_disable_next(const char *reason) { g_next_disabled = true, g_next_reason = reason; }
 static bool g_next_restart;  // (the next row's setting applies on the next launch)
 void opt_restart_next(void) { g_next_restart = true; }
-static bool g_next_mark, g_next_warn;
+static bool g_next_mark, g_next_warn, g_next_hl;
 void opt_mark_next(void) { g_next_mark = true; }
+void opt_highlight_next(void) { g_next_hl = true; }
 void opt_warn_next(void) { g_next_warn = true; }
 static int g_indent;
 static int g_pane;  // (0 the left pane, 1 opt_split's right one)
@@ -90,7 +91,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper,
                bool arrows, bool chevron) {
     if (!shell_search_match(label, desc)) {  // (the search box hides rows that don't match)
-        g_next_disabled = g_next_mark = g_next_warn = g_next_restart = false, g_next_reason = NULL;
+        g_next_disabled = g_next_mark = g_next_warn = g_next_hl = g_next_restart = false, g_next_reason = NULL;
         return 0;
     }
     int idx = sf_rows();
@@ -124,8 +125,8 @@ static int row(const char *label, const std::string &value, bool changed, const 
     bool focused_now = ImGui::IsItemFocused();
     sf_add_row(dup ? (std::string(label) + " #" + std::to_string(dup + 1)).c_str() : label, g_pane, !off,
                focused_now, arrows || chevron);
-    bool mark = g_next_mark, warn = g_next_warn;
-    g_next_disabled = g_next_mark = g_next_warn = g_next_restart = false, g_next_reason = NULL;
+    bool mark = g_next_mark, warn = g_next_warn, hl = g_next_hl;
+    g_next_disabled = g_next_mark = g_next_warn = g_next_hl = g_next_restart = false, g_next_reason = NULL;
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     int step = clicked && !off ? 2 : 0;
     g_held = false;
@@ -149,16 +150,17 @@ static int row(const char *label, const std::string &value, bool changed, const 
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     float r = 3 * g_scale, pad = 16 * g_scale, fs = ImGui::GetFontSize();
+    if (hl) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), PAL_ACCENT_A(45), r);  // (a call-to-action row, e.g. Sponsor)
     if (hov || foc) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), PAL_WHITE_A(14), r);
     dl->AddLine(ImVec2(p.x, p.y + h), ImVec2(p.x + w, p.y + h), PAL_WHITE_A(15), 1);
     if (foc) dl->AddRect(p, ImVec2(p.x + w, p.y + h), PAL_ACCENT, r, 0, 2 * g_scale);
-    else if (mark) dl->AddRect(p, ImVec2(p.x + w, p.y + h), PAL_ACCENT_A(130), r, 0, 1 * g_scale);
+    else if (mark || hl) dl->AddRect(p, ImVec2(p.x + w, p.y + h), PAL_ACCENT_A(hl ? 200 : 130), r, 0, 1 * g_scale);
     std::string t = label;
     (void)upper;  // (labels keep their case: all capitals were hard to read; section titles stay capitals)
     float ty = reason ? p.y + fs * 0.4f : p.y + (h - fs) * 0.5f;
     const float tag_w = restart ? ImGui::CalcTextSize("Restart").x + fs * 0.7f : 0;
     float left_edge = 1e9f;  // (where the value block starts: the Restart tag sits left of it)
-    ImU32 label_col = off ? PAL_OFF : PAL_TEXT;  // (greyed out: clearly dim)
+    ImU32 label_col = off ? PAL_OFF : hl ? PAL_ACCENT : PAL_TEXT;  // (greyed out: clearly dim)
     {   // a label that would run into the value is cut short with "..." (the description shows the whole row)
         float fsz = ImGui::GetFontSize(), reserve = ImGui::CalcTextSize(value.c_str()).x + (value.empty() ? 0 : fsz);
         if (arrows && !value.empty()) reserve += fsz * 0.42f * 2 + fsz * 0.55f * 3;
