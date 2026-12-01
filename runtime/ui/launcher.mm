@@ -1808,36 +1808,6 @@ static void draw_folder_example(float w) {
     ImGui::Dummy(ImVec2(w, h));
 }
 
-// Start-screen text: a soft drop shadow, then the text with a top-to-bottom colour gradient (top == bottom: flat)
-static void text_fx(ImDrawList *dl, ImFont *font, float size, ImVec2 p, ImU32 top, ImU32 bottom, const char *t,
-                    float shadow) {
-    if (shadow > 0)
-        for (float d : {shadow, shadow * 0.5f}) dl->AddText(font, size, ImVec2(p.x + d, p.y + d), PAL_A(PAL_SCRIM, 110), t);
-    int v0 = dl->VtxBuffer.Size;
-    dl->AddText(font, size, p, top, t);
-    if (top == bottom) return;
-    float y0 = p.y + size * 0.2f, y1 = p.y + size * 0.85f;
-    for (int i = v0; i < dl->VtxBuffer.Size; i++) {
-        float f = (dl->VtxBuffer[i].pos.y - y0) / (y1 - y0);
-        f = f < 0 ? 0 : f > 1 ? 1 : f;
-        ImVec4 a = ImGui::ColorConvertU32ToFloat4(top), b = ImGui::ColorConvertU32ToFloat4(bottom);
-        dl->VtxBuffer[i].col = ImGui::ColorConvertFloat4ToU32(ImVec4(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
-                                                                     a.z + (b.z - a.z) * f, a.w + (b.w - a.w) * f));
-    }
-}
-
-// A four-point sparkle (PLAY's twinkle): k = 0..1 grows and fades it
-static void sparkle(ImDrawList *dl, ImVec2 c, float r, float k, float spin) {
-    if (k <= 0) return;
-    ImVec2 pts[8];
-    for (int i = 0; i < 8; i++) {
-        float a = spin + i * 3.14159265f / 4, rr = (i & 1 ? r * 0.22f : r) * k;
-        pts[i] = ImVec2(c.x + cosf(a) * rr, c.y + sinf(a) * rr);
-    }
-    dl->AddCircleFilled(c, r * 0.55f * k, PAL_ACCENT_A((int)(60 * k)));  // soft glow
-    dl->AddConvexPolyFilled(pts, 8, PAL_A(PAL_TEXT, (int)(235 * k)));
-}
-
 // split .. split_end: that part of the label in its own colour (PLAY's choice: Vanilla in vanilla cream)
 static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, const char *split = NULL, ImU32 col2 = 0,
                       const char *split_end = NULL) {
@@ -1854,34 +1824,20 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
     bool hot = ImGui::IsItemFocused() || ImGui::IsItemHovered();
     ImGui::PopID();
     if (hovered) *hovered = hot;
-    ImU32 col = !enabled ? PAL_OFF : hot ? PAL_ACCENT : PAL_TEXT;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    if (hot && enabled) {  // a shadow band behind the item (like the version corner's), feathered, with a warm glow
-        float x0 = ImGui::GetWindowPos().x, x1 = at.x + sz.x * 0.75f, x2 = at.x + sz.x + sz.y * 3.5f;
-        float f = sz.y * 0.22f, y0 = at.y - f * 0.4f, y1 = y0 + f, y3 = at.y + sz.y + f * 0.2f, y2 = y3 - f;
-        ImU32 c = PAL_A(PAL_SCRIM, 150), g = PAL_ACCENT_A(34), n = PAL_A(PAL_SCRIM, 0), ng = PAL_ACCENT_A(0);
-        for (int pass = 0; pass < 2; pass++) {  // dark band, then the glow over it
-            ImU32 a = pass ? g : c, z = pass ? ng : n;
-            dl->AddRectFilledMultiColor(ImVec2(x0, y1), ImVec2(x1, y2), a, a, a, a);
-            dl->AddRectFilledMultiColor(ImVec2(x1, y1), ImVec2(x2, y2), a, z, z, a);
-            dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), z, z, a, a);  // (feathered top / bottom)
-            dl->AddRectFilledMultiColor(ImVec2(x1, y0), ImVec2(x2, y1), z, z, z, a);
-            dl->AddRectFilledMultiColor(ImVec2(x0, y2), ImVec2(x1, y3), a, a, z, z);
-            dl->AddRectFilledMultiColor(ImVec2(x1, y2), ImVec2(x2, y3), a, z, z, z);
-        }
-    }
-    ImU32 col_b = hot && enabled ? PAL_ACCENT_DIM : col;
+    ImU32 col = !enabled ? PAL_OFF : hot ? PAL_ACCENT : PAL_TEXT;    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (hot && enabled)
+        dl->AddRectFilled(at, ImVec2(at.x + sz.x + 40, at.y + sz.y + 6), PAL_WHITE_A(15), ImGui::GetStyle().FrameRounding);
     if (split && enabled) {
         std::string head(label, split - label);
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, head.c_str(), sz.y * 0.05f);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, col, head.c_str());
         std::string mid = split_end ? std::string(split, split_end - split) : std::string(split);
         ImVec2 p2(at.x + ImGui::CalcTextSize(label, split).x, at.y);
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), p2, col2, col2, mid.c_str(), sz.y * 0.05f);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p2, col2, mid.c_str());
         if (split_end)
-            text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + ImGui::CalcTextSize(label, split_end).x, at.y),
-                    col, col, split_end, sz.y * 0.05f);
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + ImGui::CalcTextSize(label, split_end).x, at.y),
+                        col, split_end);
     } else
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, label, enabled ? sz.y * 0.05f : 0);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, col, label);
     if (g_menu_gap >= 0) ImGui::Dummy(ImVec2(0, sz.y * g_menu_gap));  // line spacing
     else ImGui::SetCursorPosY(ImGui::GetCursorPosY() + sz.y * g_menu_gap);  // (tighter than the font's line height)
     ImGui::EndDisabled();
@@ -3492,9 +3448,7 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PushFont(g_font_title);
                 const char *title = "Skyward Sword HD";
                 ImVec2 tp = ImGui::GetCursorScreenPos();
-                text_fx(ImGui::GetWindowDrawList(), ImGui::GetFont(), ImGui::GetFontSize(), tp,
-                        PAL_TEXT, PAL_ACCENT, title, 3 * s);
-                ImGui::Dummy(ImGui::CalcTextSize(title));
+                ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), tp, PAL_TEXT, title);                ImGui::Dummy(ImGui::CalcTextSize(title));
                 ImGui::PopFont();
 
                 const std::string version = home_game_version();
@@ -3657,15 +3611,11 @@ extern "C" void launcher_run(const char *root) {
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 ImFont *font = ImGui::GetFont();
                 float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 60 * s;
-                auto text = [&](ImVec2 p, float size, ImU32 col, const char *t, bool bold) {
-                    for (float d : {2.5f, 1.5f, 0.8f}) dl->AddText(font, size, ImVec2(p.x + d * s, p.y + d * s), PAL_A(PAL_SCRIM, 150), t);
-                    dl->AddText(font, size, p, col, t);
-                    if (bold) dl->AddText(font, size, ImVec2(p.x + 0.7f * s, p.y), col, t);
-                };
+                auto text = [&](ImVec2 p, float size, ImU32 col, const char *t) { dl->AddText(font, size, p, col, t); };
                 std::string ver = tag_label(LARECOMP_VERSION, true);
                 float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
                 ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
-                text(ImVec2(right - vsz.x, y), vs, PAL_TEXT, ver.c_str(), false);
+                text(ImVec2(right - vsz.x, y), vs, PAL_TEXT, ver.c_str());
                 // Support (Ko-fi) right under the version: the screen every player lands on, one click from paying
                 const char *sl = "SUPPORT";
                 float ss = fs * 0.95f;
@@ -3690,15 +3640,13 @@ extern "C" void launcher_run(const char *root) {
                     float wp = font->CalcTextSizeA(fs, FLT_MAX, 0, pre.c_str()).x;
                     ImVec2 lsz = font->CalcTextSizeA(fs, FLT_MAX, 0, link.c_str());
                     ImVec2 lp(right - lsz.x, bp1.y + 8 * s);
-                    text(ImVec2(lp.x - wp, lp.y), fs, PAL_TEXT2, pre.c_str(), false);
+                    text(ImVec2(lp.x - wp, lp.y), fs, PAL_TEXT2, pre.c_str());
                     ImGui::SetCursorScreenPos(lp);
                     bool click = ImGui::InvisibleButton("update", lsz);
                     bool hover = ImGui::IsItemHovered();
                     // the menu's hover colours (yellow to orange), lighter while the link itself is hovered
                     ImU32 col = hover ? PAL_TEXT : PAL_ACCENT;
-                    ImU32 col_b = hover ? PAL_ACCENT : PAL_ACCENT_DIM;
-                    text_fx(dl, font, fs, lp, col, col_b, link.c_str(), 1.5f * s);
-                    text_fx(dl, font, fs, ImVec2(lp.x + 0.7f * s, lp.y), col, col_b, link.c_str(), 0);  // (faux bold)
+                    dl->AddText(font, fs, lp, col, link.c_str());
                     if (hover) {
                         dl->AddLine(ImVec2(lp.x, lp.y + lsz.y), ImVec2(lp.x + lsz.x, lp.y + lsz.y), col, 1.5f * s);
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
