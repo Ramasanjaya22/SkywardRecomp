@@ -345,6 +345,14 @@ static void create_device(void) {
     g_fault_ext = fault;
     bool budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (real per-heap budgets: vk_log_memory)
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    // Tear-free presents above the display's refresh where MAILBOX is missing (Windows AMD lists none): the surface
+    // offers FIFO_LATEST_READY, which shows only the latest ready image at each vblank. 0: no extension, 1: KHR, 2: EXT.
+    int fifo_latest_ext = has_ext(ep, ne, VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) ? 1
+                         : has_ext(ep, ne, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) ? 2 : 0;
+#else
+    int fifo_latest_ext = 0;  // (headers older than the extension: mailbox / immediate as before)
+#endif
     bool has_antilag = false;
 #ifdef VK_AMD_anti_lag
     // Anti-Lag 2: AMD only, on by default (Antilag row in the menu, LARECOMP_VK_ANTILAG=0 off). Cuts the render
@@ -400,6 +408,11 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
     if (coop_ext) have_coop.pNext = have.pNext, have.pNext = &have_coop;
 #endif
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR have_fifo = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR};
+    if (fifo_latest_ext) have_fifo.pNext = have.pNext, have.pNext = &have_fifo;
+#endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT have_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
     if (vids_ext) have_vids.pNext = have.pNext, have.pNext = &have_vids;
@@ -414,6 +427,12 @@ static void create_device(void) {
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    g_vk.fifo_latest = fifo_latest_ext && have_fifo.presentModeFifoLatestReady;
+    if (g_vk.fifo_latest)
+        ext[n_ext++] = fifo_latest_ext == 1 ? VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+                                            : VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME;
+#endif
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -526,6 +545,12 @@ static void create_device(void) {
                                                          .memoryMapPlaced = VK_TRUE, .memoryUnmapReserve = g_vk.unmap_reserve,
                                                          .pNext = f.pNext};
     if (g_vk.map_placed) f.pNext = &placed;
+#endif
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR en_fifo = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
+        .presentModeFifoLatestReady = VK_TRUE};
+    if (g_vk.fifo_latest) en_fifo.pNext = f.pNext, f.pNext = &en_fifo;
 #endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT en_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE};
@@ -669,10 +694,14 @@ static VkPresentModeKHR present_mode(void) {
     // MAILBOX by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
     // queued behind the one waiting for a window image, so the game's fence waits followed the presentation engine:
     // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
-    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
+    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox|fifo-latest to choose.
     const char *e = getenv("LARECOMP_VK_PRESENT");
     VkPresentModeKHR want = e ? (!strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR)
+                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+                           : !strcmp(e, "fifo-latest") ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR
+#endif
+                           : VK_PRESENT_MODE_FIFO_KHR)
                              : g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
@@ -681,6 +710,12 @@ static VkPresentModeKHR present_mode(void) {
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
     sc_fast = frames_fast();
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    // No MAILBOX and frames above the refresh (Unlocked at 3x/4x): FIFO_LATEST_READY keeps the picture whole, and its
+    // presents don't wait a vsync each - IMMEDIATE tore the image there (the tear sits still near 60 fps).
+    if (sc_fast && !e && g_vk.fifo_latest)
+        for (uint32_t i = 0; i < n; i++) if (m[i] == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR) return m[i];
+#endif
     for (uint32_t i = 0; i < n && sc_fast && !e; i++) if (m[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) return m[i];  // (no mailbox)
     return VK_PRESENT_MODE_FIFO_KHR;
 }
@@ -714,8 +749,11 @@ static void create_swapchain(void) {
         .oldSwapchain = old};
     VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
-    LOG("[vk] swapchain %ux%u, %u images, %s\n", ext.width, ext.height, count,
-        ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode");
+    const char *mode = ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode";
+#ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
+    if (ci.presentMode == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR) mode = "fifo-latest-ready";
+#endif
+    LOG("[vk] swapchain %ux%u, %u images, %s\n", ext.width, ext.height, count, mode);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.sc_format = sf.format;

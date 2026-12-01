@@ -37,6 +37,7 @@ typedef struct {
     VkCommandPool pool;        // render thread only
     bool custom_border, divisor, host_import, dmabuf;
     bool antilag;  // Anti-Lag 2 on AMD by default (LARECOMP_VK_ANTILAG=0 off)
+    bool fifo_latest;  // VK_KHR/EXT_present_mode_fifo_latest_ready on: tear-free presents without a vsync wait each
 #ifdef VK_AMD_anti_lag
     PFN_vkAntiLagUpdateAMD antilag_update;
 #endif
