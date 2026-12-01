@@ -407,7 +407,8 @@ static void read_order(const char *root) {
     }
     fclose(f);
 }
-static void add_root(ModRoot *roots, int *n, int *cap, const char *name, const char *sub, const char *dir) {
+static void add_root(ModRoot **rp, int *n, int *cap, const char *name, const char *sub, const char *dir) {
+    ModRoot *roots = *rp;
     for (int i = 0; i < *n; i++)
         if (!strcmp(roots[i].name, name)) return;
     for (int s = 0; s < 2; s++) {
@@ -418,6 +419,7 @@ static void add_root(ModRoot *roots, int *n, int *cap, const char *name, const c
         if (*n == *cap) {
             *cap = *cap ? *cap * 2 : 8;
             roots = (ModRoot *)realloc(roots, sizeof *roots * *cap);
+            *rp = roots;
         }
         snprintf(roots[*n].name, sizeof roots[*n].name, "%s", name);
         snprintf(roots[*n].root, sizeof roots[*n].root, "%s", p);
@@ -445,7 +447,7 @@ static void mods_scan(void) {
         while ((e = readdir(dh))) {
             if (e->d_name[0] == '.') continue;
             if (mods_name_disabled(e->d_name)) continue;
-            add_root(roots, &n, &cap, e->d_name, "romfs", dirs[d]);
+            add_root(&roots, &n, &cap, e->d_name, "romfs", dirs[d]);
         }
         closedir(dh);
     }
