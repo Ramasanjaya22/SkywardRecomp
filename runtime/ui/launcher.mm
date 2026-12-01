@@ -2255,12 +2255,16 @@ static void data_folder_popup(float s) {
 
 static bool g_files_deleted;  // set here: the start screen goes back to setting the game files up
 static void prelaunch_tab(float sc) {
-    const ImVec4 gold(0.93f, 0.76f, 0.33f, 1);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * sc);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, PAL_HAIRLINE);
     auto heading = [&](const char *t) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(gold, "%s", t);
+        ImGui::PushFont(g_ui_caption ? g_ui_caption : g_font_small);
+        ImGui::TextColored(PAL_DIM_V4, "%s", t);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + 2 * sc),
+                                            ImVec2(ImGui::GetWindowPos().x + ImGui::GetContentRegionAvail().x,
+                                                   ImGui::GetCursorScreenPos().y + 2 * sc), PAL_HAIRLINE, 1);
         ImGui::PopFont();
-        ImGui::Separator();
         ImGui::Spacing();
     };
     heading("Game files");
@@ -2314,7 +2318,8 @@ static void prelaunch_tab(float sc) {
     if (ImGui::Button("Change...")) choose_data_folder();
     ImGui::EndDisabled();
     if (fixed) ImGui::SameLine(), ImGui::TextDisabled("%s", fixed);
-    ImGui::Spacing();
+    static const bool kShowGameFont = false;  // (the person: hide the importer, keep the code path)
+    if (kShowGameFont) {
     ImGui::Spacing();
     heading("Game font");
     import_fonts();
@@ -2336,6 +2341,9 @@ static void prelaunch_tab(float sc) {
         ImGui::SameLine();
         if (ImGui::Button("Use substitute font")) remove_fonts();
     }
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 // SKY-32 status checklist rows. These read the same checks as the rest of the
