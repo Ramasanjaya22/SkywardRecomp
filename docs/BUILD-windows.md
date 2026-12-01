@@ -59,7 +59,7 @@ runs the ARM64 `zig.exe`; the x64 host can still cross-build the app itself. Gam
     make dist           # -> build/dist/SkywardRecomp-<version>-windows.zip (no game code inside)
 
 The zip's `SkywardRecomp/` folder holds `skywardrecomp.exe` (icon from `docs/icon/icon.ico`, via windres),
-`rando-gen/` and the MSYS2 DLLs. No installer: game files, saves, seeds and settings are kept next to the exe, so
+the generator helpers and the MSYS2 DLLs. No installer: game files, saves and settings are kept next to the exe, so
 the folder must be writable (the app says so and quits if it isn't, e.g. under Program Files). A source checkout
 with `extracted/` in the starting folder keeps using that folder instead.
 
