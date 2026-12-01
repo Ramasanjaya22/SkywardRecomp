@@ -11,7 +11,8 @@
       "formats": [
         { "type": "folder" },
         { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }
-      ]
+      ],
+      "check": { "nup_build_id": "D824D4B1BBD45D03668380D6D041BA4CA00A64FF", "ids": ["01002DA013484000"] }
     },
     { "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp/.xci", "role": "key", "shared": "switch.prod-keys" }
   ],
