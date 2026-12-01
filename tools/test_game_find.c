@@ -70,10 +70,10 @@ static void pfs0(const char *path, const char *const *names, int n, long cut) {
     write_file(path, buf, cut > 0 && (size_t)cut < total ? (size_t)cut : total);
 }
 
-// A cartridge image (.xci): all the check can read is the gamecard header's magic at 0x1100
-static void xci(const char *path) {
+// A cartridge image (.xci): all the check can read is the gamecard header's magic, at 0x100 (usual) or 0x1100 (behind a key area)
+static void xci(const char *path, int key_area) {
     unsigned char buf[0x1104] = {0};
-    memcpy(buf + 0x1100, "HEAD", 4);
+    memcpy(buf + (key_area ? 0x1100 : 0x100), "HEAD", 4);
     write_file(path, buf, sizeof buf);
 }
 
@@ -274,7 +274,7 @@ int main(int argc, char **argv) {
     path_of(p, sizeof p, "K", "game.nca"); write_file(p, "nca", 3);
     path_of(p, sizeof p, "K", "game.nsz"); write_file(p, "nsz", 3);
     path_of(p, sizeof p, "K", "bad.xci"); write_file(p, "xci", 3);
-    path_of(p, sizeof p, "K", "cartridge.xci"); xci(p);
+    path_of(p, sizeof p, "K", "cartridge.xci"); xci(p, 0);
     path_of(p, sizeof p, "K", ""); find(p, &g);
     if (g_legacy) CHECK(g.unusable && !g.nsp[0], "K (legacy): everything is flagged, nothing picked");
     else {
@@ -283,6 +283,8 @@ int main(int argc, char **argv) {
         CHECK(strstr(text, "bad.xci") && strstr(text, "not a cartridge image"), "K: a damaged .xci is explained:\n%s", text);
         path_of(p, sizeof p, "K", "cartridge.xci"); game_find(p, NULL, &g);  // (given directly, as the .nsp in I)
         CHECK(ends_with(g.nsp, "/K/cartridge.xci"), "K: the .xci given directly: '%s'", g.nsp);
+        path_of(p, sizeof p, "K", "keyed.xci"); xci(p, 1); game_find(p, NULL, &g);  // (the key-area layout is a cartridge image too)
+        CHECK(ends_with(g.nsp, "/K/keyed.xci"), "K: the .xci with a key area: '%s'", g.nsp);
     }
 
     // L: a package in a folder deeper than the search goes (5 levels) is not found, and a huge tree stops (no crash)

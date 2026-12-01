@@ -90,8 +90,9 @@ def partition_entries(f, offset, bound, magic=b'PFS0', stride=24):
     return entries
 
 
-GAMECARD_ROOT = 0x10000  # a gamecard (.xci) image's root HFS0: a fixed offset in the image
-GAMECARD_MAGIC = 0x1100  # where the gamecard header's "HEAD" magic sits (CardHeader at 0x1000 + 0x100)
+GAMECARD_HEAD = 0x100  # the gamecard header's "HEAD" magic, after its 0x100-byte signature
+GAMECARD_PREFIX = 0x1000  # some dumps put a 0x1000-byte key area in front of the header (nxdumptool's "full" image)
+GAMECARD_ROOT_FIELD = 0x30  # the header's root HFS0 offset, from "HEAD", relative to the header start
 
 
 def container_entries(f, size):
@@ -100,9 +101,12 @@ def container_entries(f, size):
     whole extraction is shared."""
     if read_at(f, 0, 4) == b'PFS0':
         return 'nsp', partition_entries(f, 0, size)
-    if size >= GAMECARD_MAGIC + 4 and read_at(f, GAMECARD_MAGIC, 4) == b'HEAD':
-        require(size >= GAMECARD_ROOT + 0x10, 'Truncated cartridge image (.xci)')
-        root = partition_entries(f, GAMECARD_ROOT, size, magic=b'HFS0', stride=0x40)
+    # the header sits at 0 (usual image) or behind the key area; its root HFS0 offset is relative to the header start
+    base = next((p for p in (0, GAMECARD_PREFIX) if size >= p + GAMECARD_HEAD + 4 and read_at(f, p + GAMECARD_HEAD, 4) == b'HEAD'), None)
+    if base is not None:
+        root_at = base + struct.unpack('<Q', read_at(f, base + GAMECARD_HEAD + GAMECARD_ROOT_FIELD, 8))[0]
+        require(root_at + 0x10 <= size, 'Truncated cartridge image (.xci)')
+        root = partition_entries(f, root_at, size, magic=b'HFS0', stride=0x40)
         secure = [e for e in root if e[0].lower() == 'secure']
         require(len(secure) == 1, "The cartridge image (.xci) has no 'secure' partition (damaged, or a converted image)")
         _, offset, length = secure[0]

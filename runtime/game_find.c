@@ -74,7 +74,10 @@ int game_nsp_classify(const char *path, char *why, size_t why_size) {
         FILE *f = fopen(path, "rb");
         if (!f) { snprintf(why, why_size, "can't be opened (permissions, or the file is in use)"); return GAME_NSP_BAD; }
         unsigned char h[4];
-        int ok = FSEEK64(f, 0x1100, SEEK_SET) == 0 && fread(h, 1, 4, f) == 4 && !memcmp(h, "HEAD", 4);
+        // "HEAD" sits at 0x100 in the usual image, or at 0x1100 behind a 0x1000-byte key area (tools/extract.py takes both)
+        int ok = 0;
+        for (int i = 0; i < 2 && !ok; i++)
+            ok = FSEEK64(f, i ? 0x1100 : 0x100, SEEK_SET) == 0 && fread(h, 1, 4, f) == 4 && !memcmp(h, "HEAD", 4);
         fclose(f);
         if (!ok) { snprintf(why, why_size, "not a cartridge image: it has no gamecard header (wrong file type, or damaged)"); return GAME_NSP_BAD; }
         why[0] = 0;

@@ -21,11 +21,13 @@ def hfs0(files):
     return b'HFS0' + struct.pack('<III', len(files), len(names), 0) + entries + names + data
 
 
-def xci(secure_files, partitions=('update', 'normal', 'logo', 'secure')):
+def xci(secure_files, partitions=('update', 'normal', 'logo', 'secure'), prefix=extract.GAMECARD_PREFIX):
     """A gamecard image whose secure partition holds secure_files: the header's "HEAD" magic, padding to the fixed
     root HFS0 offset, then the root HFS0 over the partitions."""
-    image = bytearray(b'\0' * extract.GAMECARD_MAGIC) + b'HEAD'
-    image += b'\0' * (extract.GAMECARD_ROOT - len(image))
+    root = 0xf000  # the header's root HFS0 offset, from the header start
+    image = bytearray(b'\0' * (prefix + extract.GAMECARD_HEAD)) + b'HEAD'
+    image += b'\0' * (extract.GAMECARD_ROOT_FIELD - 4) + struct.pack('<Q', root)
+    image += b'\0' * (prefix + root - len(image))
     parts = {name: hfs0([(name + '.bin', b'p' * 16)]) for name in partitions}
     if 'secure' in parts:
         parts['secure'] = hfs0(secure_files)
@@ -38,12 +40,13 @@ with tempfile.TemporaryDirectory() as directory:
     # the secure partition's .nca files, as the absolute entries a .nsp gives too
     nca_a, nca_b = b'A' * 0xc00, b'B' * 0x20
     path = directory / 'game.xci'
-    path.write_bytes(xci([('aaaa.nca', nca_a), ('bbbb.cnmt.nca', nca_b)]))
-    with path.open('rb') as f:
-        kind, entries = extract.container_entries(f, path.stat().st_size)
-        assert kind == 'xci' and [e[0] for e in entries] == ['aaaa.nca', 'bbbb.cnmt.nca'], entries
-        for (_, offset, length), want in zip(entries, (nca_a, nca_b)):
-            assert extract.read_at(f, offset, length) == want, 'the entry points at its data'
+    for prefix in (extract.GAMECARD_PREFIX, 0):  # with the key area in front, and the usual image without it
+        path.write_bytes(xci([('aaaa.nca', nca_a), ('bbbb.cnmt.nca', nca_b)], prefix=prefix))
+        with path.open('rb') as f:
+            kind, entries = extract.container_entries(f, path.stat().st_size)
+            assert kind == 'xci' and [e[0] for e in entries] == ['aaaa.nca', 'bbbb.cnmt.nca'], entries
+            for (_, offset, length), want in zip(entries, (nca_a, nca_b)):
+                assert extract.read_at(f, offset, length) == want, 'the entry points at its data'
 
     # no secure partition, no gamecard magic: refused, each with its reason
     path.write_bytes(xci([], partitions=('update', 'normal')))  # (no 'secure' partition)
