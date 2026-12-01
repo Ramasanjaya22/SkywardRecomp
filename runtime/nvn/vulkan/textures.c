@@ -705,6 +705,30 @@ static void dump_hash_name(const char *name, uint64_t guest_hash, NvnTexture *t)
     }
 }
 // Kenji-NX identity (MIT): XXH3-128 of the fully linearized guest texture, all levels and layers.
+// A PNG pack entry is resampled to the guest's size, so the file's own dimensions (guest or an upscale) do not matter.
+static bool pack_use_png(NvnTexture *t, TexBackend *b, const char *path, const char *stem, const char *name,
+                         bool had_png) {
+    VkFmt mf = fmt_of(t->format);
+    TexPackPng *png = (TexPackPng *)calloc(1, sizeof *png);
+    if (!png) return false;
+    // The filename's w/h are the guest dimensions; the image itself may match or be an upscale of them.
+    // Per-mip <stem>_<lv>x<layer>.png files are loaded when present; otherwise level 0 is resampled.
+    if (!texpack_packs_png_load(path, png) || !png->rgba) {
+        texpack_packs_png_free(png); free(png);
+        if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
+        return false;
+    }
+    snprintf(png->stem, sizeof png->stem, "%s", stem);
+    bool srgb = b->astc_bw ? b->astc_srgb : is_srgb_vk_format(mf.vf);
+    if (!recreate_image_rgba8(b, srgb)) {
+        texpack_packs_png_free(png); free(png);
+        return false;
+    }
+    b->pack_png = png;
+    texpack_packs_log_hit(name, path);
+    return true;
+}
+
 static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     bool dump = dump_hash_enabled();
     if (b->pack_checked && b->pack_data_hash == guest_hash) return b->pack != NULL || b->pack_png != NULL;
@@ -718,10 +742,6 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     if (renderer_format_is_depth(t->format)) return false;
 
     uint32_t d = (t->layout.depth ? t->layout.depth : 1) * (t->layout.layers ? t->layout.layers : 1);
-    if (!dump && !texpack_packs_has_size(t->layout.width, t->layout.height, d)) {
-        if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
-        return false;
-    }
 
     uint8_t bc = 0;
     switch (mf.vf) {
@@ -798,44 +818,34 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
         }
         if (path) is_png = true;
     }
+    if (!path) {  // upscaled packs (issue #21) name their files with the pack's dimensions: same hash, any size.
+        // A DDS is uploaded block-for-block and still needs the guest's size and blocks (checked on load); a PNG resamples.
+        if (!b->astc_bw && bc) path = texpack_packs_find_hash(name, true);
+        if (!path) { path = texpack_packs_find_hash(name, false); is_png = path != NULL; }
+    }
     if (!path) {
         if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
         static int misses;
         if (misses++ < 3) fprintf(stderr, "[texpack] no pack for %s\n", name);
         return false;
     }
-    if (is_png) {
-        TexPackPng *png = (TexPackPng *)calloc(1, sizeof *png);
-        if (!png) return false;
-        // The filename's w/h are the guest dimensions; the image itself may match or be an upscale of them.
-        // Per-mip <stem>_<lv>x<layer>.png files are loaded when present; otherwise level 0 is resampled.
-        if (!texpack_packs_png_load(path, png) || !png->rgba) {
-            texpack_packs_png_free(png); free(png);
-            if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
-            return false;
-        }
-        snprintf(png->stem, sizeof png->stem, "%s", stem);
-        bool srgb = b->astc_bw ? b->astc_srgb : is_srgb_vk_format(mf.vf);
-        if (!recreate_image_rgba8(b, srgb)) {
-            texpack_packs_png_free(png); free(png);
-            return false;
-        }
-        b->pack_png = png;
-        fprintf(stderr, "[texpack] using %s\n", path);
-        return true;
-    }
+    if (is_png) return pack_use_png(t, b, path, stem, name, had_png);
     if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
     TexPackDds *p = (TexPackDds *)calloc(1, sizeof *p);
-    if (!p) return false;
-    if (!texpack_packs_dds_load(path, p)) { free(p); return false; }
-    if (p->w != t->layout.width || p->h != t->layout.height || p->bc != bc || p->bpb != bpb) {
-        static bool told;
-        if (!told) { told = true; fprintf(stderr, "[texpack] %s: format/size mismatch, using game texture\n", name); }
-        texpack_packs_dds_free(p); free(p); return false;
+    bool usable = p && texpack_packs_dds_load(path, p) && p->w == t->layout.width &&
+                  p->h == t->layout.height && p->bc == bc && p->bpb == bpb;
+    if (usable) {
+        b->pack = p;
+        texpack_packs_log_hit(name, path);
+        return true;
     }
-    b->pack = p;
-    fprintf(stderr, "[texpack] using %s\n", name);
-    return true;
+    if (p) { texpack_packs_dds_free(p); free(p); }
+    // A DDS replaces the guest's blocks in place, so an upscaled one cannot be used; a PNG of the same texture can.
+    const char *png_path = texpack_packs_find_hash(name, false);
+    if (png_path) return pack_use_png(t, b, png_path, stem, name, had_png);
+    static bool told;
+    if (!told) { told = true; fprintf(stderr, "[texpack] %s: format/size mismatch, using game texture\n", name); }
+    return false;
 }
 
 static void upload_texture(NvnTexture *t, TexBackend *b) {

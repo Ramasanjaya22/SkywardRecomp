@@ -102,12 +102,15 @@ See [docs/BUILD-windows.md](docs/BUILD-windows.md) (MSYS2 UCRT64, clang, Vulkan 
 
 ## Texture packs (Vulkan, experimental)
 
-Put your own DDS files in `textures/` under the data root (next to `extracted/` and `save/`). Filenames follow
-Kenji-NX: `<prefix>_<32 hex XXH3-128>_<w>x<h>x<d>.dds`, for example `tex2d_99aa06d3014798d86001c324468d497f_1024x1024x1.dds`.
-Only BC1, BC3, BC5 and BC7 files that match the game texture's format and top-level dimensions are used; a missing
-file, a wrong format or a short mip chain is logged once and the game texture is kept. Kenji-NX's level/slice form
-(`..._0x0.dds`) is accepted too. 8-bit RGB/RGBA PNG packs are also read: their image is sampled to the game
-texture's size (and to each mip), for ASTC textures. No texture packs ship with the app.
+Put your own DDS or PNG files in `textures/` under the data root (next to `extracted/` and `save/`); subfolders are
+scanned too. Filenames follow Kenji-NX: `<prefix>_<32 hex XXH3-128>_<w>x<h>x<d>.dds`, for example
+`tex2d_99aa06d3014798d86001c324468d497f_1024x1024x1.dds`. Only BC1, BC3, BC5 and BC7 files that match the game
+texture's format are used: a DDS is uploaded block for block, so its dimensions must be the game's. A file whose size
+tag differs (an upscaled pack) is still found by its hash: a PNG at any resolution is sampled down to the game
+texture's size (and to each mip), and it is used where an upscaled DDS cannot be. The first 20 replacements are logged
+as `[texpack] replaced <texture> with <file>`, then the total at exit; a missing file or a wrong format is logged once
+and the game texture is kept. Kenji-NX's level/slice form (`..._0x0.dds`) is accepted too. No texture packs ship with
+the app.
 
 ## Legal
 

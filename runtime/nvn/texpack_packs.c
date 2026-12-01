@@ -3,6 +3,7 @@
 #include "texpack_packs.h"
 #include "../paths.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -14,15 +15,63 @@
 #define MAX_PACKS 4096
 #define PACK_NAME_LEN 256
 #define PACK_PATH_LEN 1024
+#define PACK_SCAN_DEPTH 4  // packs are nested by area / texture type
+#define PACK_LOG_HITS 20   // issue #21: name this many replacements, then the total only
 
-typedef struct { char name[PACK_NAME_LEN]; char path[PACK_PATH_LEN]; } PackFile;
+typedef struct { char name[PACK_NAME_LEN]; char key[PACK_NAME_LEN]; char path[PACK_PATH_LEN]; } PackFile;
 
 static PackFile *g_packs;
 static int g_npacks;
+static int g_keys[MAX_PACKS];  // indices into g_packs, sorted by key
+static int g_hits;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
 static int cmp_pack(const void *a, const void *b) {
     return strcasecmp(((const PackFile *)a)->name, ((const PackFile *)b)->name);
+}
+
+static int cmp_key(const void *a, const void *b) {
+    return strcasecmp(g_packs[*(const int *)a].key, g_packs[*(const int *)b].key);
+}
+
+// The identity part of a Kenji-NX filename, "<prefix>_<xxh3-128>_<w>x<h>x<d>": everything up to and including
+// the underscore after the hash. An upscaled pack keeps this key and changes only the size tag after it.
+static void pack_key(char *out, size_t n, const char *name) {
+    out[0] = 0;
+    const char *u = strchr(name, '_');
+    if (!u || u == name) return;
+    for (int i = 0; i < 32; i++)
+        if (!isxdigit((unsigned char)u[1 + i])) return;
+    if (u[33] != '_') return;
+    snprintf(out, n, "%.*s_%.32s_", (int)(u - name), name, u + 1);
+}
+
+// Pack folders are often sorted into subfolders (issue #21): walk a bounded depth, capped like the pack count.
+static void scan_dir(const char *dir, int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while (g_npacks < MAX_PACKS && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;  // ".", ".." and hidden files
+        char path[PACK_PATH_LEN];
+        if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path) continue;
+        DIR *sub = opendir(path);  // a directory opens, a pack file does not
+        if (sub) {
+            closedir(sub);
+            if (depth < PACK_SCAN_DEPTH) scan_dir(path, depth + 1);
+            continue;
+        }
+        size_t len = strlen(e->d_name);
+        if (len < 5 || len >= PACK_NAME_LEN) continue;
+        const char *ext = e->d_name + len - 4;
+        if (strcasecmp(ext, ".dds") && strcasecmp(ext, ".png")) continue;
+        PackFile *p = &g_packs[g_npacks];
+        snprintf(p->name, sizeof p->name, "%s", e->d_name);
+        snprintf(p->path, sizeof p->path, "%s", path);
+        pack_key(p->key, sizeof p->key, p->name);
+        g_npacks++;
+    }
+    closedir(d);
 }
 
 static void scan_packs(void) {
@@ -33,43 +82,34 @@ static void scan_packs(void) {
         fprintf(stderr, "[texpack] no pack folder at %s\n", dir);
         return;
     }
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        size_t len = strlen(e->d_name);
-        if (len < 5 || len >= PACK_NAME_LEN) continue;
-        const char *ext = e->d_name + len - 4;
-        if (strcasecmp(ext, ".dds") && strcasecmp(ext, ".png")) continue;
-        if (g_npacks >= MAX_PACKS) break;
-        PackFile *p = &g_packs[g_npacks];
-        snprintf(p->name, sizeof p->name, "%s", e->d_name);
-        snprintf(p->path, sizeof p->path, "%s/%s", dir, e->d_name);
-        g_npacks++;
-    }
     closedir(d);
+    scan_dir(dir, 0);
     qsort(g_packs, (size_t)g_npacks, sizeof *g_packs, cmp_pack);
+    for (int i = 0; i < g_npacks; i++) g_keys[i] = i;
+    qsort(g_keys, (size_t)g_npacks, sizeof *g_keys, cmp_key);
     fprintf(stderr, "[texpack] %d pack file(s) in %s\n", g_npacks, dir);
 }
 
+static void log_final_count(void) {
+    if (g_hits) fprintf(stderr, "[texpack] %d texture(s) replaced from packs\n", g_hits);
+}
+
 void texpack_packs_init(void) {
-    if (!g_packs) g_packs = (PackFile *)calloc(MAX_PACKS, sizeof *g_packs);
+    if (!g_packs) {
+        g_packs = (PackFile *)calloc(MAX_PACKS, sizeof *g_packs);
+        if (g_packs) atexit(log_final_count);
+    }
     if (!g_packs) return;
     pthread_once(&g_once, scan_packs);
 }
 
-bool texpack_packs_enabled(void) { texpack_packs_init(); return g_npacks > 0; }
-
-bool texpack_packs_has_size(uint32_t w, uint32_t h, uint32_t d) {
-    texpack_packs_init();
-    if (!g_packs || !g_npacks) return false;
-    char tag[64];
-    int tlen = snprintf(tag, sizeof tag, "_%ux%ux%u", (unsigned)w, (unsigned)h, (unsigned)d);
-    if (tlen <= 0) return true;
-    for (int i = 0; i < g_npacks; i++) {
-        const char *hit = strstr(g_packs[i].name, tag);
-        if (hit && (hit[tlen] == '.' || hit[tlen] == '_')) return true;
-    }
-    return false;
+void texpack_packs_log_hit(const char *name, const char *path) {
+    int n = ++g_hits;
+    if (n <= PACK_LOG_HITS) fprintf(stderr, "[texpack] replaced %s with %s\n", name, path);
+    else if (n == PACK_LOG_HITS + 1) fprintf(stderr, "[texpack] further replacements logged only in the final count\n");
 }
+
+bool texpack_packs_enabled(void) { texpack_packs_init(); return g_npacks > 0; }
 
 void texpack_packs_name(char *out, size_t n, uint32_t target,
                         const uint64_t hash[2], uint32_t w, uint32_t h, uint32_t d) {
@@ -95,6 +135,32 @@ const char *texpack_packs_find(const char *name) {
         int c = strcasecmp(g_packs[mid].name, name);
         if (c == 0) return g_packs[mid].path;
         if (c < 0) lo = mid + 1; else hi = mid - 1;
+    }
+    return NULL;
+}
+
+// A pack names its files with its own dimensions, so an upscaled one never carries the guest's size tag
+// (issue #21). After an exact-name miss, match any file whose <prefix>_<hash128> key equals this one's;
+// the first file of the wanted type in key order wins.
+const char *texpack_packs_find_hash(const char *name, bool want_dds) {
+    texpack_packs_init();
+    if (!g_packs || !g_npacks || !name) return NULL;
+    char key[PACK_NAME_LEN];
+    pack_key(key, sizeof key, name);
+    if (!key[0]) return NULL;
+    int lo = 0, hi = g_npacks - 1, hit = -1;
+    while (lo <= hi) {  // (files with the same key are contiguous in g_keys)
+        int mid = lo + (hi - lo) / 2;
+        int c = strcasecmp(g_packs[g_keys[mid]].key, key);
+        if (c == 0) { hit = mid; break; }
+        if (c < 0) lo = mid + 1; else hi = mid - 1;
+    }
+    if (hit < 0) return NULL;
+    while (hit > 0 && !strcasecmp(g_packs[g_keys[hit - 1]].key, key)) hit--;
+    for (int i = hit; i < g_npacks && !strcasecmp(g_packs[g_keys[i]].key, key); i++) {
+        const char *fn = g_packs[g_keys[i]].name;
+        size_t len = strlen(fn);
+        if (!strcasecmp(fn + len - 4, want_dds ? ".dds" : ".png")) return g_packs[g_keys[i]].path;
     }
     return NULL;
 }
