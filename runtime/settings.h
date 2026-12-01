@@ -92,7 +92,7 @@ typedef struct {
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every presented frame (SS has no in-play signal yet: hle/warp.c)
     bool cheat_hearts;   // health kept at 20 hearts (RAM)
-    bool cheat_ammo;     // Slingshot seeds kept at 99 (RAM)
+    bool cheat_ammo;     // kept for saved files: the community catalog has no ammo code (no row)
     bool cheat_rupees;   // rupees kept at 9999 (RAM)
     bool cheat_stamina;        // stamina kept full (RAM)
     bool cheat_invincible;     // the damage function is skipped (code patch)

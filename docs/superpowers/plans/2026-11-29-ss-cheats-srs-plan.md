@@ -132,3 +132,15 @@ Sources: [Ethereal Games](https://etherealgames.com/nintendo-switch/t/the-legend
 - [ ] **Step 1:** Run `python3 tools/test_game_addresses.py`, `python3 tools/test_ss_cheats.py`, `python3 tools/test_settings.py`, `python3 tools/test_settings_keys.py`, and rebuild via `make gen && make`.
 - [ ] **Step 2:** Verify RAM cheats live in Skyloft (Infinite Hearts/Max Hearts, Infinite Stamina, Max Rupees + Tycoon Wallet, Shield Swap to Hylian Shield, Infinite Loftwing Charges, Moonjump, Lightning Skyward Sword).
 - [ ] **Step 3:** Verify Code-Patch cheats in Faron Woods / Skyloft (Walk/Sprint Speed `1.25x–2x`, Infinite Beetle Time, Extended Hit Range, Invincibility, Game Speed).
+
+---
+
+## Implementation note (2026-12-01)
+
+Shipped in the v0.8.5 tree against the community master list for both build IDs (5441af3c / d824d4b1):
+
+- Hit range and Game speed use the community sites and words from section 2.1 (hit range = `fmov s1` / `fmov s2 #1.0`; game speed = the 0.5 / 0.75 / 1.0 / 1.25 / 1.75 words for the catalog's labels).
+- Slingshot ammo is not shipped: the catalog has no ammo code, and `05AEB7B5` was only an inference in section 2.2.
+- 1.0.1's max-pickup offset (`00B808A8`) reads as a `ret` in the real main, and enemy-suicide (`00FD4530`) as
+  an epilogue; both would corrupt the stack, so neither is used. Infinite stamina and hearts use the catalog's RAM
+  codes (`06244B58`, `05AF005A`) instead of the NOP / RET variants.

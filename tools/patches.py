@@ -1052,6 +1052,8 @@ SS_INVINCIBLE_SITE = A.SS_INVINCIBLE_SITE
 SS_MOVE_SPEED_SITE = A.SS_MOVE_SPEED_SITE
 SS_RUN_SPEED_SITE = A.SS_RUN_SPEED_SITE
 SS_BEETLE_TIME_SITE = A.SS_BEETLE_TIME_SITE
+SS_HIT_RANGE_SITE = A.SS_HIT_RANGE_SITE
+SS_GAME_SPEED_SITE = A.SS_GAME_SPEED_SITE
 
 
 def _ss_invincible(gen, a):
@@ -1091,5 +1093,26 @@ if SS_MOVE_SPEED_SITE:
     PATCHES[SS_MOVE_SPEED_SITE] = _ss_move_speed
 if SS_RUN_SPEED_SITE:
     PATCHES[SS_RUN_SPEED_SITE] = _ss_run_speed
+def _ss_hit_range(gen, a):
+    w = _word(gen, a)
+    assert w == 0x1e2e1001, hex(w)  # fmov s1, #1.0 (the community off word)
+    return ('{ extern int rt_ss_hit_range(void); float one = 1.0f; '
+            'if (rt_ss_hit_range()) { c->v[2] = 0; memcpy(&c->v[2], &one, 4); } '
+            'else { c->v[1] = 0; memcpy(&c->v[1], &one, 4); } }'
+            f'  /* {a:#x}: fmov s1, #1.0 (hit range: community on/off word) */')
+
+
+def _ss_game_speed(gen, a):
+    w = _word(gen, a)
+    assert w == 0x1e2c1000, hex(w)  # fmov s0, #0.5 (the community normal word)
+    return ('{ extern float rt_ss_game_speed(void); float f = rt_ss_game_speed(); c->v[0] = 0; '
+            'memcpy(&c->v[0], &f, 4); }'
+            f'  /* {a:#x}: fmov s0, #0.5 (game speed: community word for the setting) */')
+
+
 if SS_BEETLE_TIME_SITE:
     PATCHES[SS_BEETLE_TIME_SITE] = _ss_beetle_time
+if SS_HIT_RANGE_SITE:
+    PATCHES[SS_HIT_RANGE_SITE] = _ss_hit_range
+if SS_GAME_SPEED_SITE:
+    PATCHES[SS_GAME_SPEED_SITE] = _ss_game_speed

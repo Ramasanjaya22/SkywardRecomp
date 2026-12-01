@@ -34,7 +34,6 @@ extern "C" void cheats_frame(uint64_t frame) {
     }
     if (g_settings.cheat_stamina && GA(SS_RAM_STAMINA)) ram<uint32_t>(GA(SS_RAM_STAMINA)) = SS_STAMINA_FULL;
     if (g_settings.cheat_rupees && GA(SS_RAM_RUPEES)) ram<uint16_t>(GA(SS_RAM_RUPEES)) = SS_RUPEES_MAX;
-    if (g_settings.cheat_ammo && GA(SS_RAM_SLINGSHOT_AMMO)) ram<uint16_t>(GA(SS_RAM_SLINGSHOT_AMMO)) = SS_AMMO_FULL;
     if (g_settings.cheat_loftwing) {
         if (GA(SS_RAM_LOFTWING_A)) ram<uint8_t>(GA(SS_RAM_LOFTWING_A)) = SS_LOFTWING_FULL;
         if (GA(SS_RAM_LOFTWING_B)) ram<uint16_t>(GA(SS_RAM_LOFTWING_B)) = SS_LOFTWING_FULL;
@@ -66,7 +65,6 @@ extern "C" void cheats_draw(float scale) {
         settings_save();
     if (opt_toggle("Charged Skyward Strike", &g_settings.cheat_skyward_strike, false, "The Skyward Strike stays charged."))
         settings_save();
-    opt_disable_next("No verified hit-range site for this build");
     if (opt_toggle("Extended hit range", &g_settings.cheat_hit_range, false, "Widens Link's sword reach."))
         settings_save();
 
@@ -83,7 +81,7 @@ extern "C" void cheats_draw(float scale) {
             settings_save();
         }
         i = speed_index(g_settings.cheat_game_speed, k_spd5, 5);
-        if (opt_choice("Game speed", &i, k_spd5_names, 5, 0, "Runs the whole game faster. 1.0x is normal.")) {
+        if (opt_choice("Game speed", &i, k_spd5_names, 5, 0, "Uses the community speed code. 1.0x is normal.")) {
             g_settings.cheat_game_speed = k_spd5[i];
             settings_save();
         }
@@ -97,9 +95,6 @@ extern "C" void cheats_draw(float scale) {
 
     opt_section("Items & Equipment");
     if (opt_toggle("Infinite rupees", &g_settings.cheat_rupees, false, "Rupees stay at 9999."))
-        settings_save();
-    if (opt_toggle("Slingshot ammo", &g_settings.cheat_ammo, false,
-                   "Deku Seeds stay at 99. Arrows and bombs are not covered yet."))
         settings_save();
     {
         static int shield = SS_SHIELD_HYLIAN;

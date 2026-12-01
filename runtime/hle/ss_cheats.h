@@ -22,7 +22,6 @@ enum { SS_BTN_A = 0, SS_BTN_L = 6 };
 #define SS_TYCOON_WALLET 0x00FFu
 #define SS_STAMINA_FULL  0x000F4240u
 #define SS_LOFTWING_FULL 3u
-#define SS_AMMO_FULL     99u
 #define SS_SKYWARD_A     0x0120u
 #define SS_SKYWARD_B     0x37u
 #define SS_SKYWARD_C     0x50u
@@ -35,6 +34,16 @@ enum { SS_BTN_A = 0, SS_BTN_L = 6 };
 static inline float ss_speed(float v) {
     if (!isfinite(v)) return SS_SPEED_MIN;
     return v < SS_SPEED_MIN ? SS_SPEED_MIN : v > SS_SPEED_MAX ? SS_SPEED_MAX : v;
+}
+
+// The community "speed game" codes at SS_GAME_SPEED_SITE: the game's own timestep is 0.5, and the catalog's labels
+// 1.0x / 1.25x / 1.5x / 1.75x / 2x map to the words 1E2C1000 / 1E2D1000 / 1E2E1000 / 1E2E9000 / 1E2F9000.
+static inline float ss_game_speed(float label) {
+    if (!isfinite(label) || label < 1.125f) return 0.5f;
+    if (label < 1.375f) return 0.75f;
+    if (label < 1.625f) return 1.0f;
+    if (label < 1.875f) return 1.25f;
+    return 1.75f;
 }
 
 // The word for Link's shield slot: the catalog's shield ids (Fortified and Hylian carry the 0x0030 prefix).

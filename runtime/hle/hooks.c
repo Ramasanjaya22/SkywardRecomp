@@ -179,3 +179,5 @@ int rt_ss_invincible(void) { return g_settings.cheat_invincible; }
 float rt_ss_move_speed(void) { return ss_speed(g_settings.cheat_move_speed); }
 float rt_ss_run_speed(void) { return ss_speed(g_settings.cheat_run_speed); }
 int rt_ss_beetle(void) { return g_settings.cheat_beetle; }
+int rt_ss_hit_range(void) { return g_settings.cheat_hit_range; }
+float rt_ss_game_speed(void) { return ss_game_speed(g_settings.cheat_game_speed); }

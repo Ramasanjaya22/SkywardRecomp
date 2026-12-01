@@ -16,7 +16,6 @@
 #include "../game_addresses.h"
 #include "../hle.h"
 #include "../settings.h"
-#include "ss_cheats.h"
 
 extern volatile uint64_t g_vsync_count;  // runtime/hle/vi.c
 uint64_t g_frame_steps_late;             // (stats) frames that advanced more than one step
@@ -69,7 +68,7 @@ float rt_frame_timestep(float game_value) {
     uint64_t now = plat_now_ns(), dt = last ? now - last : 16666667ull;
     last = now;
     int t = rt_fps_target();
-    if (t == FPS_AUTO) return frame_step = ss_speed(g_settings.cheat_game_speed) * game_value;
+    if (t == FPS_AUTO) return game_value;
     float s = (float)dt * 3e-8f;  // (ns -> 1/30 s)
     // A target the machine can't keep (frames slower than 1 s / target) must not play in slow motion: the world
     // advances by the time that passed, never less than the target's step (Unlocked: 1/8, its floor).
@@ -84,13 +83,9 @@ float rt_frame_timestep(float game_value) {
     if (s < lo) s = lo;
     float pay = behind < 1.0f - s ? behind : 1.0f - s;
     if (pay > 0) behind -= pay, s += pay;
-    float out = (s > 1.0f ? 1.0f : s) * ss_speed(g_settings.cheat_game_speed);
-    return frame_step = out > 2.0f ? 2.0f : out;
+    return frame_step = s > 1.0f ? 1.0f : s;
 }
 
 // the frame period in ms the controller stores next (FRAME_TIMESTEP + 4): its readers add rate x period every frame,
 // so it is the timestep's time (1/30 s units)
-float rt_frame_period(float game_ms) {  // (the game-speed cheat scales the timestep and its period together)
-    float speed = ss_speed(g_settings.cheat_game_speed);
-    return rt_fps_target() == FPS_AUTO ? game_ms * speed : frame_step * (1000.0f / 30);
-}
+float rt_frame_period(float game_ms) { return rt_fps_target() == FPS_AUTO ? game_ms : frame_step * (1000.0f / 30); }

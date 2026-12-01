@@ -11,6 +11,11 @@ int main(void) {
     assert(ss_speed(0.1f) == 1.0f && ss_speed(-5.0f) == 1.0f && ss_speed(9.0f) == 2.0f);
     assert(ss_speed(NAN) == 1.0f && ss_speed(INFINITY) == 1.0f && ss_speed(-INFINITY) == 1.0f);
 
+    // the community "speed game" codes: the labels map to the game's timestep constants
+    assert(ss_game_speed(1.0f) == 0.5f && ss_game_speed(1.25f) == 0.75f && ss_game_speed(1.5f) == 1.0f);
+    assert(ss_game_speed(1.75f) == 1.25f && ss_game_speed(2.0f) == 1.75f && ss_game_speed(9.0f) == 1.75f);
+    assert(ss_game_speed(NAN) == 0.5f);
+
     // every shield has a word and a name; out of range gives nothing / "Unknown"
     for (int i = 0; i < SS_SHIELD_COUNT; i++) assert(ss_shield_word(i) != 0u && ss_shield_name(i)[0] != '\0');
     assert(ss_shield_word(SS_SHIELD_WOODEN) == 0x00200074u);
