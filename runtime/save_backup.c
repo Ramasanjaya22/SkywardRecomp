@@ -159,8 +159,7 @@ int save_backup_list(const char *root, SaveBackup *out, int max) {
 bool save_backup_delete(const char *root, const char *name, char *why, size_t cap) {
     if (!root || !name || !valid_name(name)) return fail(why, cap, "that backup name is not valid", NULL);
     char path[1100];
-    jn(path, sizeof path, root, "backups");
-    jn(path, sizeof path, path, name);
+    snprintf(path, sizeof path, "%s/backups/%s", root, name);  // (one pass: snprintf's input may not be its output)
     if (!is_dir(path)) return fail(why, cap, "that backup is not there", NULL);
     if (!plat_remove_tree(path)) return fail(why, cap, "the backup could not be removed", NULL);
     return true;
