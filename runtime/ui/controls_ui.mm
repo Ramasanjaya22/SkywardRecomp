@@ -174,12 +174,14 @@ static void keyboard_map(float scale) {
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("Lit keys are bound: click one to rebind it. Hover a key to see what it does.");
     ImGui::PopTextWrapPos();
-    const float h = ImGui::GetTextLineHeight() + 8 * scale;
-    // the widest row has 12 keys: the keys shrink to fit the pane (they were cut off at its right edge), but not past
-    // what the longest label ("Cap", "Lft") needs
-    float w = (ImGui::GetContentRegionAvail().x - 11 * 1 * scale) / 12;
-    float wmax = ImGui::CalcTextSize("Cap").x + 10 * scale, wmin = ImGui::CalcTextSize("Lft").x + 4 * scale;
+    const float h = 27 * scale;
+    float w = (ImGui::GetContentRegionAvail().x - 11 * 3 * scale) / 12;
+    float wmax = 27 * scale, wmin = ImGui::CalcTextSize("Lft").x + 4 * scale;
     w = w > wmax ? wmax : w < wmin ? wmin : w;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, PAL_HAIRLINE);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_ACCENT_V4);
     bool onmap[BIND_KEY_COUNT] = {false};
     for (int r = 0; r < 5; r++) {
         for (int c = 0; rows[r][c].lab; c++) {
@@ -188,8 +190,8 @@ static void keyboard_map(float scale) {
             if (slot >= 0) onmap[slot] = true;
             ImGui::PushID((int)sc);
             if (slot >= 0) {
-                ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_DIM_V4);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, PAL_ACCENT_V4);
+                ImGui::PushStyleColor(ImGuiCol_Button, PAL_WHITE_A(16));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, PAL_WHITE_A(28));
                 if (ImGui::Button(rows[r][c].lab, ImVec2(w, h))) {
                     bind_capture_cancel();
                     bind_capture_begin(BIND_DEV_KEY, slot);
@@ -203,9 +205,11 @@ static void keyboard_map(float scale) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s: %s", SDL_GetScancodeName(sc), slot >= 0 ? bind_input_name(slot) : "not bound");
             ImGui::PopID();
-            if (rows[r][c + 1].lab) ImGui::SameLine(0, 1 * scale);
+            if (rows[r][c + 1].lab) ImGui::SameLine(0, 3 * scale);
         }
     }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
     // (a key bound to something this layout doesn't draw - F-keys, the right Shift - would otherwise be invisible)
     int hidden = 0;
     for (int sl = 0; sl < BIND_KEY_COUNT; sl++) hidden += !onmap[sl] && g_bind_key[sl] > 0;
@@ -220,7 +224,7 @@ static void keymap_page(float scale) {
         g_sub = SUB_NONE, g_focus = FOCUS_KEYMAP;
         return;
     }
-    opt_begin("##keymap", scale);
+    opt_begin("##keymap", scale, 0.35f);
     opt_section("Keyboard map");
     if (opt_link("Remap buttons and keys", "Opens the list of every input with its key, to change them one by one.")) {
         pick_device(true);
@@ -258,7 +262,7 @@ static void configure_inputs(float scale) {
                                  ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft)))
         g_focus = FOCUS_CAT;
 
-    opt_begin("##configure", scale);
+    opt_begin("##configure", scale, 0.35f);
     opt_section("Remap buttons and keys");
     const char *names[9];
     for (int i = 0; i < nd; i++) names[i] = devs[i].name;
@@ -333,7 +337,7 @@ static void calibrate_sticks(float scale) {
         g_sub = SUB_NONE;
         return;
     }
-    opt_begin("##calibrate", scale);
+    opt_begin("##calibrate", scale, 0.35f);
     opt_section("Calibrate sticks");
     const float dzmax = STICK_DZ_MAX * 100.0f, dzdef = STICK_DZ_DEFAULT * 100.0f;
     float ldz = g_settings.lstick_deadzone * 100.0f, rdz = g_settings.rstick_deadzone * 100.0f;
@@ -378,7 +382,7 @@ static void calibrate_sticks(float scale) {
         for (int s = 0; s < 2; s++) {
             ImVec2 p = s ? p1 : p0, c(p.x + sz / 2, p.y + sz / 2);
             float R = sz / 2 - 2 * scale;
-            dl->AddCircle(c, R, PAL_WHITE_A(60), 0, 1.5f * scale);
+            dl->AddCircle(c, R, PAL_HAIRLINE, 0, 1.5f * scale);
             dl->AddCircle(c, R * g_settings.stick_outer_range, PAL_ACCENT_A(90), 0, 1.2f * scale);
             dl->AddCircleFilled(c, R * inner[s], PAL_WHITE_A(25));
             dl->AddLine(ImVec2(c.x - R, c.y), ImVec2(c.x + R, c.y), PAL_WHITE_A(30));
