@@ -119,8 +119,6 @@ jobs:
           python3 -m venv build/ci-venv
           build/ci-venv/bin/python -m pip install -q cryptography
           build/ci-venv/bin/python tools/test_extract_update.py
-      - name: Randomizer room shuffle ledges
-        run: python3 tools/test_room_ledges.py
       - name: Vulkan synchronization failure regression
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics

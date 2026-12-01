@@ -71,8 +71,6 @@ them, then `make -j10`.
   - `nvn/` - the graphics layer: command recording (`cmdbuf.c`), Metal (`renderer.m`, `metal.m`) and Vulkan
     (`vulkan/`) backends, the shader translator (`maxwell/translate.c`)
   - `ui/` - the ImGui overlay menu and the start screen
-- `tools/rando/` - randomizer tooling inherited from LAS Recomp: the headless driver (`las_headless.py`), dungeon room
-  shuffle (`dungeon_gen.py`, `room_logic.py`), entrances, pots / bushes / digs, shop, souls, pets.
 
 ## Testing your change
 
@@ -83,8 +81,6 @@ them, then `make -j10`.
   input, warps, seeds, scratch saves via `tools/fresh_save.sh`) and saves a screenshot. Many debug hooks are
   documented where they're defined - grep for `getenv("LARECOMP_`. Test runs use a scratch copy of the settings
   file; give them a scratch save folder too (`LARECOMP_SAVE_DIR`) so your own saves stay untouched.
-- Randomizer changes: generate several seeds with different settings and check they complete (every location
-  reachable). For dungeon room shuffle, `tools/doorjump_test.sh <seed>` walks every mismatched doorway.
 - State that belongs to a seed must be reset when the player switches seeds in place: use an `RT_ON_RESET` hook
   (see `runtime/hle.h`).
 - For an automated Vulkan validation run, set `LARECOMP_VK_VALIDATION_STOP=1`. This requires the Khronos validation
