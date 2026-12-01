@@ -243,12 +243,20 @@ jobs:
             mingw-w64-clang-aarch64-shaderc
             mingw-w64-clang-aarch64-spirv-headers
             mingw-w64-clang-aarch64-spirv-tools
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: '3.12'
+          architecture: arm64  # (the image's own py -3.12 is x64 under emulation: PyInstaller would make x64 helpers)
       - name: Host Python (ARM64) for the PyInstaller helpers
         shell: pwsh
         run: |
-          if ((py -3.12 -c "import platform; raise SystemExit(0 if platform.machine().lower() in ('arm64','aarch64') else 1)") -ne 0) {
+          $py = '${{ steps.py.outputs.python-path }}'
+          & $py -c "import platform, struct; print('python', platform.python_version(), platform.machine(), struct.calcsize('P')*8)"
+          if ((& $py -c "import platform; raise SystemExit(0 if platform.machine().lower() in ('arm64','aarch64') else 1)") -ne 0) {
             throw "Python is not ARM64"
           }
+          "PY=$($py -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Deps cache
         id: deps
         uses: actions/cache/restore@v4
@@ -276,7 +284,7 @@ jobs:
           python3 tools/arm64_pe_audit.py --file build/skywardrecomp.exe
       - name: Build ARM64 PyInstaller helpers
         run: |
-          make ARCH=aarch64 RANDO_PY="py -3.12" gen-helper extract-helper
+          make ARCH=aarch64 RANDO_PY="$PY" gen-helper extract-helper
           python3 tools/arm64_pe_audit.py --file build/helper/skywardgen/skywardgen.exe
           python3 tools/arm64_pe_audit.py --file build/helper/skywardextract/skywardextract.exe
       - name: Release zip
