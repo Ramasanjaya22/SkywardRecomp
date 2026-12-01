@@ -4,7 +4,8 @@
 # they can't ship. Plain `make` (dev builds) keeps using Homebrew.
 #   SDL3; FFmpeg (LGPL only, no GPL parts: just what the game's movies need - WebM: VP9 video + Vorbis audio, plus
 #   VP8 / Opus / H.264 / AAC in WebM or MP4 - and swscale); keystone (for the seed generator helper);
-#   a relocatable CPython 3.12 (python-build-standalone, built for macOS 11+) that `make gen-helper` freezes.
+#   a relocatable CPython 3.12 (python-build-standalone, built for macOS 11+) that `make gen-helper` freezes;
+#   libarchive (7z / rar mod archives).
 # Needs: Xcode command line tools, cmake. Each step is skipped when its output exists (delete build/deps/<x> to redo).
 # No path of this machine may end up in the shipped libraries: FFmpeg stores its configure line (with --prefix) in
 # them, so it is configured for a neutral prefix and installed into build/deps with DESTDIR; the CMake builds map
@@ -34,6 +35,8 @@ fetch https://github.com/keystone-engine/keystone/archive/refs/tags/0.9.2.tar.gz
       c9b3a343ed3e05ee168d29daf89820aff9effb2c74c6803c2d9e21d55b5b7c24 keystone-0.9.2.tar.gz
 fetch "https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.12.14%2B20260924-aarch64-apple-darwin-install_only.tar.gz" \
       9763f43db2481a6af36af82ec40302aab7a73632f880129d07a6e81aec846277 cpython-3.12.14-20260924.tar.gz
+fetch https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz \
+      a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive-3.8.11.tar.xz
 
 if [ ! -f "$P/lib/libSDL3.0.dylib" ]; then
     unpack SDL3-3.4.18.tar.gz sdl
@@ -54,6 +57,19 @@ if [ ! -f "$P/lib/libavcodec.dylib" ]; then
         --install-name-dir='@rpath' && make -j"$JOBS" && rm -rf "$S/ffmpeg-root" && make install DESTDIR="$S/ffmpeg-root")
     cp -R "$S/ffmpeg-root$NEUTRAL"/. "$P"/
     sed -i '' "s|$NEUTRAL|$P|g" "$P"/lib/pkgconfig/lib{avformat,avcodec,avutil,swscale}.pc  # (pkg-config: the real place)
+fi
+
+if [ ! -f "$P/lib/libarchive.dylib" ]; then
+    # 7z / rar mod archives (runtime/mods/arch_safe.c): zlib only (a system library), every optional codec off
+    unpack libarchive-3.8.11.tar.xz libarchive
+    cmake -S "$S/libarchive" -B "$S/libarchive/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P" \
+          -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_INSTALL_NAME_DIR=@rpath \
+          -DBUILD_SHARED_LIBS=ON -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
+          -DENABLE_TEST=OFF -DENABLE_ZLIB=ON -DENABLE_BZip2=OFF -DENABLE_LZMA=OFF -DENABLE_LZ4=OFF -DENABLE_ZSTD=OFF \
+          -DENABLE_LZO=OFF -DENABLE_LIBB2=OFF -DENABLE_OPENSSL=OFF -DENABLE_NETTLE=OFF -DENABLE_MBEDTLS=OFF \
+          -DENABLE_LIBXML2=OFF -DENABLE_EXPAT=OFF -DENABLE_ICONV=OFF -DENABLE_ACL=OFF -DENABLE_XATTR=OFF \
+          -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF -DCMAKE_C_FLAGS="$MAPFLAGS"
+    cmake --build "$S/libarchive/build" -j"$JOBS" && cmake --install "$S/libarchive/build"
 fi
 
 if [ ! -f "$P/lib/libkeystone.dylib" ]; then

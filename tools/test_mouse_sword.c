@@ -74,9 +74,9 @@ int main(void) {
         o = step(&m, lmb, 50 + MS_NEUTRAL_MS + MS_FLICK_MS - 1);
         assert(o.no_cam);
         o = step(&m, lmb, 50 + MS_NEUTRAL_MS + MS_FLICK_MS + 1);  // still held: no second flick
-        assert(o.no_cam && o.rx == 0);  // held: the live swing owns the stick, the camera stays out
+        assert(!o.no_cam && o.rx == 0);  // held: the camera has the stick again, so movement / buttons combine
         o = step(&m, lmb, 400);
-        assert(o.no_cam && o.rx == 0 && o.ry == 0);
+        assert(!o.no_cam && o.rx == 0 && o.ry == 0);
     }
     {
         MouseSword m = {0};
@@ -488,7 +488,8 @@ int main(void) {
         o = mouse_sword_step(&aim_m, aim_rmb, bash_on, 100);
         assert(o.zl && o.r && !o.lstick_click && o.no_cam);
     }
-    // Live swing: LMB held, the mouse keeps steering the stick after the press flick (8 directions).
+    // LMB held past the press flick: the stick is the camera again, never a held sword deflection (a held right
+    // stick makes the game hold the sword / charge the Skyward Strike and drop movement and the other buttons).
     {
         MouseSword m = {0};
         MouseCfg cfg = {true, true, 1.0f, 4.0f, 0.4142f, false};
@@ -496,25 +497,12 @@ int main(void) {
         uint64_t t = 1000;
         mouse_sword_step(&m, lmb, cfg, t);  // press, no motion: default vertical flick
         t += MS_NEUTRAL_MS + MS_FLICK_MS + 1;
-        mouse_sword_motion(&m, 20, 0, t);  // right
+        mouse_sword_motion(&m, 20, 0, t);  // mouse moves while the button is down: a camera turn, not a swing
         o = mouse_sword_step(&m, lmb, cfg, t);
-        assert(o.no_cam && o.rx == MS_STICK && o.ry == 0);
-        t += MS_CAM_WINDOW_MS + 1;  // motion stopped: stick rests, camera still out
+        assert(!o.no_cam && o.rx > 0 && o.ry == 0);
+        t += MS_CAM_WINDOW_MS + 1;  // motion stopped: the camera rests at centre
         o = mouse_sword_step(&m, lmb, cfg, t);
-        assert(o.no_cam && o.rx == 0 && o.ry == 0);
-        mouse_sword_motion(&m, -20, 0, t);  // reversal rests at centre first
-        o = mouse_sword_step(&m, lmb, cfg, t);
-        assert(o.rx == 0 && o.ry == 0);
-        t += MS_NEUTRAL_MS;
-        o = mouse_sword_step(&m, lmb, cfg, t);
-        assert(o.rx == -MS_STICK && o.ry == 0);
-        mouse_sword_motion(&m, 0, -20, t + 1);  // diagonal up-left
-        mouse_sword_motion(&m, -20, 0, t + 1);
-        o = mouse_sword_step(&m, lmb, cfg, t + 1);
-        assert(o.rx <= 0 && o.ry >= 0);
-        MouseBtns none2 = {0};
-        o = mouse_sword_step(&m, none2, cfg, t + 2);  // released: camera drives again
-        assert(!o.no_cam);
+        assert(!o.no_cam && o.rx == 0);
     }
     // RMB + LMB together: ZL stays, R (shield) drops while the swing is on, returns after LMB is released.
     {
