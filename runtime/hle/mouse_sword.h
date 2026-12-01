@@ -48,6 +48,8 @@ typedef struct MouseSword {
     bool queued_slash;
     int32_t queued_x, queued_y;
     uint64_t queued_until;
+    int32_t live_x, live_y;     // direction of the live swing while LMB is held, -1/0/1
+    uint64_t live_rest_until;   // a direction change rests the stick at centre first, so the game sees a new flick
     bool lmb, mmb, rmb;         // previous poll, for the press edges
 } MouseSword;
 
@@ -253,7 +255,27 @@ static inline MouseOut mouse_sword_step(MouseSword *m, MouseBtns b, MouseCfg c, 
             o.ry = m->flick_y * mag;
         }
         o.no_cam = true;  // resting and flicking alike: the camera must not add to either
+    } else if (b.lmb) {
+        // Live swing: while LMB is held the mouse steers the stick (8 directions); the camera stays out of it.
+        // Motion up to the end of the press flick or a thrust was that gesture, not this one.
+        const uint64_t since = m->flick_until > m->thrust_until ? m->flick_until : m->thrust_until;
+        float sx, sy;
+        ms_sum(m, now_ms, MS_CAM_WINDOW_MS, since, &sx, &sy);
+        int32_t dx, dy;
+        ms_dir_vec(ms_resolve_dir(sx, sy, dz, snap), &dx, &dy);
+        if (dx != m->live_x || dy != m->live_y) {
+            if (m->live_x || m->live_y) m->live_rest_until = now_ms + MS_NEUTRAL_MS;
+            m->live_x = dx;
+            m->live_y = dy;
+        }
+        if ((dx || dy) && now_ms >= m->live_rest_until) {
+            const int32_t mag = (dx && dy) ? MS_DIAG : MS_STICK;
+            o.rx = dx * mag;
+            o.ry = dy * mag;
+        }
+        o.no_cam = true;
     } else if (c.camera) {
+        m->live_x = m->live_y = 0;
         // px over MS_CAM_WINDOW_MS is a velocity; 2 px/ms is full deflection, so full = sum * 32767 / (window * 2).
         float sx, sy;
         // Motion until a flick or thrust ended was that gesture, not a turn: counted, it lurches the camera after it.
