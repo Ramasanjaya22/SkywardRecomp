@@ -25,6 +25,10 @@ fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
       8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e ffmpeg-9.0.2.tar.xz
 fetch https://github.com/google/shaderc/archive/refs/tags/v2026.3.tar.gz \
       ee493ccf1b3038b4ef2fe024664c5eb2dc4bcc1f6b05b33e3909de0e19c81024 shaderc-2026.3.tar.gz
+fetch https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz \
+      4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b xz-5.8.4.tar.xz
+fetch https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz \
+      a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive-3.8.11.tar.xz
 fetch https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.350.1.tar.gz \
       6d1bb65e49520344cc0a48af3dc02e993781efff14c7ebdcb8ae9fa23ddf7e83 Vulkan-Headers-1.4.350.1.tar.gz
 fetch https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.3.0.tar.gz \
@@ -68,6 +72,27 @@ fi
 if [ ! -f "$P/include/vma/vk_mem_alloc.h" ]; then
     unpack VulkanMemoryAllocator-3.3.0.tar.gz vma
     mkdir -p "$P/include/vma" && cp "$W/vma/include/vk_mem_alloc.h" "$P/include/vma/"
+fi
+
+# liblzma + libarchive: 7z / rar mod archives (runtime/mods/arch_safe.c). Only zlib (a base system library) and our own
+# liblzma are linked; every other optional codec / crypto / xml backend is off so the AppImage needs nothing else.
+if [ ! -f "$P/lib/liblzma.so" ]; then
+    unpack xz-5.8.4.tar.xz xz
+    cmake -S "$W/xz" -B "$W/xz/build" -G Ninja "${CMAKE_CROSS[@]}" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DXZ_TOOL_XZ=OFF \
+        -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF -DXZ_TOOL_LZMAINFO=OFF -DXZ_TOOL_SCRIPTS=OFF -DXZ_DOXYGEN=OFF -DXZ_NLS=OFF
+    cmake --build "$W/xz/build" -j"$JOBS" && cmake --install "$W/xz/build"
+fi
+if [ ! -f "$P/lib/libarchive.so" ]; then
+    unpack libarchive-3.8.11.tar.xz libarchive
+    cmake -S "$W/libarchive" -B "$W/libarchive/build" -G Ninja "${CMAKE_CROSS[@]}" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$P" -DBUILD_SHARED_LIBS=ON \
+        -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF -DENABLE_TEST=OFF \
+        -DENABLE_ZLIB=ON -DENABLE_LZMA=ON -DENABLE_BZip2=OFF -DENABLE_LZ4=OFF -DENABLE_ZSTD=OFF -DENABLE_LZO=OFF \
+        -DENABLE_LIBB2=OFF -DENABLE_OPENSSL=OFF -DENABLE_NETTLE=OFF -DENABLE_MBEDTLS=OFF -DENABLE_LIBXML2=OFF \
+        -DENABLE_EXPAT=OFF -DENABLE_ICONV=OFF -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_PCREPOSIX=OFF \
+        -DENABLE_PCRE2POSIX=OFF -DENABLE_LIBGCC=OFF
+    cmake --build "$W/libarchive/build" -j"$JOBS" && cmake --install "$W/libarchive/build"
 fi
 
 if [ ! -f "$P/lib/libSDL3.so" ]; then
