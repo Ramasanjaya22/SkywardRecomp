@@ -12,6 +12,7 @@
 #include "imgui_internal.h"  // (SetFocusID, NavCursorVisible)
 #include "option_rows.h"
 #include "palette.h"
+#include "shell.h"
 
 extern "C" {
 #include "../input_bind.h"
@@ -174,10 +175,11 @@ static void keyboard_map(float scale) {
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("Lit keys are bound: click one to rebind it. Hover a key to see what it does.");
     ImGui::PopTextWrapPos();
-    const float h = 27 * scale;
-    float w = (ImGui::GetContentRegionAvail().x - 11 * 3 * scale) / 12;
-    float wmax = 27 * scale, wmin = ImGui::CalcTextSize("Lft").x + 4 * scale;
+    const float h = 40 * scale;
+    float w = (ImGui::GetContentRegionAvail().x - 11 * 4 * scale) / 12;
+    float wmin = ImGui::CalcTextSize("Cap").x + 8 * scale, wmax = 56 * scale;
     w = w > wmax ? wmax : w < wmin ? wmin : w;
+    ImGui::PushFont(g_ui_caption ? g_ui_caption : ImGui::GetFont());
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * scale);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
     ImGui::PushStyleColor(ImGuiCol_Border, PAL_HAIRLINE);
@@ -210,6 +212,7 @@ static void keyboard_map(float scale) {
     }
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
+    ImGui::PopFont();
     // (a key bound to something this layout doesn't draw - F-keys, the right Shift - would otherwise be invisible)
     int hidden = 0;
     for (int sl = 0; sl < BIND_KEY_COUNT; sl++) hidden += !onmap[sl] && g_bind_key[sl] > 0;
@@ -330,6 +333,48 @@ static void configure_inputs(float scale) {
 
 // Calibrate sticks (#25): the same deadzone and outer-range rows as the tab, "Set neutral center" / "Reset stick
 // calibration", and a live 2D preview of both sticks (raw position, filtered position, deadzone and outer rings).
+// Both sticks as rings: deadzone, outer range, and - while a controller is connected - the live raw and filtered points
+static void stick_preview(float scale) {
+    int32_t raw[4] = {0}, out[4] = {0};
+    bool live = input_raw_sticks(raw, out);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float sz = ImMin((ImGui::GetContentRegionAvail().x - 12 * scale) * 0.5f, 140 * scale);
+    if (sz < 40 * scale) sz = 40 * scale;
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(sz, sz));
+    ImGui::SameLine(0, 12 * scale);
+    ImVec2 p1 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(sz, sz));
+    const float inner[2] = {g_settings.lstick_deadzone, g_settings.rstick_deadzone};
+    const char *const names[2] = {"Left", "Right"};
+    for (int s = 0; s < 2; s++) {
+        ImVec2 p = s ? p1 : p0, c(p.x + sz / 2, p.y + sz / 2);
+        float R = sz / 2 - 2 * scale;
+        dl->AddCircle(c, R, PAL_HAIRLINE, 0, 1.5f * scale);
+        dl->AddCircle(c, R * g_settings.stick_outer_range, PAL_ACCENT_A(90), 0, 1.2f * scale);
+        dl->AddCircle(c, R * inner[s], PAL_TEXT2, 0, 1.2f * scale);
+        dl->AddLine(ImVec2(c.x - R, c.y), ImVec2(c.x + R, c.y), PAL_WHITE_A(30));
+        dl->AddLine(ImVec2(c.x, c.y - R), ImVec2(c.x, c.y + R), PAL_WHITE_A(30));
+        if (live) {
+            ImVec2 rp(c.x + raw[s * 2] / 32767.0f * R, c.y - raw[s * 2 + 1] / 32767.0f * R);
+            ImVec2 op(c.x + out[s * 2] / 32767.0f * R, c.y - out[s * 2 + 1] / 32767.0f * R);
+            dl->AddCircleFilled(rp, 3 * scale, PAL_WHITE_A(120));
+            dl->AddCircleFilled(op, 4 * scale, PAL_OK);
+        }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + sz + 2 * scale));
+    if (!live) {
+        ImGui::TextDisabled("Connect a controller and move a stick to see it here.");
+    } else {
+        ImGui::TextDisabled("%s  raw %d / %d", names[0], raw[0], raw[1]);
+        ImGui::SameLine(sz + 12 * scale);
+        ImGui::TextDisabled("%s  raw %d / %d", names[1], raw[2], raw[3]);
+        ImGui::TextDisabled("%s  out %d / %d", names[0], out[0], out[1]);
+        ImGui::SameLine(sz + 12 * scale);
+        ImGui::TextDisabled("%s  out %d / %d", names[1], out[2], out[3]);
+    }
+}
+
 static void calibrate_sticks(float scale) {
     static char msg[64];
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
@@ -365,41 +410,7 @@ static void calibrate_sticks(float scale) {
     }
     if (msg[0]) ImGui::TextDisabled("%s", msg);
     opt_split();
-    int32_t raw[4] = {0}, out[4] = {0};
-    if (!input_raw_sticks(raw, out)) {
-        ImGui::TextDisabled("Connect a controller to preview the sticks.");
-    } else {
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        float sz = ImMin((ImGui::GetContentRegionAvail().x - 12 * scale) * 0.5f, 140 * scale);
-        if (sz < 40 * scale) sz = 40 * scale;
-        ImVec2 p0 = ImGui::GetCursorScreenPos();
-        ImGui::Dummy(ImVec2(sz, sz));
-        ImGui::SameLine(0, 12 * scale);
-        ImVec2 p1 = ImGui::GetCursorScreenPos();
-        ImGui::Dummy(ImVec2(sz, sz));
-        const float inner[2] = {g_settings.lstick_deadzone, g_settings.rstick_deadzone};
-        const char *const names[2] = {"Left", "Right"};
-        for (int s = 0; s < 2; s++) {
-            ImVec2 p = s ? p1 : p0, c(p.x + sz / 2, p.y + sz / 2);
-            float R = sz / 2 - 2 * scale;
-            dl->AddCircle(c, R, PAL_HAIRLINE, 0, 1.5f * scale);
-            dl->AddCircle(c, R * g_settings.stick_outer_range, PAL_ACCENT_A(90), 0, 1.2f * scale);
-            dl->AddCircleFilled(c, R * inner[s], PAL_WHITE_A(25));
-            dl->AddLine(ImVec2(c.x - R, c.y), ImVec2(c.x + R, c.y), PAL_WHITE_A(30));
-            dl->AddLine(ImVec2(c.x, c.y - R), ImVec2(c.x, c.y + R), PAL_WHITE_A(30));
-            ImVec2 rp(c.x + raw[s * 2] / 32767.0f * R, c.y - raw[s * 2 + 1] / 32767.0f * R);
-            ImVec2 op(c.x + out[s * 2] / 32767.0f * R, c.y - out[s * 2 + 1] / 32767.0f * R);
-            dl->AddCircleFilled(rp, 3 * scale, PAL_WHITE_A(120));
-            dl->AddCircleFilled(op, 4 * scale, PAL_OK);
-        }
-        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + sz + 2 * scale));
-        ImGui::TextDisabled("%s  raw %d / %d", names[0], raw[0], raw[1]);
-        ImGui::SameLine(sz + 12 * scale);
-        ImGui::TextDisabled("%s  raw %d / %d", names[1], raw[2], raw[3]);
-        ImGui::TextDisabled("%s  out %d / %d", names[0], out[0], out[1]);
-        ImGui::SameLine(sz + 12 * scale);
-        ImGui::TextDisabled("%s  out %d / %d", names[1], out[2], out[3]);
-    }
+    stick_preview(scale);
     opt_split_end();
 }
 
@@ -512,6 +523,7 @@ extern "C" void controls_tab_draw(float scale) {
                  g_settings.lstick_deadzone * 100.0f, g_settings.rstick_deadzone * 100.0f,
                  g_settings.stick_outer_range * 100.0f);
         if (opt_link("Stick deadzones", d)) g_sub = SUB_CALIBRATE;
+        stick_preview(scale);
     }
     {   // Motion controls (SKY-64): a gyro pad's swings become sword swings
         char d[320];

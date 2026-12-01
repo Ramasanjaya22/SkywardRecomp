@@ -1450,9 +1450,8 @@ void mods_tab_draw(float sc) {
             const ModsJobUi &j = snap.jobs[i];
             if (j.finished) continue;
             float frac = j.total ? (float)((double)j.done / (double)j.total) : 0.0f;
-            ImGui::Text("%s — %s", j.title, j.status);
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 220 * sc);
-            ImGui::ProgressBar(frac, ImVec2(140 * sc, 12 * sc), j.total ? "" : j.status);
+            ImGui::Text("%s  %s", j.title, j.status);
+            ImGui::ProgressBar(frac, ImVec2(-1, 12 * sc), j.total ? "" : j.status);
         }
         if (ImGui::Button("Cancel installs##mods")) mods_manager_cancel();
         ImGui::PopFont();
@@ -1540,8 +1539,8 @@ void mods_tab_draw(float sc) {
                                          ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthFixed, 132 * sc);
             ImGui::TableSetupColumn("Mod", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 150 * sc);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 112 * sc);
+            ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 130 * sc);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 170 * sc);
             ImGui::TableHeadersRow();
             for (int k = first; k < last; k++) {
                 const ModsUiItem &m = snap.browse[hits[k]];
