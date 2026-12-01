@@ -119,7 +119,10 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
     static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
     const char **rows = upper ? rows_u : rows_l;
-    float k = 70 * scale;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, PAL_HAIRLINE);
+    float k = 40 * scale;
     for (int row = 0; row < 4; row++) {
         for (int i = 0; rows[row][i]; i++) {
             if (i) ImGui::SameLine();
@@ -140,6 +143,8 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     if (ImGui::Button("Cancel", ImVec2(k * 2, k))) r = -1;
     ImGui::SameLine();
     if (ImGui::Button("OK", ImVec2(k * 2, k))) r = 1;
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
     ImGui::TextDisabled("%s  type      %s  delete      %s  OK      (%d / %d)", ui_pad_confirm_label(), ui_pad_back_label(),
                         ui_pad_start_label(), len, max_chars);
     return r;
