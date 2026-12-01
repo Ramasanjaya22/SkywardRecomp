@@ -53,7 +53,7 @@ jobs:
           update: true
           # pacboy has no CLANGARM64 prefix; use the full package names.
           install: >-
-            make git python pkgconf nasm curl tar xz unzip zip
+            make git python pkgconf nasm curl tar xz unzip zip diffutils
             mingw-w64-clang-aarch64-clang
             mingw-w64-clang-aarch64-lld
             mingw-w64-clang-aarch64-sdl3
