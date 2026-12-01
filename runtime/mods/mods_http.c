@@ -200,8 +200,10 @@ static bool apple_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink si
     if (!stream) { snprintf(err, err_size, "the download couldn't start"); return false; }
     CFBooleanRef yes = kCFBooleanTrue;
     CFReadStreamSetProperty(stream, kCFStreamPropertyHTTPShouldAutoredirect, yes);
+    // kCFStreamPropertyReadTimeout lives in CFSocketStream.h, which the public CFNetwork umbrella does not export; the
+    // stream compares property keys by string value, so its literal name reaches the same handler.
     CFNumberRef ms = CFNumberCreate(NULL, kCFNumberSInt32Type, &opts->timeout_ms);
-    CFReadStreamSetProperty(stream, kCFStreamPropertyReadTimeout, ms);
+    CFReadStreamSetProperty(stream, CFSTR("kCFStreamPropertyReadTimeout"), ms);
     CFRelease(ms);
     if (!CFReadStreamOpen(stream)) {
         snprintf(err, err_size, "the download couldn't connect");
