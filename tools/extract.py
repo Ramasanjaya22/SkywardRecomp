@@ -104,6 +104,7 @@ def container_entries(f, size):
     # the header sits at 0 (usual image) or behind the key area; its root HFS0 offset is relative to the header start
     base = next((p for p in (0, GAMECARD_PREFIX) if size >= p + GAMECARD_HEAD + 4 and read_at(f, p + GAMECARD_HEAD, 4) == b'HEAD'), None)
     if base is not None:
+        require(size >= base + GAMECARD_HEAD + GAMECARD_ROOT_FIELD + 8, 'Truncated cartridge image (.xci)')
         root_at = base + struct.unpack('<Q', read_at(f, base + GAMECARD_HEAD + GAMECARD_ROOT_FIELD, 8))[0]
         require(root_at + 0x10 <= size, 'Truncated cartridge image (.xci)')
         root = partition_entries(f, root_at, size, magic=b'HFS0', stride=0x40)

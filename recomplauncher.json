@@ -161,6 +161,7 @@
   "folders": {
     "game": [{ "path": "{data}/extracted" }],
     "saves": [{ "path": "{data}/save" }],
+    "mods": [{ "path": "{data}/mods" }],
     "logs": [
       { "path": "{data}", "if": "{data}/skywardrecomp.log" },
       { "path": "{install}" }
@@ -168,6 +169,7 @@
   },
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your save slots.", "open": "saves" },
+    { "id": "mods", "label": "Mods", "help": "Drop texture packs and romfs mods here, or manage them in the game's Mods page.", "open": "mods" },
     { "id": "logs", "label": "Logs", "help": "skywardrecomp.log is the latest run.", "open": "logs" }
   ]
 }
