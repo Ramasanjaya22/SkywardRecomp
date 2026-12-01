@@ -78,7 +78,8 @@ def main():
         assert code == 0, out
         assert (staging / 'romfs' / 'test.txt').read_bytes() == content
 
-        # One volume on its own, or a set with a part missing, is refused whole and leaves nothing behind.
+        # One volume on its own, or a set with a part missing, is refused whole and leaves nothing behind. The size
+        # check in arch_safe.c (entry size vs bytes written) refuses the lone volume on every libarchive version.
         staging = work / 'one-out'
         code, out = run(exe, parts[0], staging, 1 << 20, 100)
         assert code == 1 and out, out

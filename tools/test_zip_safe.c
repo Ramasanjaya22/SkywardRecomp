@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>  // unlink, rmdir
 
 // The production binary links runtime/platform/*.c for this; the test only needs the tree gone afterwards so it
 // can assert that a refused extraction left nothing behind.

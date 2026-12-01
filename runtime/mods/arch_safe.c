@@ -181,6 +181,8 @@ bool arch_safe_extract(const char *path, const char *staging_dir, const ZipSafeL
         }
         char buf[IO_CHUNK];
         bool bad = false;
+        uint64_t written = 0;
+        int64_t want = archive_entry_size(e);  // (>= 0 when the header states it: a lone rar volume would end early)
         for (;;) {
             la_ssize_t got = archive_read_data(a, buf, sizeof buf);
             if (got == 0) break;
@@ -195,11 +197,16 @@ bool arch_safe_extract(const char *path, const char *staging_dir, const ZipSafeL
                 break;
             }
             expanded += (uint64_t)got;
+            written += (uint64_t)got;
             if (fwrite(buf, 1, (size_t)got, f) != (size_t)got) {
                 why = "the extracted files couldn't be written";
                 bad = true;
                 break;
             }
+        }
+        if (!bad && want >= 0 && written != (uint64_t)want) {
+            why = "the archive is damaged";  // shorter than its own header says: a multi-part set with a part missing
+            bad = true;
         }
         if (fclose(f) && !bad) {
             why = "the extracted files couldn't be written";
