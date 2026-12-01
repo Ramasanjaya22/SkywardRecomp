@@ -5,7 +5,9 @@ FROM docker.io/library/ubuntu:24.04
 ARG DEBIAN_FRONTEND=noninteractive
 ARG SDL_VERSION=3.4.16
 ARG SDL_SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# (retry: a CI runner's apt mirror drops index files a few times a day, which failed whole image builds)
+RUN apt_r() { for i in 1 2 3 4 5; do "$@" && return 0; sleep 20; done; return 1; }; \
+    apt_r apt-get update && apt_r apt-get install -y --no-install-recommends \
         ca-certificates curl git python3 python3-venv \
         clang libclang-rt-dev lld make pkg-config cmake ninja-build \
         libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libvulkan-dev libshaderc-dev libarchive-dev libcurl4-openssl-dev \
