@@ -41,7 +41,15 @@ cp -R "$ZIG" "$C/Resources/zig"
 mkdir "$C/Resources/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
    "$C/Resources/gamelib-src/"
-cp docs/icon/icon.icns "$C/Resources/icon.icns"
+# the Finder / Dock icon set, made from the one 1024 px PNG the repo keeps (sips and iconutil ship with macOS)
+ICONSET=$(mktemp -d)/icon.iconset
+mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+    sips -z $s $s docs/icon/icon_1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) docs/icon/icon_1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$C/Resources/icon.icns"
+rm -rf "$(dirname "$ICONSET")"
 cp docs/icon/icon_1024.png "$C/Resources/icon.png"  # (window / Dock icon at run time)
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$C/Resources/Baloo2-SemiBold.ttf"  # (start screen; OFL, README "License")
 cp third_party/fonts/Baloo2/OFL.txt "$C/Resources/Baloo2-OFL.txt"
