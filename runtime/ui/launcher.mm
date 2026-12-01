@@ -765,6 +765,10 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
     g_total = 0, g_done = 0;
     fprintf(stderr, "[launcher] extracting %s (keys: %s)\n", nsp.c_str(), keys.c_str());
     PlatProc p = plat_spawn(argv, log.c_str(), false);
+    if (!p && !strcmp(argv[0], "python")) {  // (a source checkout on Linux: python3 is the name, python often isn't)
+        argv[0] = "python3";
+        p = plat_spawn(argv, log.c_str(), false);
+    }
     if (!p) { set_job("The extractor didn't start", true, "See extract.log next to the game files."); return false; }
     int r = plat_proc_wait(p, true);
     if (r != 0 || !file_exists(g_root + "/exefs/main") || !file_exists(g_root + "/romfs.bin")) {

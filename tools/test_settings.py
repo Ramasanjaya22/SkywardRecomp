@@ -150,9 +150,11 @@ with tempfile.TemporaryDirectory() as directory:
             assert f'language = {expected}\n' in saved
             assert 'rando_' not in saved, saved
             count += 1
-    # the upscaler's default follows the GPU until the player picks one (settings_resolve_defaults)
+    # the upscaler's default follows the GPU until the player picks one (settings_resolve_defaults). Each OS has its
+    # own sharp upscaler (UPSCALE_SHARP): MetalFX on macOS, FSR 1 elsewhere; the other name is not an upscaler there.
+    sharp = 'metalfx' if sys.platform == 'darwin' else 'fsr1'
     for lines, mode in [(['upscaler = auto'], 'upscaler-auto'), (['volume = 1'], 'upscaler-auto'),
-                        (['upscaler = fsr1'], 'upscaler-chosen'), (['upscaler = metalfx'], 'upscaler-chosen')]:
+                        ([f'upscaler = {sharp}'], 'upscaler-chosen')]:
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
         subprocess.run([str(exe), mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
