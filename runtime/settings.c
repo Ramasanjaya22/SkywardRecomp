@@ -245,7 +245,8 @@ void settings_load(void) {
             if (g_settings.res_auto) { g_settings.res_mode = g_default_res_mode; continue; }
             g_settings.res_mode = !strcmp(val, "dynamic") ? RES_DYNAMIC : (!strcmp(val, "75%") || !strcmp(val, "67%")) ? RES_Q75 :
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
-                                  (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
+                                  (n >= 1 && n <= 2) ? n : (n >= 3 && n <= 8) ? 2 : RES_MATCH;  // (3x/4x hidden: not optimised yet; 5x-8x were removed)
+            if (n >= 3 && n <= 8) LOG("[settings] resolution %dx -> 2x (3x and 4x are hidden for now)\n", n);
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
