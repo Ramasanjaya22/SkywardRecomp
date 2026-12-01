@@ -1436,17 +1436,24 @@ void backend_clear_window(void) {
     if (g_vk.dev && vk_frame_begin(black)) vk_frame_end(NULL);
 }
 
+static bool rel;
 static void mouse_mode_sync(void) {  // relative mouse mode while the mouse steers the game (runtime/hle/input.c)
-    static bool rel;
     bool want = input_mouse_captured();
     if (want != rel && SDL_SetWindowRelativeMouseMode(window, want)) rel = want;  // (a failed call retries next poll)
+}
+
+// The game is going down (reboot / back to the start screen): the start screen needs a free, visible pointer, but the
+// game may have left the mouse captured (relative mode) and the cursor hidden (pad / key play).
+static void mouse_release(void) {
+    if (rel && SDL_SetWindowRelativeMouseMode(window, false)) rel = false;
+    input_cursor_show();
 }
 
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
     for (;;) {
-        if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        if (rt_reboot_requested()) { mouse_release(); return rt_reboot_requested(); }  // (runtime/main.c tears the game down)
         SDL_Event e;
         while (SDL_WaitEventTimeout(&e, 16)) {
             mouse_mode_sync();  // (also here: a steady stream of mouse motion keeps the loop out of the timeout)
