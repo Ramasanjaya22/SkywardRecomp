@@ -61,6 +61,7 @@ extern "C" {
 
 #include <cstdio>
 bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on Configure inputs
+const char *support_kofi_url(void);  // ui/support.mm: the donation page the Home screen's Support button opens
 void ui_window_init(void);
 SDL_Window *ui_window(void);
 #ifdef __APPLE__
@@ -3667,6 +3668,21 @@ extern "C" void launcher_run(const char *root) {
                 float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
                 ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
                 text(ImVec2(right - vsz.x, y), vs, IM_COL32(255, 255, 255, 255), ver.c_str(), false);
+                // Support (Ko-fi) right under the version: the screen every player lands on, one click from paying
+                const char *sl = "SUPPORT";
+                float ss = fs * 0.95f;
+                ImVec2 slsz = font->CalcTextSizeA(ss, FLT_MAX, 0, sl);
+                float bw = slsz.x + 32 * s, bh = ss + 14 * s;
+                ImVec2 bp(right - bw, y + vsz.y + 10 * s), bp1(bp.x + bw, bp.y + bh);
+                ImGui::SetCursorScreenPos(bp);
+                bool sclick = ImGui::InvisibleButton("support_home", ImVec2(bw, bh));
+                bool shover = ImGui::IsItemHovered();
+                dl->AddRectFilled(bp, bp1, shover ? PAL_SKY_HI : PAL_SKY, 8 * s);
+                dl->AddRect(bp, bp1, PAL_ACCENT_A(shover ? 220 : 120), 8 * s, 0, 1.2f * s);
+                dl->AddText(font, ss, ImVec2(bp.x + (bw - slsz.x) * 0.5f, bp.y + (bh - slsz.y) * 0.5f),
+                            IM_COL32(255, 255, 255, 255), sl);
+                if (shover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                if (sclick) SDL_OpenURL(support_kofi_url());
                 pthread_mutex_lock(&g_update_lock);
                 std::string upd = g_update_tag;
                 pthread_mutex_unlock(&g_update_lock);
@@ -3675,7 +3691,7 @@ extern "C" void launcher_run(const char *root) {
                     std::string pre = "Update available!  ", link = "DOWNLOAD " + tag_label(upd, false) + arrow;
                     float wp = font->CalcTextSizeA(fs, FLT_MAX, 0, pre.c_str()).x;
                     ImVec2 lsz = font->CalcTextSizeA(fs, FLT_MAX, 0, link.c_str());
-                    ImVec2 lp(right - lsz.x, y + vsz.y + 2 * s);
+                    ImVec2 lp(right - lsz.x, bp1.y + 8 * s);
                     text(ImVec2(lp.x - wp, lp.y), fs, IM_COL32(200, 214, 250, 255), pre.c_str(), false);
                     ImGui::SetCursorScreenPos(lp);
                     bool click = ImGui::InvisibleButton("update", lsz);

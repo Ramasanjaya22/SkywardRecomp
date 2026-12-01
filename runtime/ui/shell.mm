@@ -198,6 +198,12 @@ static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
         dl->AddLine(ImVec2(c.x - r * 0.7f, c.y + r * 0.7f), ImVec2(c.x + r * 0.25f, c.y - r * 0.25f), col, t * 1.4f);
         dl->AddCircle(ImVec2(c.x + r * 0.45f, c.y - r * 0.45f), r * 0.35f, col, 0, t * 1.3f);
         break;
+    case SHELL_ICON_HEART:  // two lobes and a point
+        dl->AddCircleFilled(ImVec2(c.x - r * 0.38f, c.y - r * 0.22f), r * 0.42f, col);
+        dl->AddCircleFilled(ImVec2(c.x + r * 0.38f, c.y - r * 0.22f), r * 0.42f, col);
+        dl->AddTriangleFilled(ImVec2(c.x - r * 0.78f, c.y), ImVec2(c.x + r * 0.78f, c.y),
+                              ImVec2(c.x, c.y + r * 0.85f), col);
+        break;
     }
 }
 

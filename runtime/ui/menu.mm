@@ -46,6 +46,7 @@ extern "C" void difficulty_draw(float scale);  // difficulty.mm
 extern "C" void cheats_draw(float scale);  // cheats.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
 void build_page(float scale);  // build_page.mm (start screen only)
+void support_draw(float scale);  // support.mm (start screen only)
 bool input_free_cam_active(void);  // runtime/hle/input.c
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -803,7 +804,10 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
     add_page(surface, "mods", "Mods", SHELL_ICON_MOD, mods_tab_draw, 0, 11);
     if (in_game) add_page(surface, "quit", "Quit", SHELL_ICON_EXIT, page_quit, 0, 9);
-    else add_page(surface, "build", "Build", SHELL_ICON_WRENCH, build_page, 0, 12);
+    else {
+        add_page(surface, "build", "Build", SHELL_ICON_WRENCH, build_page, 0, 12);
+        add_page(surface, "support", "Support", SHELL_ICON_HEART, support_draw, 0, 13);
+    }
     int n = 0;
     const ShellPage *pages = shell_pages(surface, &n);
     if (s_want_first_page && n) shell_select(surface, pages[0].id);
