@@ -1,4 +1,4 @@
-// Staging -> installed mod mapper. The runtime already reads <data>/mods/<name>/romfs and <data>/textures; this file
+// Staging -> installed mod mapper. A mod is an Eden/yuzu pack at <data>/load/01002DA013484000/<name>/romfs (texture packs go to <data>/textures); this file
 // only places files there, records what it placed in a manifest, and can undo or disable that placement.
 #include "mods_install.h"
 
@@ -17,6 +17,54 @@
 #define MAX_COPY_BYTES (8ull << 30)
 #define MAX_COPY_FILES 100000
 #define MAX_TEXTURES 4096
+
+static bool is_file(const char *p);
+
+#define MOD_LOAD_DIR "load/01002DA013484000"
+#define MOD_ORDER_MAX 128
+
+static void mod_dir(const char *root, const char *name, int off, char *out, size_t n) {
+    snprintf(out, n, "%s/" MOD_LOAD_DIR "/%s%s", root, off ? "off_" : "", name);
+}
+
+static void walk_paths(const char *base, const char *rel, FILE *f, int depth, int *count) {
+    if (depth > 16 || *count >= 4096) return;
+    char dir[P];
+    snprintf(dir, sizeof dir, "%s/%s", base, rel);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && *count < 4096) {
+        if (e->d_name[0] == '.') continue;
+        char child[P], next[P];
+        snprintf(child, sizeof child, "%s/%s", dir, e->d_name);
+        snprintf(next, sizeof next, "%s%s%s", rel, *rel ? "/" : "", e->d_name);
+        struct stat sb;
+        if (stat(child, &sb)) continue;
+        if (S_ISDIR(sb.st_mode)) walk_paths(base, next, f, depth + 1, count);
+        else if (S_ISREG(sb.st_mode)) fprintf(f, "%s\n", next), (*count)++;
+    }
+    closedir(d);
+}
+
+static void record_files(const char *root, const char *name) {
+    char side[P], dir[P], romfs[P];
+    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
+    mod_dir(root, name, 0, dir, sizeof dir);
+    snprintf(romfs, sizeof romfs, "%s/romfs", dir);
+    FILE *f = fopen(side, "wb");
+    if (!f) return;
+    int count = 0;
+    walk_paths(romfs, "", f, 0, &count);
+    fclose(f);
+}
+
+static bool has_files_sidecar(const char *root, const char *name) {
+    char side[P];
+    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
+    return is_file(side);
+}
+
 
 #ifdef _WIN32
 #define MKDIR(path) mkdir(path, 0755)  // platform/win_compat.h maps this to _mkdir
@@ -327,7 +375,10 @@ bool mods_installed_load(const char *root, ModsInstalledList *out) {
         if (e->d_name[0] == '.') continue;
         char path[P];
         join(path, sizeof path, dir, e->d_name);
-        if (is_file(path)) load_one(path, out);
+        if (is_file(path) && load_one(path, out)) {
+            ModsInstalled *m = &out->items[out->n - 1];
+            if (m->type == MODS_TYPE_ROMFS && !has_files_sidecar(root, m->name)) record_files(root, m->name);
+        }
     }
     closedir(d);
     return true;
@@ -337,6 +388,25 @@ void mods_installed_free(ModsInstalledList *l) {
     if (!l) return;
     free(l->items);
     l->items = NULL, l->n = l->cap = 0;
+}
+
+static bool find_named_dir(const char *dir, const char *want, int depth, char *out, size_t n) {
+    if (depth > 16) return false;
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *e;
+    while (!found && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char p[P];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        struct stat sb;
+        if (stat(p, &sb) || !S_ISDIR(sb.st_mode)) continue;
+        if (!strcasecmp(e->d_name, want)) { snprintf(out, n, "%s", p); found = true; }
+        else found = find_named_dir(p, want, depth + 1, out, n);
+    }
+    closedir(d);
+    return found;
 }
 
 bool mods_install_from_staging(const char *root, const char *staging, const char *title, int source_id, int file_id,
@@ -368,15 +438,21 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
     int files = 0;
     if (romfs_source(staging, src, sizeof src)) {
         m.type = MODS_TYPE_ROMFS;
-        snprintf(target, sizeof target, "%s/mods/%s/romfs", root, m.name);
+        mod_dir(root, m.name, 0, target, sizeof target);
+        strncat(target, "/romfs", sizeof target - strlen(target) - 1);
         if (!copy_tree(src, target, &total, &files, 0, err, err_size) || !files) {
             char parent[P];
-            snprintf(parent, sizeof parent, "%s/mods/%s", root, m.name);
+            mod_dir(root, m.name, 0, parent, sizeof parent);
             plat_remove_tree(parent);
             if (err && err_size && !err[0]) snprintf(err, err_size, "this mod has no files the launcher can use");
             return false;
         }
     } else {
+        char exefs[P];
+        if (find_named_dir(staging, "exefs", 0, exefs, sizeof exefs)) {
+            if (err && err_size) snprintf(err, err_size, "this mod patches game code (exefs); SkywardRecomp can't apply those");
+            return false;
+        }
         Names names = {NULL, 0, 0};
         if (!collect_textures(staging, &names, 0) || !names.count) {
             free(names.items);
@@ -424,7 +500,7 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
     if (!write_manifest(root, &m)) {
         if (m.type == MODS_TYPE_ROMFS) {
             char parent[P];
-            snprintf(parent, sizeof parent, "%s/mods/%s", root, m.name);
+            mod_dir(root, m.name, 0, parent, sizeof parent);
             plat_remove_tree(parent);
         } else {
             char *p = m.files;
@@ -503,8 +579,8 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
     bool ok;
     if (m.type == MODS_TYPE_ROMFS) {
         char on[P], off[P];
-        snprintf(on, sizeof on, "%s/mods/%s", root, m.name);
-        snprintf(off, sizeof off, "%s/mods/off_%s", root, m.name);
+        mod_dir(root, m.name, 0, on, sizeof on);
+        mod_dir(root, m.name, 1, off, sizeof off);
         ok = rename(enabled ? off : on, enabled ? on : off) == 0;
     } else ok = move_textures(root, &m, enabled);
     if (!ok) {
@@ -529,10 +605,12 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
     }
     if (m.type == MODS_TYPE_ROMFS) {
         char p[P];
-        snprintf(p, sizeof p, "%s/mods/%s", root, m.name);
+        mod_dir(root, m.name, 0, p, sizeof p);
         plat_remove_tree(p);
-        snprintf(p, sizeof p, "%s/mods/off_%s", root, m.name);
+        mod_dir(root, m.name, 1, p, sizeof p);
         plat_remove_tree(p);
+        snprintf(p, sizeof p, "%s/mods/manifests/%s.files", root, m.name);
+        remove(p);
     } else {
         char filebuf[sizeof m.files];
         snprintf(filebuf, sizeof filebuf, "%s", m.files);
@@ -555,4 +633,128 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         return false;
     }
     return true;
+}
+
+void mods_installed_dir(const char *root, const char *name, char *out, size_t n) {
+    if (out && n) mod_dir(root && *root ? root : ".", name, 0, out, n);
+}
+
+static bool load_sidecar(const char *root, const char *name, char *buf, size_t cap) {
+    char side[P];
+    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
+    FILE *f = fopen(side, "rb");
+    if (!f) return false;
+    size_t got = fread(buf, 1, cap - 1, f);
+    fclose(f);
+    buf[got] = 0;
+    return got > 0;
+}
+
+static int order_index(char names[][128], int n, const char *name);
+static bool load_sidecar(const char *root, const char *name, char *buf, size_t cap);
+
+bool mods_conflicts(const char *root, ModsConflicts *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    ModsInstalledList list = {0};
+    mods_installed_load(root, &list);
+    int n = list.n < MODS_CONFLICT_MAX_MODS ? list.n : MODS_CONFLICT_MAX_MODS;
+    char order[MOD_ORDER_MAX][128];
+    int on = 0;
+    char order_path[P], line[256];
+    snprintf(order_path, sizeof order_path, "%s/mods/order.txt", root);
+    FILE *of = fopen(order_path, "rb");
+    if (of) {
+        while (fgets(line, sizeof line, of) && on < MOD_ORDER_MAX) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (*line) snprintf(order[on++], 128, "%s", line);
+        }
+        fclose(of);
+    }
+    int idx[MODS_CONFLICT_MAX_MODS];
+    for (int i = 0; i < n; i++) idx[i] = i;
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++) {
+            int ri = order_index(order, on, list.items[idx[i]].name);
+            int rj = order_index(order, on, list.items[idx[j]].name);
+            if (ri < 0) ri = on;
+            if (rj < 0) rj = on;
+            if (rj < ri || (rj == ri && strcmp(list.items[idx[j]].name, list.items[idx[i]].name) < 0)) {
+                int tmp = idx[i];
+                idx[i] = idx[j];
+                idx[j] = tmp;
+            }
+        }
+    out->mods_n = n;
+    for (int k = 0; k < n; k++) {
+        int i = idx[k];
+        snprintf(out->mods[k].name, sizeof out->mods[k].name, "%s", list.items[i].name);
+        if (!list.items[i].enabled) continue;
+        char buf[16384];
+        if (!load_sidecar(root, list.items[i].name, buf, sizeof buf)) continue;
+        for (char *path = strtok(buf, "\n"); path; path = strtok(NULL, "\n")) {
+            int owner = -1;
+            for (int q = 0; q < out->paths_n; q++)
+                if (!strcmp(out->paths[q].path, path)) { owner = q; break; }
+            if (owner < 0) {
+                if (out->paths_n < 64) {
+                    ModsConflictPath *pp = &out->paths[out->paths_n];
+                    snprintf(pp->path, sizeof pp->path, "%s", path);
+                    snprintf(pp->winner, sizeof pp->winner, "%s", list.items[i].name);
+                    pp->loser[0] = 0;
+                    out->paths_n++;
+                }
+            } else {
+                ModsConflictPath *pp = &out->paths[owner];
+                out->mods[k].loses++;
+                for (int w = 0; w < n; w++)
+                    if (!strcmp(out->mods[w].name, pp->winner)) out->mods[w].wins++;
+                if (!pp->loser[0]) snprintf(pp->loser, sizeof pp->loser, "%s", list.items[i].name);
+            }
+        }
+    }
+    mods_installed_free(&list);
+    return true;
+}
+
+static int order_index(char names[][128], int n, const char *name) {
+    for (int i = 0; i < n; i++)
+        if (!strcmp(names[i], name)) return i;
+    return -1;
+}
+
+bool mods_order_move(const char *root, const char *name, int dir) {
+    ModsInstalledList list = {0};
+    mods_installed_load(root, &list);
+    int n = list.n < MOD_ORDER_MAX ? list.n : MOD_ORDER_MAX;
+    char names[MOD_ORDER_MAX][128];
+    int have = 0;
+    char order_path[P], line[256];
+    snprintf(order_path, sizeof order_path, "%s/mods/order.txt", root);
+    FILE *f = fopen(order_path, "rb");
+    if (f) {
+        while (fgets(line, sizeof line, f) && have < n) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (*line) snprintf(names[have++], 128, "%s", line);
+        }
+        fclose(f);
+    }
+    for (int i = 0; i < n; i++)
+        if (order_index(names, have, list.items[i].name) < 0 && have < n)
+            snprintf(names[have++], 128, "%s", list.items[i].name);
+    int at = order_index(names, have, name);
+    int to = at + (dir < 0 ? -1 : 1);
+    if (at < 0 || to < 0 || to >= have) { mods_installed_free(&list); return false; }
+    char tmp[128];
+    snprintf(tmp, sizeof tmp, "%s", names[at]);
+    snprintf(names[at], sizeof names[at], "%s", names[to]);
+    snprintf(names[to], sizeof names[to], "%s", tmp);
+    f = fopen(order_path, "wb");
+    bool ok = f != NULL;
+    if (f) {
+        for (int i = 0; i < have; i++) fprintf(f, "%s\n", names[i]);
+        fclose(f);
+    }
+    mods_installed_free(&list);
+    return ok;
 }

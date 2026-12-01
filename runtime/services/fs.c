@@ -380,36 +380,81 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
 // A randomizer seed's files come before all mods. LARECOMP_NO_MODS=1: none.
 static char **g_mod_roots;
 static int g_mod_n = -1;
-static int mod_name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+typedef struct { char name[128]; char root[1400]; } ModRoot;
+static char g_order_names[128][128];
+static int g_order_n;
+static int order_rank(const char *name) {
+    for (int i = 0; i < g_order_n; i++)
+        if (!strcmp(g_order_names[i], name)) return i;
+    return g_order_n;
+}
+static int mod_root_cmp(const void *a, const void *b) {
+    const ModRoot *x = (const ModRoot *)a, *y = (const ModRoot *)b;
+    int rx = order_rank(x->name), ry = order_rank(y->name);
+    if (rx != ry) return rx < ry ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+static void read_order(const char *root) {
+    g_order_n = 0;
+    char p[1100];
+    snprintf(p, sizeof p, "%s/mods/order.txt", root);
+    FILE *f = fopen(p, "rb");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f) && g_order_n < 128) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (*line) snprintf(g_order_names[g_order_n++], 128, "%s", line);
+    }
+    fclose(f);
+}
+static void add_root(ModRoot *roots, int *n, int *cap, const char *name, const char *sub, const char *dir) {
+    for (int i = 0; i < *n; i++)
+        if (!strcmp(roots[i].name, name)) return;
+    for (int s = 0; s < 2; s++) {
+        char p[1400];
+        struct stat sb;
+        snprintf(p, sizeof p, "%s/%s/%s", dir, name, s ? "atmosphere/contents/01002DA013484000/romfs" : sub);
+        if (stat(p, &sb) || !S_ISDIR(sb.st_mode)) continue;
+        if (*n == *cap) {
+            *cap = *cap ? *cap * 2 : 8;
+            roots = (ModRoot *)realloc(roots, sizeof *roots * *cap);
+        }
+        snprintf(roots[*n].name, sizeof roots[*n].name, "%s", name);
+        snprintf(roots[*n].root, sizeof roots[*n].root, "%s", p);
+        (*n)++;
+        return;
+    }
+}
 static void mods_scan(void) {
     g_mod_n = 0;
     if (getenv("LARECOMP_NO_MODS")) return;
     extern const char *rt_data_root(void);
     const char *root = rt_data_root();
-    char dir[1100];
-    snprintf(dir, sizeof dir, "%s/mods", root && *root ? root : ".");
-    DIR *d = opendir(dir);
-    if (!d) return;
-    static const char *const sub[] = {"romfs", "atmosphere/contents/01002DA013484000/romfs"};
-    int cap = 0;
-    for (struct dirent *e; (e = readdir(d));) {
-        if (e->d_name[0] == '.') continue;
-        // A mod turned off in the launcher is renamed to mods/off_<name>; skip it or the RomFS overlay would keep
-        // loading it after the toggle said it was off.
-        if (mods_name_disabled(e->d_name)) continue;
-        for (int s = 0; s < 2; s++) {
-            char p[1400];
-            struct stat sb;
-            snprintf(p, sizeof p, "%s/%s/%s", dir, e->d_name, sub[s]);
-            if (stat(p, &sb) || !S_ISDIR(sb.st_mode)) continue;
-            if (g_mod_n == cap) { cap = cap ? cap * 2 : 8; g_mod_roots = realloc(g_mod_roots, sizeof *g_mod_roots * cap); }
-            g_mod_roots[g_mod_n++] = strdup(p);
-            break;
+    char base[1100];
+    snprintf(base, sizeof base, "%s", root && *root ? root : ".");
+    read_order(base);
+    ModRoot *roots = NULL;
+    int n = 0, cap = 0;
+    char dirs[2][1200];
+    snprintf(dirs[0], sizeof dirs[0], "%s/load/01002DA013484000", base);
+    snprintf(dirs[1], sizeof dirs[1], "%s/mods", base);
+    for (int d = 0; d < 2; d++) {
+        DIR *dh = opendir(dirs[d]);
+        if (!dh) continue;
+        struct dirent *e;
+        while ((e = readdir(dh))) {
+            if (e->d_name[0] == '.') continue;
+            if (mods_name_disabled(e->d_name)) continue;
+            add_root(roots, &n, &cap, e->d_name, "romfs", dirs[d]);
         }
+        closedir(dh);
     }
-    closedir(d);
-    qsort(g_mod_roots, g_mod_n, sizeof *g_mod_roots, mod_name_cmp);
-    for (int i = 0; i < g_mod_n; i++) LOG("[fs] mod: %s\n", g_mod_roots[i]);
+    qsort(roots, n, sizeof *roots, mod_root_cmp);
+    for (int i = 0; i < n; i++) LOG("[fs] mod: %s\n", roots[i].root);
+    g_mod_roots = realloc(g_mod_roots, sizeof *g_mod_roots * (n ? n : 1));
+    for (int i = 0; i < n; i++) g_mod_roots[i] = strdup(roots[i].root);
+    g_mod_n = n;
+    free(roots);
 }
 static bool mods_romfs_override(const char *path, char *out, size_t cap) {
     if (g_mod_n < 0) mods_scan();

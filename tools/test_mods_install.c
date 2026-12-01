@@ -58,5 +58,28 @@ int main(int argc, char **argv) {
         printf("%s", ok ? "OK" : err);
         return ok ? 0 : 1;
     }
+    if (!strcmp(argv[1], "files") && argc == 4) {
+        char side[2048];
+        snprintf(side, sizeof side, "%s/mods/manifests/%s.files", argv[2], argv[3]);
+        FILE *f = fopen(side, "rb");
+        if (!f) return 1;
+        char line[512];
+        while (fgets(line, sizeof line, f)) printf("%s", line);
+        fclose(f);
+        return 0;
+    }
+    if (!strcmp(argv[1], "conflicts") && argc == 3) {
+        ModsConflicts c;
+        if (!mods_conflicts(argv[2], &c)) return 1;
+        for (int i = 0; i < c.paths_n; i++)
+            if (c.paths[i].loser[0]) printf("%s|%s|%s\n", c.paths[i].path, c.paths[i].winner, c.paths[i].loser);
+        for (int i = 0; i < c.mods_n; i++) printf("mod|%s|%d|%d\n", c.mods[i].name, c.mods[i].wins, c.mods[i].loses);
+        return 0;
+    }
+    if (!strcmp(argv[1], "order") && argc == 5) {
+        bool ok = mods_order_move(argv[2], argv[3], atoi(argv[4]));
+        printf("%s", ok ? "OK" : "cannot move");
+        return ok ? 0 : 1;
+    }
     return 2;
 }
