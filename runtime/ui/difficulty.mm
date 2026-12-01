@@ -44,11 +44,6 @@ extern "C" int32_t rt_damage(int32_t dmg, int32_t shift) {
     return r < 1 ? 1 : r;  // at least a quarter heart
 }
 
-// Once per presented frame (from save_editor_frame). (The "Hero Mode on every file" lever, g_settings.diff_hero, left
-// the Gameplay tab - user, 2026-10-11 - and is no longer applied, so nobody is stuck with it; a file started in Hero
-// Mode keeps the game's own flag.)
-extern "C" void difficulty_frame(void) {}
-
 // Plain levers, each at the game's own value by default (Default, off), as option rows (option_rows.h).
 extern "C" void difficulty_draw(float scale) {
     opt_begin("##gameplay", scale);

@@ -156,7 +156,6 @@ RT_ON_RESET(input_rumble_reset) {
 // While the option is off (or nothing is in play) SDL_SetGamepadLED is never called: the one call that hands the
 // light back is made when we stop owning it.
 int game_in_play(void);                // hle/warp.c
-int cheats_link_health(int *max);      // ui/cheats.mm
 static SDL_JoystickID led_pad_id;      // the pad the state below is about
 static bool led_capable, led_lit;      // it has an RGB light / we set its colour
 static LedColor led_last;
@@ -187,7 +186,7 @@ void input_led_poll(void) {
     }
     if (!led_capable) return;
     if (!g_settings.controller_light) { led_restore("off"); return; }
-    int max = 0, hp = game_in_play() ? cheats_link_health(&max) : -1;
+    int max = 0, hp = -1;  // (no Link's health source for SS yet: the light stays off; the old read was LA's save)
     if (hp < 0 || max <= 0) { led_restore("not in play"); return; }
     uint64_t now = SDL_GetTicks();
     if (led_prev_hp >= 0 && hp < led_prev_hp && max == led_prev_max) led_hurt_ms = now;
