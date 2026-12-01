@@ -130,6 +130,7 @@ SkywardRecomp stands on the work of these projects. Thank you.
 - **[RenderDoc](https://renderdoc.org)** by Baldur Karlsson: used for GPU capture debugging.
 - **[libnx / switchbrew](https://github.com/switchbrew/libnx)**: Switch OS structures and service references.
 - **BIZ UDPGothic, Baloo 2, DejaVu** fonts: see `third_party/fonts/`.
+- **[Kenney's Cursor Pack](https://kenney.nl/assets/cursor-pack)** by Kenney. CC0: the in-app mouse cursor (`runtime/ui/assets/cursor.png`).
 
 Not affiliated with any of the above or with Nintendo.
 

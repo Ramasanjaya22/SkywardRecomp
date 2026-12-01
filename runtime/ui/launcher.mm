@@ -3767,7 +3767,6 @@ extern "C" void launcher_run(const char *root) {
             {
                 bool ui_focus = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
                 ui_cursor_use(ui_focus);
-                if (ui_focus) ui_cursor_draw(ds.y / 1080.0f);
             }
             ImGui::Render();
 #ifdef __APPLE__

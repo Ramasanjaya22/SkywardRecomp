@@ -1,40 +1,31 @@
-// The mouse cursor over our UI: the Master Sword, drawn (no image, so it scales and stays in the palette). The system
-// cursor is hidden while it draws; the focus ring is the cursor whenever a pad or the keyboard was used last.
+// The mouse cursor over our UI: Kenney's Cursor Pack hand (CC0), recoloured cream with a navy edge, from the embedded
+// 64 px image (assets/cursor_data.h). A native SDL cursor, so the OS draws and scales it - nothing to blur, no draw
+// list to keep in sync with the pointer, and it shows even when the game's input code hid the system cursor.
 #include <SDL3/SDL.h>
-#include <math.h>
 
-#include "imgui.h"
-#include "palette.h"
+#include "cursor.h"
+#include "assets/cursor_data.h"
 
-extern "C" bool input_kbm_last(void);  // runtime/hle/input.c: the mouse or keyboard was used last
+static SDL_Cursor *g_cursor;
+static bool g_tried;
 
-void ui_cursor_use(bool on) {
-    static int state = -1;
-    if (on) {
-        SDL_HideCursor();  // (input.c shows it again on a mouse move: keep it hidden while our UI draws its own)
-        state = 1;
-        return;
+static SDL_Cursor *cursor_get(void) {
+    if (g_tried) return g_cursor;
+    g_tried = true;
+    SDL_Surface *s = SDL_CreateSurfaceFrom(kCursorW, kCursorH, SDL_PIXELFORMAT_ARGB8888, (void *)kCursorBGRA,
+                                           kCursorW * 4);
+    if (s) {
+        g_cursor = SDL_CreateColorCursor(s, kCursorHotX, kCursorHotY);
+        SDL_DestroySurface(s);
     }
-    if (state == 0) return;
-    state = 0;
-    SDL_ShowCursor();
+    return g_cursor;
 }
 
-void ui_cursor_draw(float scale) {
-    if (!input_kbm_last()) return;
-    ImGuiIO &io = ImGui::GetIO();
-    if (io.MousePos.x < 0 || io.MousePos.y < 0 || io.MousePos.x > io.DisplaySize.x || io.MousePos.y > io.DisplaySize.y)
+void ui_cursor_use(bool on) {
+    if (on) {
+        if (SDL_Cursor *c = cursor_get()) SDL_SetCursor(c);
+        SDL_ShowCursor();
         return;
-    const float u = scale * 1.35f;
-    const ImVec2 p = io.MousePos;
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    const ImVec2 tip(p.x + 1 * u, p.y + 1 * u);
-    const ImVec2 b0(p.x + 8 * u, p.y + 18 * u), b1(p.x + 3 * u, p.y + 23 * u);
-    dl->AddTriangleFilled(tip, b0, b1, PAL_TEXT);
-    dl->AddTriangle(tip, b0, b1, PAL_NAVY, 2 * u);
-    const ImVec2 g0(p.x + 1 * u, p.y + 17 * u), g1(p.x + 13 * u, p.y + 13 * u);
-    dl->AddLine(g0, g1, PAL_WARN, 3 * u);
-    const ImVec2 h0(p.x + 11 * u, p.y + 17 * u), h1(p.x + 16 * u, p.y + 24 * u);
-    dl->AddLine(h0, h1, PAL_ACCENT, 3.5f * u);
-    dl->AddCircleFilled(ImVec2(p.x + 17 * u, p.y + 26 * u), 2.2f * u, PAL_WARN);
+    }
+    SDL_SetCursor(NULL);
 }

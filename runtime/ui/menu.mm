@@ -855,6 +855,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool note = mods_note_pending();  // an install finished: the toast needs a frame even with nothing else open
     bool kbd = g_kbd.load() == 1;
     if (!render_needed(open, kbd, note)) {
+        ui_cursor_use(false);  // (the menu just closed: the system cursor comes back before the early return)
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -999,7 +1000,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (kbd) keyboard_draw(io, scale);
     if (open) {
         ui_cursor_use(true);
-        ui_cursor_draw(scale);
     } else {
         ui_cursor_use(false);
     }

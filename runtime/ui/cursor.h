@@ -1,6 +1,4 @@
 #pragma once
 
-// Hide the system cursor while our UI draws its own (menu.mm, launcher.mm). State changes only when on differs.
+// Show the themed mouse cursor over our UI (launcher.mm, menu.mm); false puts the system cursor back.
 void ui_cursor_use(bool on);
-// The themed pointer at ImGui's mouse position; nothing when a pad or the keyboard drove the last input.
-void ui_cursor_draw(float scale);
