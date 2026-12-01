@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>  // rmdir
 
 static int rm_tree(const char *path) {
     struct stat st;
