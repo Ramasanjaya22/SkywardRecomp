@@ -1,5 +1,6 @@
-# SkywardRecomp's automatic release: push a tag v* (or beta_*) and this builds the Windows x64 zip and the Linux x86_64 /
-# aarch64 AppImages, tests and smoke-checks them, and PUBLISHES them on a GitHub release with a SHA256SUMS file and notes
+# SkywardRecomp's automatic release: push a tag v* (or beta_*) and this builds the Windows x64 and ARM64 zips and the
+# Linux x86_64 / aarch64 AppImages, tests and smoke-checks them, and PUBLISHES them on a GitHub release with a
+# SHA256SUMS file and notes
 # (the merged pull requests since the previous release). Nothing is published unless every test, build and package
 # check passed. None of the files holds game code or game files (the start screen builds the game code from the
 # player's own game files); every build checks that before its upload. docs/RELEASING.md: how to cut a release.
@@ -204,6 +205,92 @@ jobs:
           if-no-files-found: error
           compression-level: 0  # (already compressed)
 
+  # Native Windows ARM64 (ci-arm64.yml is the same build, by hand). Its own job: MSYS2's CLANGARM64 packages and an
+  # ARM64 Python, and tools/arm64_pe_audit.py proves every exe and DLL in the zip is ARM64.
+  windows-arm64:
+    needs: [check, tests]
+    if: needs.check.outputs.skip != 'true'
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - name: Verify native ARM64 host
+        shell: pwsh
+        run: |
+          $os = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64' -or "$os" -ne 'Arm') { throw "not a native ARM64 host: $env:PROCESSOR_ARCHITECTURE / $os" }
+      - name: MSYS2 CLANGARM64 toolchain and dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: true
+          install: >-
+            make git python pkgconf nasm
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-lld
+            mingw-w64-clang-aarch64-sdl3
+            mingw-w64-clang-aarch64-vulkan-headers
+            mingw-w64-clang-aarch64-vulkan-loader
+            mingw-w64-clang-aarch64-vulkan-memory-allocator
+            mingw-w64-clang-aarch64-shaderc
+            mingw-w64-clang-aarch64-spirv-headers
+            mingw-w64-clang-aarch64-spirv-tools
+      - name: Host Python (ARM64) for the PyInstaller helpers
+        shell: pwsh
+        run: |
+          if ((py -3.12 -c "import platform; raise SystemExit(0 if platform.machine().lower() in ('arm64','aarch64') else 1)") -ne 0) {
+            throw "Python is not ARM64"
+          }
+      - name: Deps cache
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/deps-win-aarch64
+            !build/deps-win-aarch64/src
+          key: deps-windows-arm64-${{ hashFiles('tools/build_deps_windows_arm64.sh') }}
+      - name: Download and verify ARM64 Zig 0.17.0
+        run: |
+          env ZIG_TARGET=aarch64-windows bash tools/fetch_zig.sh
+          python3 tools/arm64_pe_audit.py --file build/zig/zig.exe
+      - name: LGPL FFmpeg ARM64 dependency prefix
+        run: make deps-windows
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/deps-win-aarch64
+            !build/deps-win-aarch64/src
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Build the ARM64 app
+        run: |
+          make ARCH=aarch64 -j"$(nproc)" build/skywardrecomp.exe
+          python3 tools/arm64_pe_audit.py --file build/skywardrecomp.exe
+      - name: Build ARM64 PyInstaller helpers
+        run: |
+          make ARCH=aarch64 RANDO_PY="py -3.12" gen-helper extract-helper
+          python3 tools/arm64_pe_audit.py --file build/helper/skywardgen/skywardgen.exe
+          python3 tools/arm64_pe_audit.py --file build/helper/skywardextract/skywardextract.exe
+      - name: Release zip
+        run: make ARCH=aarch64 dist
+      - name: Package architecture audit
+        run: python3 tools/arm64_pe_audit.py build/dist/SkywardRecomp-aarch64 --report build/dist/arm64-package-report.txt
+      - name: Package smoke check
+        run: bash tools/smoke_package.sh build/dist/SkywardRecomp-aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64
+          path: |
+            build/dist/*-windows-aarch64.zip
+            build/dist/arm64-package-report.txt
+          if-no-files-found: error
+          compression-level: 0
+
   # Each arch on a runner of its own arch: tools/linux/appimage.sh then builds everything natively in one container
   # (as release.yml; there the macOS .dmg joins them by hand).
   linux:
@@ -264,7 +351,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [check, tests, windows, linux]
+    needs: [check, tests, windows, windows-arm64, linux]
     if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -288,8 +375,9 @@ jobs:
         run: |
           cd dist
           ls -la
-          [ "$(ls *-windows.zip | wc -l)" = 1 ] && [ "$(ls *-linux-x86_64.AppImage | wc -l)" = 1 ] &&
-            [ "$(ls *-linux-aarch64.AppImage | wc -l)" = 1 ] || { echo "::error::expected the Windows zip and both AppImages"; exit 1; }
+          [ "$(ls *-windows.zip | wc -l)" = 1 ] && [ "$(ls *-windows-aarch64.zip | wc -l)" = 1 ] &&
+            [ "$(ls *-linux-x86_64.AppImage | wc -l)" = 1 ] &&
+            [ "$(ls *-linux-aarch64.AppImage | wc -l)" = 1 ] || { echo "::error::expected the Windows x64 and ARM64 zips and both AppImages"; exit 1; }
           sha256sum *.zip *.AppImage > SHA256SUMS
           cat SHA256SUMS
           # the notes: what was merged since the previous release (GitHub's own, from the pull requests), else the commits
@@ -301,6 +389,7 @@ jobs:
             echo "## Download"
             echo
             echo "* **Windows x64:** \`$(ls *-windows.zip)\`. Unzip it anywhere you can write to and run \`SkywardRecomp/skywardrecomp.exe\`."
+            echo "* **Windows ARM64 (experimental):** \`$(ls *-windows-aarch64.zip)\`. Same setup; needs a native ARM64 Windows 11 PC."
             echo "* **Linux x86_64 / aarch64 (experimental):** \`*-linux-<arch>.AppImage\`. \`chmod +x\` it and run it."
             echo
             echo "Needs a GPU with Vulkan 1.3 and, on x86-64, a CPU with AVX2 / FMA (Windows 10 / 11 x64; Linux: glibc 2.35 or newer)."

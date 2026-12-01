@@ -26,7 +26,11 @@
 extern "C" {
 #endif  // #if defined(__cplusplus)
 
+#if defined(_WIN32)  // (the SDK's own guard; callers on other systems load the functions from AMD's .so)
 #define FFX_API_ENTRY __declspec(dllexport)
+#else
+#define FFX_API_ENTRY __attribute__((visibility("default")))
+#endif
 
 #include <stdint.h>
 
