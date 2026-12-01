@@ -13,6 +13,7 @@
 #include <winhttp.h>
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#include <CFNetwork/CFNetwork.h>
 #else
 #include <curl/curl.h>
 #endif
@@ -176,7 +177,7 @@ static bool winhttp_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink 
 
 #elif defined(__APPLE__)
 
-// CFNetwork's C API needs no Objective-C and no new framework: CoreFoundation is already linked for the app.
+// CFNetwork's C API needs no Objective-C; it is one more framework in the link line (-framework CFNetwork).
 // `range` ("bytes=a-b") is sent when not NULL; the caller then requires 206 and reads the sizes from HttpInfo.
 static bool apple_get(const char *url, const ModsHttpOpts *opts, ModsHttpSink sink, void *user, char *err,
                       size_t err_size, int redirects, const char *range, HttpInfo *info) {
