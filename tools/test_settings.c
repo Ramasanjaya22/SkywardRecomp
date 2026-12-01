@@ -121,6 +121,25 @@ int main(int argc, char **argv) {
         settings_save(); // rewrite for the Python check
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "resets")) {  // the menu's "Reset this page": the page's rows only
+        settings_load();
+        g_settings.volume = 0.5f, g_settings.reverb = false, g_settings.vsync = true, g_settings.anisotropy = 4;
+        g_settings.lod_bias = -1.0f, g_settings.res_mode = 3, g_settings.res_auto = false, g_settings.fullscreen = true;
+        g_settings.mouse_sens = 2.0f, g_settings.mouse_combat = true, g_settings.rumble = false, g_settings.motion_sens = 200;
+        g_settings.stick_center[0] = 123, g_settings.motion_bias[1] = 0.5f;
+        settings_reset_audio();
+        assert(g_settings.volume == 1.0f && g_settings.reverb && g_settings.movie_audio);
+        assert(g_settings.vsync && g_settings.anisotropy == 4);  // (audio left the video rows alone)
+        settings_reset_video();
+        assert(!g_settings.vsync && g_settings.anisotropy == 16 && g_settings.lod_bias == 0.0f);
+        assert(g_settings.res_auto && g_settings.upscaler_auto);
+        assert(g_settings.fullscreen);  // (the window's own state stays)
+        assert(g_settings.mouse_combat && g_settings.mouse_sens == 2.0f);  // (video left the controls alone)
+        settings_reset_controls();
+        assert(!g_settings.mouse_combat && g_settings.mouse_sens == 1.0f && g_settings.rumble && g_settings.motion_sens == 100);
+        assert(g_settings.stick_center[0] == 123 && g_settings.motion_bias[1] == 0.5f);  // (what the player measured stays)
+        return 0;
+    }
     assert(argc == 3);
     settings_load();
     assert(!g_settings.upscaler_auto);

@@ -152,10 +152,39 @@ void settings_resolve_defaults(bool integrated) {
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
 
+static Settings g_defaults;  // g_settings as built, before the file: what the menu's "Reset this page" goes back to
+
+void settings_reset_video(void) {  // (the window's own state - fullscreen, monitor, aspect - is left as it is)
+    Settings *d = &g_defaults, *s = &g_settings;
+    s->anisotropy = d->anisotropy, s->anti_lag = d->anti_lag, s->antialias = d->antialias;
+    s->ao_quality = d->ao_quality, s->blur_removal = d->blur_removal, s->fps_target = d->fps_target;
+    s->hide_hero_icon = d->hide_hero_icon, s->lod_bias = d->lod_bias, s->screen_filter = d->screen_filter;
+    s->shadow_quality = d->shadow_quality, s->sharpen = d->sharpen, s->vsync = d->vsync;
+    s->upscaler_auto = true, s->upscaler = g_default_upscaler;  // (what this GPU defaults to, not the build's)
+    s->res_auto = true, s->res_mode = g_default_res_mode;
+}
+
+void settings_reset_audio(void) {
+    g_settings.volume = g_defaults.volume, g_settings.reverb = g_defaults.reverb;
+    g_settings.movie_audio = g_defaults.movie_audio;
+}
+
+void settings_reset_controls(void) {  // (what the player measured - stick centres, gyro bias - and the bindings stay)
+    Settings *d = &g_defaults, *s = &g_settings;
+    s->bg_input = d->bg_input, s->dpad_move = d->dpad_move, s->free_cam = d->free_cam;
+    s->free_cam_sens = d->free_cam_sens, s->lstick_deadzone = d->lstick_deadzone, s->rstick_deadzone = d->rstick_deadzone;
+    s->stick_outer_range = d->stick_outer_range, s->menu_confirm = d->menu_confirm, s->move_360 = d->move_360;
+    s->motion_controls = d->motion_controls, s->motion_sens = d->motion_sens, s->prompts = d->prompts;
+    s->mouse_camera = d->mouse_camera, s->mouse_combat = d->mouse_combat, s->mouse_deadzone = d->mouse_deadzone;
+    s->mouse_diag_snap = d->mouse_diag_snap, s->mouse_rmb_bash = d->mouse_rmb_bash, s->mouse_sens = d->mouse_sens;
+    s->rumble = d->rumble, s->rumble_strength = d->rumble_strength, s->zr_attack = d->zr_attack;
+}
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
     loaded = true;
+    g_defaults = g_settings;
     // (the LAS Recomp era's name: carried over once, so an existing data folder keeps its settings)
     const char *e = getenv("LARECOMP_SETTINGS");
     if (!(e && *e)) {

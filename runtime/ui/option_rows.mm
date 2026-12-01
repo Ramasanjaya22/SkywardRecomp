@@ -49,7 +49,24 @@ static std::unordered_map<ImGuiID, int> g_ids;  // this page's rows so far, by i
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
 
+static std::string g_page;  // the page being drawn (opt_begin's id)
+static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper, bool arrows,
+               bool chevron);
+bool opt_reset_page(const char *desc) {
+    static double armed_at = -10;  // (the first press arms it for three seconds; the second one inside them resets)
+    static std::string armed_page;
+    bool armed = armed_page == g_page && ImGui::GetTime() - armed_at < 3.0;
+    if (row("Reset this page", armed ? "Press again to confirm" : "", armed, desc, true, false, false) != 2) return false;
+    if (!armed) {
+        armed_at = ImGui::GetTime(), armed_page = g_page;
+        return false;
+    }
+    armed_at = -10;
+    return true;
+}
+
 void opt_begin(const char *id, float scale) {
+    g_page = id;
     g_scale = scale;
     sf_begin_page();
     {   // a new page starts on its own first row's description: the last page's text (another page's rows) was kept
@@ -78,7 +95,9 @@ void opt_section(const char *title) {
 // arrows: ◀ value ▶ (a choice of several, or a stepper): left / right step it, and the arrows click too
 // chevron: a ">" on the right (opt_link)
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
-               bool arrows = false, bool chevron = false) {
+               bool arrows = false, bool chevron = false);
+static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper,
+               bool arrows, bool chevron) {
     if (!shell_search_match(label, desc)) {  // (the search box hides rows that don't match)
         g_next_disabled = g_next_mark = g_next_warn = g_next_restart = false, g_next_reason = NULL;
         return 0;

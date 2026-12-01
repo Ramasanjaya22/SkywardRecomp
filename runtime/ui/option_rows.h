@@ -51,6 +51,9 @@ void opt_mark_next(void);
 void opt_warn_next(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above
 void opt_indent(int step);
+// the last row of a page: "Reset this page". The first press asks (the value reads "Press again to confirm"), the second one,
+// inside three seconds, returns true: the caller restores that page's defaults. desc says what is left alone.
+bool opt_reset_page(const char *desc);
 void opt_end(void);
 // Instead of opt_end: the right pane holds rows of the caller's (e.g. the bindings of the category chosen on the left)
 // - opt_split ends the left pane and opens the right one (its own nav scope: up / down stay in it), opt_desc_text

@@ -560,5 +560,11 @@ extern "C" void controls_tab_draw(float scale) {
                    "Which button confirms in SkywardRecomp's menus.");
     }
 
+    opt_section("Defaults");
+    if (opt_reset_page("Puts the rows on this page back. Your key and button bindings, stick calibration and gyro "
+                       "calibration stay.")) {
+        settings_reset_controls(), settings_save();
+        input_apply_background();
+    }
     opt_end();
 }

@@ -170,6 +170,11 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
+    # "Reset this page" restores one page's rows to the build's defaults and nothing else
+    ini = directory / 'test.ini'
+    ini.write_text('\n')
+    subprocess.run([str(exe), 'resets'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+    count += 1
     # Shadows (issue #602): Default unless the file says High, and written back the same way
     for lines, saved in [([], 'default'), (['shadows = default'], 'default'), (['shadows = high'], 'high'), (['shadows = ultra'], 'default')]:
         ini = directory / 'test.ini'

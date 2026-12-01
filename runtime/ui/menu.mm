@@ -584,6 +584,9 @@ static void tab_display(void) {
 
     opt_choice("Screen filter", &g_settings.screen_filter, g_screen_filters, N_SCREEN_FILTERS, 0,
                "A filter over the whole picture, the HUD included.");
+    opt_section("Defaults");
+    if (opt_reset_page("Puts every Video row back, except Fullscreen, Fullscreen monitor and Aspect ratio."))
+        settings_reset_video(), settings_save();
     opt_end();
 }
 
@@ -598,6 +601,9 @@ static void tab_audio(void) {
                "The game's echo in caves, dungeons and big rooms.");
     opt_toggle("Movie audio", &g_settings.movie_audio, true,
                "Sound in the game's movies (the opening and the ending). Applies the next time a movie starts.");
+    opt_section("Defaults");
+    if (opt_reset_page("Puts the volume, reverb and movie audio back."))
+        settings_reset_audio(), settings_save();
     opt_end();
 }
 
