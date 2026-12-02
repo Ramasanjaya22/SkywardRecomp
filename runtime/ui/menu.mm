@@ -48,6 +48,7 @@ extern "C" void cheats_draw(float scale);  // cheats.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
 void build_page(float scale);  // build_page.mm (start screen only)
 void support_draw(float scale);  // support.mm (start screen only)
+void textures_draw(float scale);  // textures.mm (start screen only)
 bool input_free_cam_active(void);  // runtime/hle/input.c
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -819,6 +820,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     if (in_game) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, page_saves, 0, 10);
     else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
     add_page(surface, "mods", "Mods", SHELL_ICON_MOD, mods_tab_draw, 0, 11);
+    if (!in_game) add_page(surface, "textures", "Textures", SHELL_ICON_TEX, textures_draw, 0, 14);
     if (in_game) add_page(surface, "quit", "Quit", SHELL_ICON_EXIT, page_quit, 0, 9);
     else {
         add_page(surface, "build", "Build", SHELL_ICON_WRENCH, build_page, 0, 12);

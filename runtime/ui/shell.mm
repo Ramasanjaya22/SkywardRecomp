@@ -201,6 +201,15 @@ static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
         dl->AddPolyline(pts, 14, col, ImDrawFlags_Closed, t);
         break;
     }
+    case SHELL_ICON_TEX: {  // a 2x2 picture grid (a texture pack)
+        float half = r * 0.85f, gap = r * 0.18f, cell = half - gap * 0.5f;
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++) {
+                float x = c.x + (i ? gap * 0.5f : -half), y = c.y + (j ? gap * 0.5f : -half);
+                dl->AddRect(ImVec2(x, y), ImVec2(x + cell, y + cell), col, r * 0.12f, 0, t);
+            }
+        break;
+    }
     }
 }
 

@@ -1424,11 +1424,14 @@ void mods_tab_draw(float sc) {
     ModsSnapshot snap;
     mods_manager_snapshot(&snap);
     g_mods_source.available = snap.browse_n > 0;
+    int installed_mods = 0;  // texture packs live on the Textures page, not here
+    for (int i = 0; i < snap.installed_n; i++)
+        if (snap.installed[i].type != MODS_TYPE_TEXTURES) installed_mods++;
 
     // Tabs (with counts) on the left, Refresh on the right.
     if (ImGui::Button(page == 0 ? "\xE2\x80\xBA Browse##tab" : "Browse##tab")) page = 0;  // › marks the active tab
     ImGui::SameLine();
-    if (ImGui::Button((std::string("Installed (") + std::to_string(snap.installed_n) + ")##tab").c_str())) page = 1;
+    if (ImGui::Button((std::string("Installed (") + std::to_string(installed_mods) + ")##tab").c_str())) page = 1;
     ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 110 * sc);
     ImGui::BeginDisabled(snap.busy);
     if (ImGui::Button("Refresh##mods", ImVec2(104 * sc, 0))) mods_manager_refresh();
@@ -1599,13 +1602,22 @@ void mods_tab_draw(float sc) {
             SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f2, 1, NULL, false);
         ImGui::TextDisabled("On/off, order and installs take effect when the game restarts.");
         ImGui::Separator();
-        if (!snap.installed_n) {
-            ImGui::TextDisabled("No mods installed. Browse, or install a .zip from disk.");
+        if (!installed_mods) {
+            ImGui::TextDisabled("No mods installed. Browse, or install a .zip from disk. Texture packs are on the "
+                                "Textures page.");
         } else {
-            if (sel >= snap.installed_n) sel = 0;
+            if (sel < 0 || sel >= snap.installed_n || snap.installed[sel].type == MODS_TYPE_TEXTURES) {
+                sel = -1;
+                for (int i = 0; i < snap.installed_n; i++)
+                    if (snap.installed[i].type != MODS_TYPE_TEXTURES) {
+                        sel = i;
+                        break;
+                    }
+            }
             opt_begin("##installed", sc);
             for (int i = 0; i < snap.installed_n; i++) {
                 const ModsUiItem &m = snap.installed[i];
+                if (m.type == MODS_TYPE_TEXTURES) continue;
                 int wins = 0, loses = 0;
                 for (int k = 0; k < conf.mods_n; k++)
                     if (!strcmp(conf.mods[k].name, m.name)) wins = conf.mods[k].wins, loses = conf.mods[k].loses;
@@ -1618,8 +1630,8 @@ void mods_tab_draw(float sc) {
                 }
                 ImGui::SameLine();
                 char val[96];
-                if (loses) snprintf(val, sizeof val, "%s  %d shared", m.type == MODS_TYPE_TEXTURES ? "Textures" : "Files", loses);
-                else snprintf(val, sizeof val, "%s", m.type == MODS_TYPE_TEXTURES ? "Textures" : "Files");
+                if (loses) snprintf(val, sizeof val, "Files  %d shared", loses);
+                else snprintf(val, sizeof val, "Files");
                 if (i == sel) opt_mark_next();
                 if (loses) opt_warn_next();
                 if (opt_action(m.title, val, loses ? "It loses shared files to a mod above it." : "Select for its order, folder and files.", false))
@@ -1627,7 +1639,7 @@ void mods_tab_draw(float sc) {
                 ImGui::PopID();
             }
             opt_split();
-            if (sel < snap.installed_n) {
+            if (sel >= 0 && sel < snap.installed_n) {
                 const ModsUiItem &m = snap.installed[sel];
                 ImGui::PushFont(mods_small_font());
                 ImGui::TextWrapped("%s", m.title);
@@ -1683,14 +1695,6 @@ void mods_tab_draw(float sc) {
             }
             opt_split_end();
         }
-#ifdef __APPLE__
-        for (int i = 0; i < snap.installed_n; i++)
-            if (snap.installed[i].type == MODS_TYPE_TEXTURES) {
-                ImGui::TextColored(PAL_WARN_V4,
-                                   "Texture packs need the Vulkan renderer; they don't load with Metal yet.");
-                break;
-            }
-#endif
     }
 }
 
