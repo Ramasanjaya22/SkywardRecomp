@@ -361,6 +361,23 @@ done:
     return ok;
 }
 
+// copy_tree's file count includes folders, so a romfs of empty folders (a mod whose real file is a separate download)
+// would pass for a mod; this asks for a real file.
+static bool has_any_file(const char *dir, int depth) {
+    DIR *d = depth > MAX_DEPTH ? NULL : opendir(dir);
+    if (!d) return false;
+    struct dirent *e;
+    bool found = false;
+    while (!found && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char s[P];
+        join(s, sizeof s, dir, e->d_name);
+        found = is_dir(s) ? has_any_file(s, depth + 1) : is_file(s);
+    }
+    closedir(d);
+    return found;
+}
+
 static bool copy_tree(const char *src, const char *dst, uint64_t *total, int *files, int depth, char *err,
                       size_t err_size) {
     if (depth > MAX_DEPTH || ++*files > MAX_COPY_FILES) {
@@ -803,6 +820,10 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
         m.type = MODS_TYPE_ROMFS;
         mod_dir(root, m.name, 0, target, sizeof target);
         strncat(target, "/romfs", sizeof target - strlen(target) - 1);
+        if (!has_any_file(src, 0)) {
+            if (err && err_size) snprintf(err, err_size, "this mod has no files in it (its real files may be a separate download)");
+            return false;
+        }
         if (!copy_tree(src, target, &total, &files, 0, err, err_size) || !files) {
             char parent[P];
             mod_dir(root, m.name, 0, parent, sizeof parent);

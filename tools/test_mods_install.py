@@ -90,6 +90,13 @@ def main():
         assert run(exe, 'install', data, stage, 'Nested Pack', 646616, 1729175)[0] == 0
         assert (data / LOAD / '646616-nested-pack' / 'romfs' / 'Layout' / 'Map2D.arc').read_bytes() == b'nested'
 
+        # A romfs of empty folders (the mod's real file is a separate download) is refused, not installed as nothing.
+        stage = work / 'stage-empty'
+        (stage / 'romfs' / 'Sound').mkdir(parents=True)
+        code, out = run(exe, 'install', data, stage, 'Empty Voice', 950, 951)
+        assert code != 0 and 'no files' in out, (code, out)
+        assert not (data / LOAD / '950-empty-voice').exists()
+
         # Two mods that place one path conflict; the first in the list wins, and a mod just installed goes first.
         stage = work / 'stage-clash'
         write(stage / 'romfs' / 'Actor' / 'Link.bfres', b'other voice')
