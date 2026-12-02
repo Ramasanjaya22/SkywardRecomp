@@ -207,10 +207,10 @@ def main():
         assert all((data / 'textures' / n).exists() for n in updated)
         assert not any((data / 'mods' / ('off_' + big_name) / n).exists() for n in updated)
 
-        # Remove deletes every listed file, both folders, the manifest and the sidecar.
+        # Remove drops the record and the sidecar but keeps the pack's files (moved to off_<name>), never deleting them.
         assert run(exe, 'remove', data, big_name) == (0, 'OK')
         assert not any((data / 'textures' / n).exists() for n in big_names)
-        assert not (data / 'mods' / ('off_' + big_name)).exists()
+        assert all((data / 'mods' / ('off_' + big_name) / n).exists() for n in updated)
         assert not (data / 'mods' / 'manifests' / f'{big_name}.txt').exists()
         assert not (data / 'mods' / 'manifests' / f'{big_name}.files').exists()
 

@@ -20,6 +20,7 @@
 #define MAX_TEXTURES 4096
 
 static bool is_file(const char *p);
+static bool is_dir(const char *p);
 
 #define MOD_LOAD_DIR "load/01002DA013484000"
 #define MOD_ORDER_MAX 128
@@ -53,6 +54,10 @@ static void record_files(const char *root, const char *name) {
     snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
     mod_dir(root, name, 0, dir, sizeof dir);
     snprintf(romfs, sizeof romfs, "%s/romfs", dir);
+    if (!is_dir(romfs)) {  // a turned-off mod sits in off_<name>: list it from there, not as an empty mod
+        mod_dir(root, name, 1, dir, sizeof dir);
+        snprintf(romfs, sizeof romfs, "%s/romfs", dir);
+    }
     FILE *f = fopen(side, "wb");
     if (!f) return;
     int count = 0;
@@ -63,7 +68,8 @@ static void record_files(const char *root, const char *name) {
 static bool has_files_sidecar(const char *root, const char *name) {
     char side[P];
     snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
-    return is_file(side);
+    struct stat st;  // an empty list is one written before the files were there: list again
+    return is_file(side) && !stat(side, &st) && st.st_size > 0;
 }
 
 
@@ -936,23 +942,12 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         mod_dir(root, m.name, 1, p, sizeof p);
         plat_remove_tree(p);
     } else {
-        char *list = read_file_list(root, m.name);
-        if (list) {
-            char *p = list, *line;
-            while ((line = next_line(&p))) {
-                if (!*line) continue;
-                // both places, whatever the record says: a switch that stopped half way leaves the pack split between them
-                char target[P];
-                snprintf(target, sizeof target, "%s/textures/%s", root, line);
-                remove(target);
-                snprintf(target, sizeof target, "%s/mods/off_%s/%s", root, m.name, line);
-                remove(target);
-            }
-            free(list);
+        // Only the install record goes: the pack's files stay in mods/off_<name>/ (a pack is often a gigabyte or more and
+        // slow to fetch again). They are put there first if it was on, and "Install from folder" can take them back.
+        if (m.enabled && !move_textures(root, &m, false)) {
+            if (err && err_size) snprintf(err, err_size, "the pack's files couldn't be moved aside");
+            return false;
         }
-        char dir[P];
-        snprintf(dir, sizeof dir, "%s/mods/off_%s", root, m.name);
-        plat_remove_tree(dir);
     }
     if (remove(path)) {
         if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be removed");
