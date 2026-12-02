@@ -12,6 +12,7 @@ bool las_reshade_enabled(void) { return rt::reshade::enabled.load(std::memory_or
 void las_reshade_tick(void) {
     if (rt::reshade::needs_tick.load(std::memory_order_acquire)) rt::reshade::tick();
 }
+bool las_reshade_ready(TexBackend *picture) { return rt::reshade::ready(picture, false); }
 bool las_reshade_record(VkCommandBuffer cb, TexBackend *picture) { return rt::reshade::record(cb, picture, 0, false); }
 void las_reshade_set_depth_provider(VkImageView (*provider)(uint32_t, uint32_t)) { rt::reshade::set_depth_provider(provider); }
 

@@ -930,10 +930,12 @@ void tick() {
                      std::memory_order_release);
 }
 
-bool record(VkCommandBuffer cmd, TexBackend* picture, uint32_t level, bool native_hdr) {
+// Starts the preparation for this picture when needed and answers whether record() would grade it now (the present
+// path asks before it copies the image).
+static bool poll(TexBackend* picture, bool native_hdr) {
     // Longshot also checked the image's usage; TexBackend keeps none, and textures.c makes the present image with
     // TRANSFER_SRC | TRANSFER_DST (the present path blits from it and uploads into it).
-    if (!picture || !picture->image || level || picture->layers != 1 || picture->base_type != VK_IMAGE_VIEW_TYPE_2D ||
+    if (!picture || !picture->image || picture->layers != 1 || picture->base_type != VK_IMAGE_VIEW_TYPE_2D ||
         picture->samples != VK_SAMPLE_COUNT_1_BIT ||
         (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(native_hdr && picture->format == hdr_format)))
         return false;
@@ -954,9 +956,20 @@ bool record(VkCommandBuffer cmd, TexBackend* picture, uint32_t level, bool nativ
     }
     if (!s.active || s.active->scene != scene || preview_bypassed.load(std::memory_order_relaxed) ||
         (s.show_requested_only && s.active_revision != s.request.revision)) return false;
+    if (s.active->depth && !(depth_provider && depth_provider(scene.width, scene.height))) return false;
+    return true;
+}
+
+bool ready(TexBackend* picture, bool native_hdr) { return poll(picture, native_hdr); }
+
+bool record(VkCommandBuffer cmd, TexBackend* picture, uint32_t level, bool native_hdr) {
+    if (level || !poll(picture, native_hdr)) return false;
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active) return false;
     VkImageView depth = VK_NULL_HANDLE;
     if (s.active->depth) {
-        depth = depth_provider ? depth_provider(scene.width, scene.height) : VK_NULL_HANDLE;
+        depth = depth_provider ? depth_provider(picture->width, picture->height) : VK_NULL_HANDLE;
         if (!depth) return false;
     }
     render(cmd, *s.active, picture->image, depth);

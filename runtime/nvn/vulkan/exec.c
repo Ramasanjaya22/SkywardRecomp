@@ -7341,47 +7341,63 @@ static VkImageView reshade_depth(uint32_t w, uint32_t h) {
     return vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
+static TexBackend reshade_scratch;
+static TexBackend *reshade_color_saved;  // mot_cap.color while the scratch stands in for it (vk_reshade_done restores)
+
+static void reshade_free_scratch(void) {
+    TexBackend *s = &reshade_scratch;
+    if (!s->image) return;
+    motion_forget(s);
+    vk_views_forget(s);
+    vk_defer_image(s->image, s->mem);
+    s->image = VK_NULL_HANDLE;
+    s->mem = VK_NULL_HANDLE;
+}
+
 // The image to present: `b` itself, or a graded copy of it (same fields the present reads, so dynamic resolution holds).
 // Outside the window image's rendering (suspended around the pass). Never touches `b`.
 TexBackend *vk_reshade_grade(VkCommandBuffer cb, TexBackend *b) {
     las_reshade_tick();
-    if (!las_reshade_enabled() || b->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || b->layers != 1 || b->samples != 1 ||
-        b->base_type != VK_IMAGE_VIEW_TYPE_2D)
-        return b;
+    TexBackend *s = &reshade_scratch;
+    if (!las_reshade_enabled()) { reshade_free_scratch(); return b; }  // (idle: give the copy back)
+    if (!las_reshade_ready(b)) return b;
     static bool provider_set;
     if (!provider_set) { las_reshade_set_depth_provider(reshade_depth); provider_set = true; }
-    static TexBackend s;
-    if (s.image && (s.width != b->width || s.height != b->height || s.format != b->format)) {
-        vk_views_forget(&s);
-        vk_defer_image(s.image, s.mem);
-        s.image = VK_NULL_HANDLE;
-        s.mem = VK_NULL_HANDLE;
-    }
-    if (!s.image) {
+    extern void vk_frame_suspend(void);
+    extern void vk_frame_resume(void);
+    vk_frame_suspend();  // (the layout init below records outside the window image's rendering)
+    if (s->image && (s->width != b->width || s->height != b->height || s->format != b->format)) reshade_free_scratch();
+    if (!s->image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = b->format,
                                 .extent = {b->width, b->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                                 .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &s.image, &s.mem, NULL));
-        s.format = b->format; s.width = b->width; s.height = b->height; s.depth = 1; s.layers = 1; s.levels = 1;
-        s.samples = 1; s.aspect = VK_IMAGE_ASPECT_COLOR_BIT; s.base_type = VK_IMAGE_VIEW_TYPE_2D;
-        vk_image_init_layout(cb, s.image, s.aspect);
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &s->image, &s->mem, NULL));
+        s->format = b->format; s->width = b->width; s->height = b->height; s->depth = 1; s->layers = 1; s->levels = 1;
+        s->samples = 1; s->aspect = VK_IMAGE_ASPECT_COLOR_BIT; s->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(cb, s->image, s->aspect);
     }
-    s.scalable = b->scalable; s.sx = b->sx; s.sy = b->sy; s.ax = b->ax; s.ay = b->ay;
-    extern void vk_frame_suspend(void);
-    extern void vk_frame_resume(void);
-    vk_frame_suspend();
+    s->scalable = b->scalable; s->sx = b->sx; s->sy = b->sy; s->ax = b->ax; s->ay = b->ay;
     vk_full_barrier(cb);
     const VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     const VkImageCopy c = {l, {0, 0, 0}, l, {0, 0, 0}, {b->width, b->height, 1}};
-    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, s.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_full_barrier(cb);
-    bool ok = las_reshade_record(cb, &s);  // (false: the copy is unused; the copy was cheap next to a refused frame's fallback)
+    bool ok = las_reshade_record(cb, s);
     vk_full_barrier(cb);
     vk_frame_resume();
-    return ok ? &s : b;
+    if (!ok) return b;
+    // The temporal upscalers take the world's motion only for the image its colour was captured with: the graded copy
+    // stands in for it until the present has recorded (vk_reshade_done).
+    if (mot_cap.color == b) { reshade_color_saved = b; mot_cap.color = s; }
+    return s;
+}
+
+void vk_reshade_done(void) {
+    if (reshade_color_saved && mot_cap.color == &reshade_scratch) mot_cap.color = reshade_color_saved;
+    reshade_color_saved = NULL;
 }
 
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).

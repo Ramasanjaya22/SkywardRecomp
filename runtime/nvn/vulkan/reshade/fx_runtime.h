@@ -38,6 +38,8 @@ std::string status();
 // Render thread only. tick() takes finished preparations and retires old programs; status() is the launcher's line.
 void tick();
 // Grade `picture` at mip `level` in place. The menu overlay is recorded after this, so it is never graded.
+// True when record() would grade `picture` now (also starts its preparation): the present path asks before copying.
+bool ready(TexBackend *picture, bool native_hdr);
 bool record(VkCommandBuffer cmd, TexBackend *picture, uint32_t level, bool native_hdr);
 
 // The frame's camera depth view for a preset that samples DEPTH, supplied by the present path while depth_requested
