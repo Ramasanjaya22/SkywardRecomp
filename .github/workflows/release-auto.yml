@@ -252,6 +252,8 @@ jobs:
             mingw-w64-clang-aarch64-shaderc
             mingw-w64-clang-aarch64-spirv-headers
             mingw-w64-clang-aarch64-spirv-tools
+            mingw-w64-clang-aarch64-libarchive
+            mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
       - uses: actions/setup-python@v5
         id: py
         with:
@@ -278,7 +280,7 @@ jobs:
           env ZIG_TARGET=aarch64-windows bash tools/fetch_zig.sh
           python3 tools/arm64_pe_audit.py --file build/zig/zig.exe
       - name: LGPL FFmpeg ARM64 dependency prefix
-        run: make ARCH=aarch64 deps-windows  # (MSYS2's uname -m says x86_64 even here)
+        run: make ARCH=aarch64 deps-windows
       - uses: actions/cache/save@v4
         if: steps.deps.outputs.cache-hit != 'true'
         with:
@@ -288,7 +290,7 @@ jobs:
           key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Build the ARM64 app
         run: |
-          make ARCH=aarch64 -j"$(nproc)" build/skywardrecomp.exe
+          make ARCH=aarch64 DEPS="$PWD/build/deps-win-aarch64" -j"$(nproc)" build/skywardrecomp.exe  # (the LGPL FFmpeg from the ARM64 deps)
           python3 tools/arm64_pe_audit.py --file build/skywardrecomp.exe
       - name: Build ARM64 PyInstaller helpers
         run: |
@@ -497,8 +499,10 @@ jobs:
             gh release upload "$TAG" --clobber "${FILES[@]}"
             if [ "$EVENT" = release ]; then  # (published by hand: its own notes stay on top)
               { gh release view "$TAG" --json body -q .body; echo; echo "---"; echo; cat ../notes.md; } > ../body.md
-            else  # (a re-run: the same notes again, not a second copy)
+            elif gh release view "$TAG" --json body -q .body | grep -q '^Built from '; then  # (a re-run of our own notes)
               cp ../notes.md ../body.md
+            else  # (notes written by hand after publishing stay; SHA256SUMS above has the new checksums)
+              gh release view "$TAG" --json body -q .body > ../body.md
             fi
             gh release edit "$TAG" --notes-file ../body.md
           else

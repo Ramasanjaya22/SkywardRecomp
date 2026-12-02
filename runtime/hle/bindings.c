@@ -8,6 +8,7 @@
 #include "../hle.h"
 #include "../input_bind.h"
 #include "../kbm_preset.h"
+#include "../prompt_mouse.h"
 #include "../settings.h"
 
 _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-buttons follow SDL's buttons");
@@ -124,6 +125,15 @@ int bind_prompt_host(int slot) { return slot >= 0 && slot < BIND_PAD_COUNT ? g_b
 
 // The key a prompt shows while the keyboard / mouse is the last input: the key bound to that Switch input (NULL: its
 // controller label, as before). Long SDL names get the short words a glyph has room for.
+int bind_prompt_mouse(int slot) {
+    bool key = false;
+    if (slot == PROMPT_SLOT_RS_TILT)
+        for (int s = BIND_RS_UP; s <= BIND_RS_RIGHT; s++) key |= g_bind_key[s] != 0;
+    else if (slot >= 0 && slot < BIND_KEY_COUNT) key = g_bind_key[slot] != 0;
+    else return PROMPT_MOUSE_NONE;
+    return prompt_mouse(slot, input_kbm_last(), g_settings.mouse_combat, input_mouse_aim(), key);
+}
+
 const char *bind_prompt_key(int slot) {
     static const struct { const char *name, *shown; } shorter[] = {
         {"Left Shift", "Shift"}, {"Right Shift", "Shift"}, {"Left Ctrl", "Ctrl"}, {"Right Ctrl", "Ctrl"},

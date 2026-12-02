@@ -68,6 +68,10 @@ const char *bind_prompt_key(int slot);
 // The keyboard / mouse was the last input (runtime/hle/input.c): a key, a mouse button or the wheel, or a few points of
 // motion, makes it so; a controller button or a stick past its deadzone makes it the controller again
 bool input_kbm_last(void);
+// Mouse 4 is held (aiming): the ZL glyph shows it instead of right click (runtime/prompt_mouse.h)
+bool input_mouse_aim(void);
+// The mouse button a prompt for `slot` (BIND_A.., or PROMPT_SLOT_RS_TILT) shows now: PROMPT_MOUSE_* (prompt_mouse.h)
+int bind_prompt_mouse(int slot);
 
 #ifdef __cplusplus
 }

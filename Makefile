@@ -31,6 +31,9 @@ endif
 # shell builds natively. The generator and helpers stay on the host machine either way, so GENSIMD follows the target.
 ifeq ($(PLATFORM),windows)
 HOSTARCH := $(patsubst arm64,aarch64,$(shell uname -m))
+ifneq (,$(findstring CLANGARM64,$(MSYSTEM)))  # (MSYS2's uname -m says x86_64 even in CLANGARM64: that shell is native ARM64)
+HOSTARCH := aarch64
+endif
 ARCH     ?= $(HOSTARCH)
 ifneq ($(ARCH),$(HOSTARCH))
 CROSS    := --target=$(ARCH)-windows-gnu $(if $(SYSROOT),--sysroot=$(SYSROOT))
@@ -125,7 +128,7 @@ OSFLAGS  := -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S 
 GENARCH  ?= $(if $(filter aarch64,$(ARCH)),-mcpu=generic,-march=x86-64-v3)  # x64: AVX2 + FMA for the lifted FP/SIMD code (simd.h); ARM64: a valid clang CPU, never -march=x86-64-v3
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 LDFLAGS  := -fuse-ld=lld $(if $(filter aarch64,$(ARCH)),-stdlib=libc++) -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
-            -lvulkan-1 -lws2_32 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lz -larchive -lwinhttp \
+            -lvulkan-1 -lws2_32 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lz -larchive -lwinhttp -lwinpthread \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows -Wl$(comma)--strip-debug)  # release: no console window (log -> skywardrecomp.log + skywardrecomp-backup-*.log), no debug info
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
@@ -300,6 +303,7 @@ $(B)/rt/ui/%.o: runtime/ui/%.mm $(RT_HDRS)
 	$(CXX) $(CXXFLAGS) $(UIFLAGS) -c $< -o $@
 
 $(B)/rt/ui/launcher.o: runtime/ui/assets/backdrop_data.h
+$(B)/rt/nvn/texpatch.o: runtime/nvn/assets/prompt_icons_data.h
 
 $(B)/imgui/%.o: $(IMGUI)/%.cpp
 	@mkdir -p $(dir $@)
@@ -450,7 +454,8 @@ build/rando-venv/.extract-ok: build/rando-venv/.ok
 	touch $@
 
 build/rando-venv/.gen-ok: build/rando-venv/.ok
-	$(RANDO_VPY) -m pip install -q capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5
+	$(if $(filter aarch64,$(ARCH)),bash tools/win_arm64_pkgs.sh $(RANDO_VPY),\
+$(RANDO_VPY) -m pip install -q capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5)
 	touch $@
 
 build/rando-venv/.ok:
