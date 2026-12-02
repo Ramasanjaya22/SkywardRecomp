@@ -149,6 +149,13 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "texpack")) {  // the global texture-pack switch and its PNG size cap (0 = full)
+        settings_load();
+        assert(g_settings.texpack == (atoi(argv[2]) != 0));
+        assert(g_settings.texpack_max == atoi(argv[3]));
+        settings_save();
+        return 0;
+    }
     assert(argc == 2);
     settings_load();
     assert(!g_settings.upscaler_auto);

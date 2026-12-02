@@ -34,6 +34,7 @@ FROZEN_KEYS = (
     "cheat_stamina", "cheat_invincible", "cheat_skyward_strike", "cheat_hit_range",
     "cheat_moonjump", "cheat_loftwing", "cheat_beetle",
     "cheat_move_speed", "cheat_run_speed", "cheat_game_speed",
+    "texpack", "texpack_max",
 )
 
 # Saved strings per key, in write order. Table names are C tables in

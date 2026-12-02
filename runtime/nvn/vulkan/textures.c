@@ -716,8 +716,19 @@ static void dump_hash_name(const char *name, uint64_t guest_hash, NvnTexture *t)
         return;
     }
 }
-// The size cap the player chose (Full = 0). Task 4 reads runtime/settings.h's texpack_max here.
-static uint32_t texpack_pack_cap(void) { return 0; }
+// The global switch (texpack, LARECOMP_TEXPACK=0/1) and the PNG size cap the player chose (texpack_max, Full = 0).
+// Read at use time, so an env override needs no settings write; the pack scan is once per process, so a change takes
+// effect at the next launch.
+static bool texpack_gate_on(void) {
+    const char *e = getenv("LARECOMP_TEXPACK");
+    if (e && *e) return atoi(e) != 0;
+    return g_settings.texpack;
+}
+static uint32_t texpack_pack_cap(void) {
+    const char *e = getenv("LARECOMP_TEXPACK_MAX");
+    int n = e && *e ? atoi(e) : g_settings.texpack_max;
+    return n == 1024 || n == 2048 ? (uint32_t)n : 0;  // out of range: full
+}
 
 // The full mip chain of a size (level 0 down to 1x1).
 static uint32_t pack_full_levels(uint32_t w, uint32_t h) {
@@ -784,7 +795,7 @@ static bool pack_use_png(NvnTexture *t, TexBackend *b, const char *path, const c
 static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     bool dump = dump_hash_enabled();
     if (b->pack_checked && b->pack_data_hash == guest_hash) return b->pack != NULL || b->pack_png != NULL;
-    if (!texpack_packs_enabled() && !dump) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
+    if (!(texpack_packs_enabled() && texpack_gate_on()) && !dump) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
     if (b->pack) { texpack_packs_dds_free((TexPackDds *)b->pack); free(b->pack); b->pack = NULL; }
     if (b->pack_png) { texpack_packs_png_free((TexPackPng *)b->pack_png); free(b->pack_png); b->pack_png = NULL; }
     b->pack_checked = true;

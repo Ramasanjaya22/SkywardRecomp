@@ -219,4 +219,18 @@ with tempfile.TemporaryDirectory() as directory:
             assert f'{key} = {value}\n' in saved, (lines, saved)
         count += 1
 
+    # Texture packs: the switch defaults on, the cap defaults Full; both round-trip; a cap other than 1024/2048 is Full
+    for lines, enabled, cap in [([], '1', '0'),
+                                (['texpack = 0', 'texpack_max = 2048'], '0', '2048'),
+                                (['texpack = 1', 'texpack_max = 1024'], '1', '1024'),
+                                (['texpack_max = 512'], '1', '0')]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'texpack', enabled, cap], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        for line in ('texpack = ' + enabled, 'texpack_max = ' + cap):
+            assert line + '\n' in saved, (lines, saved)
+        count += 1
+
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

@@ -52,6 +52,8 @@ Settings g_settings = {
     .vsync = false,
     .fullscreen_monitor = 0,
     .anti_lag = true,
+    .texpack = true,  // (a pack in <data root>/textures replaces matching game textures)
+    .texpack_max = 0,  // (Full: pack PNGs upload at their own size)
     .anisotropy = 16,
     .inv_keys = true,
     .tracker = true,
@@ -243,6 +245,11 @@ void settings_load(void) {
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "texpack")) g_settings.texpack = atoi(val) != 0;
+        else if (!strcmp(key, "texpack_max")) {  // (1024 / 2048: a PNG cap; anything else is Full = 0)
+            int n = atoi(val);
+            g_settings.texpack_max = n == 1024 || n == 2048 ? n : 0;
+        }
         else if (!strcmp(key, "fullscreen_monitor")) g_settings.fullscreen_monitor = atoi(val);
         else if (!strcmp(key, "anti_lag")) g_settings.anti_lag = atoi(val) != 0;
         else if (!strcmp(key, "fps")) {  // (auto, 30, 60, 90, 120, unlocked: anything else is auto)
@@ -509,5 +516,7 @@ void settings_save(void) {
             g_settings.cheat_moonjump, g_settings.cheat_loftwing, g_settings.cheat_beetle);
     fprintf(f, "cheat_move_speed = %.2f\ncheat_run_speed = %.2f\ncheat_game_speed = %.2f\n",
             g_settings.cheat_move_speed, g_settings.cheat_run_speed, g_settings.cheat_game_speed);
+    fprintf(f, "texpack = %d\n", g_settings.texpack);
+    fprintf(f, "texpack_max = %d\n", g_settings.texpack_max);
     fclose(f);
 }

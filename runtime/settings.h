@@ -54,6 +54,8 @@ typedef struct {
     bool vsync;              // Vulkan: FIFO present (waits for the display). Off: mailbox/immediate (SDL menu row, next launch)
     int fullscreen_monitor;  // 0 Auto: the window's current display; else the 1-based SDL display order
     bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch)
+    bool texpack;            // Vulkan: a pack in <data root>/textures replaces matching game textures (LARECOMP_TEXPACK=0/1, next launch)
+    int texpack_max;         // its PNG size cap: 0 = full, 1024 or 2048 (LARECOMP_TEXPACK_MAX)
     int fps_target;      // FPS_*: the frame rate (Auto: the game's own choice)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool free_cam;       // free camera without holding L
