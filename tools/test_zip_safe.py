@@ -59,6 +59,16 @@ def main():
         assert (staging / 'data' / 'file.bin').read_bytes() == bytes(range(256)) * 4
         assert (staging / 'stored.txt').read_bytes() == b'stored payload'
 
+        # A deflate entry that expands far past the I/O chunk (a texture full of one colour): zlib answers Z_BUF_ERROR when
+        # the output buffer fills before the stream ends, which is not damage. Reported as 'damaged' on real 4K packs.
+        big = zips / 'big.zip'
+        with zipfile.ZipFile(big, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('flat.bin', bytes(5_000_000))
+        staging = work / 'stage-big'
+        code, out = run(exe, big, staging)
+        assert code == 0 and out == 'OK', out
+        assert (staging / 'flat.bin').read_bytes() == bytes(5_000_000)
+
         # Path traversal, absolute path and nested ".." never leave the staging folder.
         for name, entry in [('traversal', '../evil.txt'), ('absolute', '/abs.txt'),
                             ('nested-traversal', 'mod/../../up.txt'), ('device', 'sub/CON.txt')]:

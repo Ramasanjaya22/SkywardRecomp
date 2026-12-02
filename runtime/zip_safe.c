@@ -189,7 +189,9 @@ static const char *stream_entry(FILE *f, const ZipEntry *e, FILE *out) {
                 produced += (uint32_t)have;
             }
             if (ret == Z_STREAM_END) break;
-            if (ret != Z_OK) { why = "the zip archive is damaged"; break; }
+            // Z_FINISH answers Z_BUF_ERROR when the output buffer filled before the stream ended: call again. A stream that
+            // really stopped is caught by the no-progress test below.
+            if (ret != Z_OK && ret != Z_BUF_ERROR) { why = "the zip archive is damaged"; break; }
             if (!have && !zs.avail_in && !remaining) {  // no progress left in the data: not a whole stream
                 why = "the zip archive is damaged";
                 break;
