@@ -147,6 +147,7 @@ jobs:
         run: |
           python3 tools/test_mods_json.py
           python3 tools/test_mods_install.py
+          python3 tools/test_reshade_fx.py
           python3 tools/test_texpack_packs.py
           python3 tools/test_mods_http.py
           python3 tools/test_zip_safe.py

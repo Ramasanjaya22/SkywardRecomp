@@ -7,6 +7,7 @@
 #include "mods_http.h"
 #include "mods_install.h"
 #include "platform.h"
+#include "../reshade_import.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -122,6 +123,13 @@ static bool part_progress(uint64_t done, uint64_t total, void *user) {
     return job_progress(p->base + done, p->total, p->j);
 }
 
+// The pack's textures first, then any ReShade presets and shaders the same drop carries (a bundle with none is fine).
+static bool install_staged(const char *root, const char *staging, const char *title, int id, int file_id, int replace,
+                           char *err, size_t err_size) {
+    return mods_install_from_staging(root, staging, title, id, file_id, replace, err, err_size) &&
+           reshade_import_stage(root, staging, NULL, err, err_size);
+}
+
 static void *install_worker(void *arg) {
     Job *j = (Job *)arg;
     char title[160], url[512], local[1100], err[256] = {0};
@@ -143,13 +151,13 @@ static void *install_worker(void *arg) {
 
     if (folder) {  // the picked folder is read-only staging: no unpack, no cleanup of the player's folder
         job_status(j, "Installing…");
-        if (!mods_install_from_staging(g.root, local, title, 0, 0, 1, err, sizeof err)) ok = false;
+        if (!install_staged(g.root, local, title, 0, 0, 1, err, sizeof err)) ok = false;
     } else if (*local) {  // a file the player picked (its own staging name, so two local installs can run together)
         snprintf(staging, sizeof staging, "%s/stage-local-%p", dir, (void *)j);
         job_status(j, "Installing…");
         plat_remove_tree(staging);
         if (!mods_unpack(local, staging, NULL, err, sizeof err) ||
-            !mods_install_from_staging(g.root, staging, title, 0, 0, 1, err, sizeof err))
+            !install_staged(g.root, staging, title, 0, 0, 1, err, sizeof err))
             ok = false;
         plat_remove_tree(staging);
     } else {
@@ -218,7 +226,7 @@ static void *install_worker(void *arg) {
                 ok = false;
             } else {
                 job_status(j, "Installing…");
-                if (!mods_install_from_staging(g.root, staging, title, id, parts.parts[0].file_id, 1, err, sizeof err))
+                if (!install_staged(g.root, staging, title, id, parts.parts[0].file_id, 1, err, sizeof err))
                     ok = false;
             }
             plat_remove_tree(staging);
