@@ -277,6 +277,12 @@ jobs:
           install: make git python
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
             vulkan-memory-allocator:p libarchive:p
+      # (diagnostic: on image win22/20261123 the bare clang compiled C as C++, 2026-12-02; -### shows the driver
+      # mode, any configuration file it read and the env that can steer it)
+      - name: clang driver
+        run: |
+          which -a clang; env | grep -iE '^(CCC_|CLANG|CPATH|C_INCLUDE|CPLUS)' || true
+          echo 'int x;' > /tmp/t.c; clang -### -c /tmp/t.c 2>&1 | head -8
       - name: App builds
         run: make -j"$(nproc)" build/skywardrecomp.exe
       - name: Build cache and resume tests
@@ -292,7 +298,6 @@ jobs:
         run: python3 tools/test_delete_guard.py
       - name: Game-file detection (the right .nsp among unrelated, update, DLC and damaged files)
         run: |
-          which -a clang; clang --version | head -1  # (diagnostic: 2026-12-02 the runner compiled C as C++)
           python3 tools/test_game_find.py
       - name: Update (1.0.1) RomFS merge tests
         run: python3 tools/test_extract_update.py
