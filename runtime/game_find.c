@@ -202,6 +202,10 @@ static void walk(Walk *w, const char *dir, int depth) {
         if (w->nromfs < 16) snprintf(w->romfs[w->nromfs++], GAME_FIND_PATH, "%s", dir);
         is_game_dir = 1;
     }
+    // an earlier .nsp setup's extracted/ folder: romfs.bin with its index.json is the romfs (issue #30); its exefs is below
+    snprintf(p, sizeof p, "%s/romfs.bin", dir);
+    snprintf(q, sizeof q, "%s/index.json", dir);
+    if (is_file(p) && is_file(q) && w->nromfs < 16) snprintf(w->romfs[w->nromfs++], GAME_FIND_PATH, "%s", p);
     if (is_game_dir) return;
     DIR *d = opendir(dir);
     if (!d) return;

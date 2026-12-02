@@ -18,7 +18,8 @@ typedef struct {
 } GameFindNote;
 
 typedef struct {
-    char exefs[GAME_FIND_PATH], romfs[GAME_FIND_PATH];  // the extracted game files ("" if not found); both set = usable as is
+    char exefs[GAME_FIND_PATH], romfs[GAME_FIND_PATH];  // the extracted game files ("" if not found); both set = usable as is.
+                                                        // romfs: a folder, or an earlier .nsp setup's romfs.bin (index.json beside it)
     char nsp[GAME_FIND_PATH];                           // the base-game package to extract ("" if none)
     char nsp_why[200];                                  // why that one was chosen
     char update[GAME_FIND_PATH];                        // the 1.0.1 update package found with it ("" if none): applied over the base game
