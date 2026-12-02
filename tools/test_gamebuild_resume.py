@@ -235,6 +235,14 @@ with tempfile.TemporaryDirectory() as temporary:
         assert not run() and b'free disk space' in why.value,why.value
         del os.environ['LARECOMP_BUILD_MIN_FREE']
         assert run(),why.value
+        # a source checkout (its venv's python and tools/gen.py, no bundled zig) finds clang without LARECOMP_CC
+        venv_python=resources/'tools'/('venv/Scripts/python.exe' if os.name=='nt' else 'venv/bin/python')
+        venv_python.parent.mkdir(parents=True); venv_python.write_text('fixture\n')
+        (resources/'tools/gen.py').write_text('fixture\n')
+        saved={k:os.environ.pop(k) for k in ('LARECOMP_GEN','LARECOMP_CC')}
+        library.gamebuild_available.restype=ct.c_bool
+        assert library.gamebuild_available(),'source checkout: no compiler found without LARECOMP_CC'
+        os.environ.update(saved)
         print('Build scheduler: cancellation/resume, cleanup, repair, failed-build preservation, compiler relocation and invalidation passed')
     finally:
         for pid in list(processes): kill(pid)
