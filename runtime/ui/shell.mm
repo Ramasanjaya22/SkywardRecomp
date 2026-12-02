@@ -210,6 +210,14 @@ static void draw_icon(ImDrawList *dl, int icon, ImVec2 c, float r, ImU32 col) {
             }
         break;
     }
+    case SHELL_ICON_FX: {  // a sun: a ring with eight rays (a post-processing look)
+        dl->AddCircle(c, r * 0.38f, col, 0, t);
+        for (int i = 0; i < 8; i++) {
+            float ang = (float)i * 0.7853982f, cs = cosf(ang), sn = sinf(ang);
+            dl->AddLine(ImVec2(c.x + cs * r * 0.62f, c.y + sn * r * 0.62f), ImVec2(c.x + cs * r * 0.95f, c.y + sn * r * 0.95f), col, t);
+        }
+        break;
+    }
     }
 }
 
