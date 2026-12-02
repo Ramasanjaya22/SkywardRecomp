@@ -28,6 +28,9 @@ static int rm_tree(const char *path) {
 }
 bool plat_remove_tree(const char *dir) { return rm_tree(dir) == 0; }
 
+// Stub for the unit test: the pack code linked in for the VRAM estimate reads it in its scan (never called here).
+const char *rt_data_root(void) { return NULL; }
+
 int main(int argc, char **argv) {
     char err[256] = {0};
     if (argc < 3) return 2;
@@ -72,6 +75,12 @@ int main(int argc, char **argv) {
             }
         mods_installed_free(&list);
         return found ? 0 : 1;
+    }
+    if (!strcmp(argv[1], "bytes") && argc == 4) {
+        uint64_t disk = 0, vram = 0;
+        if (!mods_texture_pack_bytes(argv[2], argv[3], &disk, &vram)) return 1;
+        printf("%llu|%llu", (unsigned long long)disk, (unsigned long long)vram);
+        return 0;
     }
     if (!strcmp(argv[1], "files") && argc == 4) {
         char side[2048];

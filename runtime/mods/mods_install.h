@@ -47,6 +47,10 @@ void mods_installed_free(ModsInstalledList *list);
 bool mods_installed_load(const char *root, ModsInstalledList *out);
 void mods_installed_dir(const char *root, const char *name, char *out, size_t n);
 
+// A texture pack's size on disk and an approximate VRAM footprint: one stat per listed file, plus each .png's IHDR
+// w*h*4 (RGBA8); a .dds is block-compressed and counts 0. False for an unknown name or a romfs mod.
+bool mods_texture_pack_bytes(const char *root, const char *name, uint64_t *disk, uint64_t *vram);
+
 // replace: update a texture pack installed under the same name (own files overwritten, orphans removed); a romfs
 // mod and a basename another texture mod owns still refuse.
 bool mods_install_from_staging(const char *root, const char *staging, const char *title, int source_id, int file_id,

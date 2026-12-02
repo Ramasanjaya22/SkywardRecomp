@@ -2,6 +2,7 @@
 // only places files there, records what it placed in a manifest, and can undo or disable that placement.
 #include "mods_install.h"
 
+#include "../nvn/texpack_packs.h"  // png_dims: the VRAM estimate reads IHDRs, never decodes
 #include "platform.h"
 
 #include <dirent.h>
@@ -250,23 +251,39 @@ static void nameset_free(NameSet *set) {
     memset(set, 0, sizeof *set);
 }
 
-// files_n and bytes for a texture pack: one stat per listed file, in the folder its on/off state keeps it.
-static void texture_stats(const char *root, ModsInstalled *m) {
-    if (m->type != MODS_TYPE_TEXTURES) return;
-    char *list = read_file_list(root, m->name);
+// One stat per listed file (one IHDR read per .png too). files_n/bytes feed the installed list; disk/vram feed the
+// Textures page's size line. The listed name is a basename for texture mods and a path for romfs mods.
+static void pack_files_walk(const char *root, const char *name, bool enabled, int *files_n, uint64_t *disk,
+                            uint64_t *vram) {
+    char *list = read_file_list(root, name);
     if (!list) return;
     char dir[P];
-    if (m->enabled) snprintf(dir, sizeof dir, "%s/textures", root);
-    else snprintf(dir, sizeof dir, "%s/mods/off_%s", root, m->name);
+    if (enabled) snprintf(dir, sizeof dir, "%s/textures", root);
+    else snprintf(dir, sizeof dir, "%s/mods/off_%s", root, name);
     char *p = list, *line;
     while ((line = next_line(&p))) {
         if (!*line) continue;
         char file[P];
         struct stat sb;
         snprintf(file, sizeof file, "%s/%s", dir, line);
-        if (!stat(file, &sb) && S_ISREG(sb.st_mode)) m->files_n++, m->bytes += (uint64_t)sb.st_size;
+        if (stat(file, &sb) || !S_ISREG(sb.st_mode)) continue;
+        if (files_n) (*files_n)++;
+        if (disk) *disk += (uint64_t)sb.st_size;
+        if (vram) {
+            size_t n = strlen(line);
+            if (n > 4 && !strcasecmp(line + n - 4, ".png")) {
+                uint32_t w = 0, h = 0;
+                if (texpack_packs_png_dims(file, &w, &h)) *vram += (uint64_t)w * h * 4;
+            }
+        }
     }
     free(list);
+}
+
+// files_n and bytes for a texture pack: one stat per listed file, in the folder its on/off state keeps it.
+static void texture_stats(const char *root, ModsInstalled *m) {
+    if (m->type != MODS_TYPE_TEXTURES) return;
+    pack_files_walk(root, m->name, m->enabled, &m->files_n, &m->bytes, NULL);
 }
 
 bool mods_name_disabled(const char *name) { return name && !strncmp(name, "off_", 4); }
@@ -824,6 +841,16 @@ static bool find_manifest(const char *root, const char *name, char *path, size_t
     free(legacy);
     mods_installed_free(&list);
     return ok;
+}
+
+bool mods_texture_pack_bytes(const char *root, const char *name, uint64_t *disk, uint64_t *vram) {
+    if (!root || !name || !*name || !disk || !vram) return false;
+    char manifest[P];
+    ModsInstalled m;
+    if (!find_manifest(root, name, manifest, sizeof manifest, &m) || m.type != MODS_TYPE_TEXTURES) return false;
+    *disk = 0, *vram = 0;
+    pack_files_walk(root, m.name, m.enabled, NULL, disk, vram);
+    return true;
 }
 
 // Each texture file lives in textures/ when enabled and in mods/off_<name>/ when disabled.

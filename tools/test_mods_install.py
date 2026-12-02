@@ -4,8 +4,10 @@ with no game data. Run: python tools/test_mods_install.py (Windows: MSYS2 UCRT64
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
 import tempfile
+import zlib
 
 root = Path(__file__).resolve().parents[1]
 LOAD = Path('load') / '01002DA013484000'
@@ -14,7 +16,8 @@ LOAD = Path('load') / '01002DA013484000'
 def build(work):
     exe = work / ('mods_probe.exe' if os.name == 'nt' else 'mods_probe')
     subprocess.run([*shlex.split(os.environ.get('CC', 'clang')), '-std=gnu11', '-O1', '-D_FILE_OFFSET_BITS=64',
-                    '-Iruntime', 'tools/test_mods_install.c', 'runtime/mods/mods_install.c', '-o', str(exe)],
+                    '-Iruntime', 'tools/test_mods_install.c', 'runtime/mods/mods_install.c',
+                    'runtime/nvn/texpack_packs.c', '-lz', '-o', str(exe)],
                    cwd=root, check=True)
     return exe
 
@@ -27,6 +30,18 @@ def run(exe, *args):
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+
+def write_png(path, w, h):
+    pixels = b''.join(b'\x00' + b'\x00' * (w * 4) for _ in range(h))
+    write(path, b'\x89PNG\r\n\x1a\n'
+          + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+          + chunk(b'IDAT', zlib.compress(pixels))
+          + chunk(b'IEND', b''))
 
 
 def main():
@@ -107,6 +122,19 @@ def main():
         assert not (data / 'textures' / hashed).exists()
         assert not (data / 'mods' / 'manifests' / f'{texname}.txt').exists()
 
+        # The size line: a pack of real PNGs reports its disk bytes and each PNG's full RGBA8 footprint as VRAM.
+        png_pack = work / 'PNG Pack'
+        png_names = ['tex2d_' + 'c' * 32 + '_4x4x1.png', 'tex2d_' + 'd' * 32 + '_4x4x1.png']
+        for n in png_names:
+            write_png(png_pack / 'textures' / n, 4, 4)
+        assert run(exe, 'install', data, png_pack, 'PNG Pack', 5, 6) == (0, 'OK')
+        png_disk = sum((png_pack / 'textures' / n).stat().st_size for n in png_names)
+        assert run(exe, 'bytes', data, '5-png-pack') == (0, f'{png_disk}|{2 * (4 * 4 * 4)}')
+        # The estimate follows the pack's files into mods/off_<name>/ while it is switched off.
+        assert run(exe, 'toggle', data, '5-png-pack', 0) == (0, 'OK')
+        assert run(exe, 'bytes', data, '5-png-pack') == (0, f'{png_disk}|{2 * (4 * 4 * 4)}')
+        assert run(exe, 'toggle', data, '5-png-pack', 1) == (0, 'OK')
+
         # One texture pack often repeats a hash-named file in two folders; install it once, not twice.
         stage = work / 'stage-dupe'
         dup = 'tex2d_' + 'b' * 32 + '_512x512x1.dds'
@@ -114,6 +142,8 @@ def main():
         write(stage / 'b' / dup, b'DUP')
         assert run(exe, 'install', data, stage, 'Dup Pack', 777, 888) == (0, 'OK')
         assert (data / 'textures' / dup).read_bytes() == b'DUP'
+        # A DDS is block-compressed: it counts on disk and as 0 VRAM (the estimate says so).
+        assert run(exe, 'bytes', data, '777-dup-pack') == (0, '3|0')
 
         # A real 4K pack: 600 Kenji-named files inside the Ryujinx portable bundle, over the old inline 16 KB list.
         # The downloaded folder is the staging tree itself: the installer reads it and never writes it.
