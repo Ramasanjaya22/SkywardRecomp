@@ -67,17 +67,17 @@
 - [ ] **Step 3:** `THIRD_PARTY_NOTICES.md`: ReShade FX, Patrick Mours, BSD-3-Clause, upstream commit `7bf9de8b`.
 - [ ] **Step 4:** Build `make build/skywardrecomp.exe` (or the new objects) - the compiler links unused.
 
-### Task 2: Port the runtime
+### Task 2: Port the runtime, in three parts
 
-**Objective:** `rt::reshade` with Longshot's behaviour: presets parse, shaders compile to SPIR-V, passes record into a command buffer.
+**Objective:** `rt::reshade` with Longshot's behaviour: presets parse, shaders compile to SPIR-V, passes record into a command buffer. The port is split because the source couples to Longshot's renderer types; each part compiles on its own with no behaviour wired yet.
 
-**Files:** Create `runtime/nvn/vulkan/reshade/*` (from `I:/Games/Longshot/gpu/vk/reshade/`); modify the Vulkan source list.
+**Files:** Create `runtime/nvn/vulkan/reshade/*` (from `I:/Games/Longshot/gpu/vk/reshade/`); modify the Vulkan source list in `Makefile` (`BACKEND_SRC` does not recurse: add `runtime/nvn/vulkan/reshade/*.cpp` to both platform branches).
 
-- [ ] **Step 1:** Port `fx_files`, `fx_compile`, `fx_preset`, `fx_pipeline_cache`, `fx_texture`, `fx_runtime` with the namespace renamed (`mkwvk::reshade` -> `rt::reshade`), include paths adjusted, and a first-line credit: `// Longshot's <file> (GPL-3.0), used here under MIT per the owner's 2026-11-25 exception.`
-- [ ] **Step 2:** Drop `fx_builtin.h`/`fx_clarity.h` (Clarity is Longshot's own Zelda grade set; the Henriko presets are the product here). The only built-in preset is Off.
-- [ ] **Step 3:** Replace its `Texture`/`vk_internal.h` types with ours (`TexBackend`, `vk.h`); `record(cmd, picture, level, native_hdr)` keeps its meaning: grade `picture` at mip `level` in place.
-- [ ] **Step 4:** `tick()` and `status()` updated on the render thread only; no ImGui call waits on a compile (compile runs where the first frame needs it, as Longshot does).
-- [ ] **Step 5:** Build the new objects; `python tools/test_reshade_fx.py` (Task 6) still red on purpose.
+Every ported file opens with the credit line: `// Longshot's <file> (GPL-3.0), used here under MIT per the owner's 2026-11-25 exception.` Namespace `rt::reshade`. The project builds C++17 (`Makefile:222`), the source uses C++20 `std::span`: replace it with `const std::vector<std::filesystem::path>&`.
+
+- [ ] **Task 2a: files, compiler, preset (no Vulkan types).** Port `fx_files`, `fx_compile`, `fx_preset`. `compile_fx`, `parse_preset`, `load_preset`, `preset_definitions` keep their shapes. Build the objects - this part links nothing from the renderer.
+- [ ] **Task 2b: GPU resources.** Port `fx_texture` and `fx_pipeline_cache`, replacing Longshot's `Texture`/`vk_internal.h` types with ours (`TexBackend`, `vk.h`, the upload command buffer). Build the objects.
+- [ ] **Task 2c: the effect runtime.** Port `fx_runtime` (897 lines: passes, uniforms, textures, depth, status), keeping `record(cmd, picture, level, native_hdr)` meaning "grade `picture` at mip `level` in place". `tick()`/`status()` are called from the render thread only; no UI call waits on a compile. Drop `fx_builtin.h`/`fx_clarity.h` - the only built-in preset is Off. Build the objects and the exe; `python tools/test_reshade_fx.py` (Task 6) stays red on purpose.
 
 ### Task 3: The present hook
 
