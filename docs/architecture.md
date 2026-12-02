@@ -57,6 +57,13 @@ The game draws through NVN, the Switch's GPU API, with shaders compiled for the 
 
 Per-GPU defaults in the Vulkan backend are listed in [vulkan-gpu-defaults.md](vulkan-gpu-defaults.md).
 
+**Texture packs.** The start screen's **Textures** page (`runtime/ui/textures.mm`) manages Kenji-NX packs. A pack is
+a mod: its files sit flat in `<data root>/textures/`, the list of files moves to the `mods/manifests/<name>.files`
+sidecar, and turning the pack off moves those files to `mods/off_<name>/`. Replacement is Vulkan only:
+`runtime/nvn/texpack_packs.c` finds a file by the texture's XXH3-128 hash, and `runtime/nvn/vulkan/textures.c`
+uploads a PNG at the pack's size, clamps it to the size cap, and skips the lookup when the switch is off. Nothing
+from a pack ships with the app, and the launcher never downloads one.
+
 ## Menus and settings
 
 The overlay menu and the start screen use Dear ImGui (`runtime/ui/`, `third_party/imgui`). Settings live in

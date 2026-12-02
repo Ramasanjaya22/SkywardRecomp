@@ -71,7 +71,8 @@ Texture and model mods load in game. Two examples (mod authors' work, not shippe
 | 60 / 90 / 120 fps | supported | frame-rate setting Auto/30/60/90/120/Unlocked (Settings, and RecompLauncher's Frame Rate); 90 s `--play` baseline 59-60 fps; 90/120/Unlocked still experimental |
 | Long-session stability / full playthrough | `███░░░░░░░` 30% | 150 s+ runs OK, no full playthrough |
 | Keyboard + mouse (mouse camera, mouse combat, key map) | `██████████` 100% | see Keyboard + mouse below |
-| Mods (texture packs, model mods, install / order / conflicts) | supported | texture pack on/off and Remove fixed in 0.8.5; see Mods above |
+| Mods (model mods, install / order / conflicts) | supported | see Mods above |
+| Texture packs (4K pack, install / enable / remove, size cap) | experimental | Vulkan only; see Texture packs below |
 | Launcher and menu (one theme, Low / Mid / High video preset, first-run look question) | `██████████` 100% | done |
 
 Where shown, the percentage is a rough milestone estimate, not a measured figure; the two rows above are qualitative because the available evidence supplies no defensible percentage for them after 2026-11-22. Evidence: `TASKS.md:28` (old SS-table 30% was LA leftovers), `TASKS.md:165` (90 s 59-60 fps baseline), commits `316eec43`, `068ceed6`, `9d4fbbfd`, `61de4f7c` (frame-rate setting/pacing), and the current address tables (2 verified SS addresses in each patch table, runtime tables all `0x0`).
@@ -118,15 +119,28 @@ See [docs/BUILD-windows.md](docs/BUILD-windows.md) (MSYS2 UCRT64, clang, Vulkan 
 
 ## Texture packs (Vulkan, experimental)
 
-Put your own DDS or PNG files in `textures/` under the data root (next to `extracted/` and `save/`); subfolders are
-scanned too. Filenames follow Kenji-NX: `<prefix>_<32 hex XXH3-128>_<w>x<h>x<d>.dds`, for example
-`tex2d_99aa06d3014798d86001c324468d497f_1024x1024x1.dds`. Only BC1, BC3, BC5 and BC7 files that match the game
-texture's format are used: a DDS is uploaded block for block, so its dimensions must be the game's. A file whose size
-tag differs (an upscaled pack) is still found by its hash: a PNG at any resolution is sampled down to the game
-texture's size (and to each mip), and it is used where an upscaled DDS cannot be. The first 20 replacements are logged
-as `[texpack] replaced <texture> with <file>`, then the total at exit; a missing file or a wrong format is logged once
-and the game texture is kept. Kenji-NX's level/slice form (`..._0x0.dds`) is accepted too. No texture packs ship with
-the app.
+Download the pack from its author's page. The start screen's **Textures** page links Henriko Magnifico's 4K pack in its
+**Get the 4K pack** row; the app never downloads, bundles or ships a pack.
+
+Open **Textures** on the start screen, press **Install from zip...** or **Install from folder...** and pick what you
+downloaded. The whole download is fine: the launcher looks through it and keeps the texture files, so you don't have to
+find the textures folder yourself. Restart the game afterwards. The log shows a `[texpack] N pack file(s) in ...` line,
+then `[texpack] replaced ...` lines as textures swap in.
+
+**Replace textures** turns replacement on or off. **Size cap** sets the largest uploaded image (Full, 2048 or 1024);
+lower sizes save VRAM. Each installed pack has its own enable toggle, **Open folder** and **Remove**. The switch and the
+cap apply at the next launch. Texture packs need the Vulkan renderer: they're experimental and don't load with Metal
+yet.
+
+Power users can skip the launcher. Put DDS or PNG files in `textures/` under the data root (next to `extracted/` and
+`save/`); subfolders are scanned too. Filenames follow Kenji-NX: `<prefix>_<32 hex XXH3-128>_<w>x<h>x<d>.dds`, for
+example `tex2d_99aa06d3014798d86001c324468d497f_1024x1024x1.dds`. A PNG is found by its hash and uploaded at the
+pack's size (a smaller PNG stays at the game's size), with mips from the pack or resampled from level 0; the size cap
+clamps it. A DDS uploads block for block at its own size, so its dimensions must be a power-of-two multiple of the game
+texture's. Only BC1, BC3, BC5 and BC7 files matching the game texture's format are used; depth textures are never
+replaced. The first 20 replacements are logged as `[texpack] replaced <texture> with <file>`, then the total at exit; a
+missing file or a wrong format is logged once and the game texture is kept. Kenji-NX's level/slice form (`..._0x0.dds`)
+is accepted too.
 
 ## Legal
 
