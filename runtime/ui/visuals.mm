@@ -22,6 +22,7 @@ extern "C" {
 
 static ReshadeImportScan g_scan;
 static bool g_scanned;
+static bool g_select_failed;  // the last pick did not take (file gone or unreadable)
 static char g_sel[256];  // selected.txt, read with the scan: not once per frame
 
 static void visuals_rescan(bool force) {
@@ -71,25 +72,28 @@ extern "C" void visuals_draw(float scale) {
     opt_section("Post-processing");
     if (!g_scan.presets_n) opt_disable_next("Put a preset in the presets folder first.");
     if (opt_toggle("Post-processing", &on, false, "Runs your ReShade preset on the picture. Starts off each launch.")) {
+        g_select_failed = false;
         if (!on) las_reshade_select_off();
         else {
             char file[128];
             snprintf(file, sizeof file, "%s.ini", g_scan.presets[remembered >= 0 ? remembered : 0]);
-            las_reshade_select(file);
+            g_select_failed = !las_reshade_select(file);
             visuals_rescan(true);  // picks up the new selected.txt
         }
     }
     int idx = on && remembered >= 0 ? remembered + 1 : 0;
     if (opt_choice("Preset", &idx, names, g_scan.presets_n + 1, 0, "Picks the preset, named as its file is. Off "
                    "turns the effect off.")) {
+        g_select_failed = false;
         if (!idx) las_reshade_select_off();
         else {
             char file[128];
             snprintf(file, sizeof file, "%s.ini", names[idx]);
-            las_reshade_select(file);
+            g_select_failed = !las_reshade_select(file);
             visuals_rescan(true);  // picks up the new selected.txt
         }
     }
+    if (g_select_failed) ImGui::TextDisabled("That preset could not be loaded. Rescan and try again.");
     char st[256];
     las_reshade_status(st, sizeof st);
     if (st[0]) {

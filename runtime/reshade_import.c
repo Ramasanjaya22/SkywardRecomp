@@ -115,7 +115,8 @@ bool reshade_import_scan(const char *root, ReshadeImportScan *out) {
     struct dirent *e;
     while (d && (e = readdir(d)) && out->presets_n < RESHADE_IMPORT_MAX_PRESETS) {
         size_t n = strlen(e->d_name);
-        if (e->d_name[0] == '.' || !has_ext(e->d_name, ".ini", NULL) || n - 4 >= sizeof out->presets[0]) continue;
+        // Exact ".ini": the runtime lists and selects presets by that exact name, so "Foo.INI" would show here and never load.
+        if (e->d_name[0] == '.' || n < 5 || strcmp(e->d_name + n - 4, ".ini") || n - 4 >= sizeof out->presets[0]) continue;
         memcpy(out->presets[out->presets_n], e->d_name, n - 4);
         out->presets[out->presets_n++][n - 4] = 0;
     }

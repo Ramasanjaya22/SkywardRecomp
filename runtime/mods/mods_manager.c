@@ -126,8 +126,11 @@ static bool part_progress(uint64_t done, uint64_t total, void *user) {
 // The pack's textures first, then any ReShade presets and shaders the same drop carries (a bundle with none is fine).
 static bool install_staged(const char *root, const char *staging, const char *title, int id, int file_id, int replace,
                            char *err, size_t err_size) {
-    return mods_install_from_staging(root, staging, title, id, file_id, replace, err, err_size) &&
-           reshade_import_stage(root, staging, NULL, err, err_size);
+    // The textures are installed by then, so a bundle ReShade refuses (too big) is a note on a finished install, not a
+    // failed job: err carries the reason and the caller shows it on the "Installed" line.
+    if (!mods_install_from_staging(root, staging, title, id, file_id, replace, err, err_size)) return false;
+    reshade_import_stage(root, staging, NULL, err, err_size);
+    return true;
 }
 
 static void *install_worker(void *arg) {
@@ -241,7 +244,8 @@ static void *install_worker(void *arg) {
         snprintf(j->err, sizeof j->err, "%s", err[0] ? err : "the install failed");
         snprintf(j->status, sizeof j->status, "Failed");
     } else {
-        snprintf(j->status, sizeof j->status, "Installed — restart to use");
+        if (err[0]) snprintf(j->status, sizeof j->status, "Installed, presets skipped: %s", err);
+        else snprintf(j->status, sizeof j->status, "Installed — restart to use");
     }
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);

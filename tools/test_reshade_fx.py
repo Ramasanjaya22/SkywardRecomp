@@ -165,6 +165,10 @@ def main():
         assert not (data / 'reshade' / 'presets' / 'ReShade.ini').exists()
         code, out = run(exe, 'scan', data)
         assert out == 'preset|A_Preset\npreset|B_Preset\nshaders|2\ntextures|1', out
+        # The runtime selects presets by the exact name "<stem>.ini", so a "Foo.INI" must not be listed.
+        write(data / 'reshade' / 'presets' / 'C_Upper.INI', 'Techniques=Fake@Fake.fx\n')
+        code, out = run(exe, 'scan', data)
+        assert 'C_Upper' not in out and 'preset|B_Preset' in out, out
 
         # A bundle with shaders but no presets stages the shaders and is not an error.
         data2 = work / 'data2'
