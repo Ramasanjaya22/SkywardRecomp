@@ -192,6 +192,23 @@ int main(int argc, char **argv) {
     path_of(p, sizeof p, "B3", "Only"); find(p, &g);
     CHECK(g.exefs[0] && !g.romfs[0] && !g.nsp[0] && !g.from_parent, "B3: exefs '%s' romfs '%s'", g.exefs, g.romfs);
 
+    // B4: an earlier setup's extracted/ folder (a .nsp setup: exefs + romfs.bin + index.json, no romfs folder), picked
+    // again after an update of SkywardRecomp (issue #30): the image is the romfs
+    path_of(p, sizeof p, "B4", "data/extracted/exefs/main"); write_file(p, "x", 1);
+    path_of(p, sizeof p, "B4", "data/extracted/exefs/main.npdm"); write_file(p, "x", 1);
+    path_of(p, sizeof p, "B4", "data/extracted/romfs.bin"); write_file(p, "x", 1);
+    path_of(p, sizeof p, "B4", "data/extracted/index.json"); write_file(p, "{}", 2);
+    path_of(p, sizeof p, "B4", "data"); find(p, &g);
+    if (!g_legacy)
+        CHECK(ends_with(g.exefs, "/B4/data/extracted/exefs") && ends_with(g.romfs, "/B4/data/extracted/romfs.bin") && !g.nsp[0],
+              "B4: exefs '%s' romfs '%s'", g.exefs, g.romfs);
+    // B5: a romfs.bin without its index.json is not the game's image (an unrelated file of that name)
+    path_of(p, sizeof p, "B5", "x/exefs/main"); write_file(p, "x", 1);
+    path_of(p, sizeof p, "B5", "x/exefs/main.npdm"); write_file(p, "x", 1);
+    path_of(p, sizeof p, "B5", "x/romfs.bin"); write_file(p, "x", 1);
+    path_of(p, sizeof p, "B5", "x"); find(p, &g);
+    CHECK(g.exefs[0] && !g.romfs[0], "B5: romfs '%s'", g.romfs);
+
     // C: several packages: update, DLC, another game, damaged one, and the base (named so the wrong ones sort and list first)
     path_of(p, sizeof p, "C", "a_update.nsp"); pfs0(p, UPDATE, 3, 0);
     path_of(p, sizeof p, "C", "b_dlc.nsp"); pfs0(p, DLC, 2, 0);

@@ -831,7 +831,7 @@ static void *extract_thread(void *) {
     g_done = 0, g_total = 0, g_phase_base = 0, g_build_frac = -1, g_copy_skipped = false;
     game_files_changed();
     std::string exefs, romfs, nsp, update, found_text;
-    bool unusable = false;  // (game packages rather than its files)
+    bool unusable = false, image = false;  // (unusable: game packages rather than its files; image: romfs is a romfs.bin)
     if (src.empty() && check_copied_files(g_root).empty()) {  // copied already (an update needs new game code)
         g_copy_skipped = true;
         if (!build_game_code()) goto done;
@@ -864,7 +864,9 @@ static void *extract_thread(void *) {
         goto check;
     }
     if (!build_id_ok(exefs)) { set_failure(FAIL_VERSION); goto done; }
-    if (int want = game_romfs_files(game_version_of_main((exefs + "/main").c_str()))) {
+    // an earlier .nsp setup's romfs.bin (+ index.json): copied as it is, served whole (issue #30)
+    image = romfs.size() >= 10 && romfs.compare(romfs.size() - 10, 10, "/romfs.bin") == 0;
+    if (int want = image ? 0 : game_romfs_files(game_version_of_main((exefs + "/main").c_str()))) {
         if (int have = count_files(romfs); have < want) {  // (an incomplete copy: refused before copying it)
             fprintf(stderr, "[launcher] %s: %d of %d romfs files\n", romfs.c_str(), have, want);
             set_failure(FAIL_MISSING, have, NULL, want);
@@ -883,11 +885,16 @@ static void *extract_thread(void *) {
         rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
         game_files_changed();
         mkdir(g_root.c_str(), 0755);
-        unsigned long long rbytes = romfs_dir_bytes(romfs.c_str());
+        struct stat ist;
+        unsigned long long rbytes = image ? (stat(romfs.c_str(), &ist) == 0 ? (unsigned long long)ist.st_size : 0)
+                                          : romfs_dir_bytes(romfs.c_str());
         g_total = rbytes;
         set_job("Copying the game files...");
+        std::string index = romfs.substr(0, romfs.size() - strlen("romfs.bin")) + "index.json";
         if (!romfs_copy_tree(exefs.c_str(), (g_root + "/exefs").c_str(), NULL) ||
-            !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress)) {
+            (image ? !romfs_copy_file(index.c_str(), (g_root + "/index.json").c_str(), NULL) ||
+                         !romfs_copy_file(romfs.c_str(), (g_root + "/romfs.bin").c_str(), setup_progress)
+                   : !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress))) {
             set_failure(FAIL_COPY);
             goto done;
         }

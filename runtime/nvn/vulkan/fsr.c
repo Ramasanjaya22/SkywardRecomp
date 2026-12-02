@@ -1,6 +1,6 @@
 // SKY-26: the optional AMD FSR 3.1 / 4 engine on the shared temporal chain. Only AMD's MIT-licensed API headers
-// are compiled in; the signed DLLs are loaded from the user's PC. No AMD DLL -> fsr_why() says why, the menu
-// hides the row and the old upscalers run unchanged.
+// are compiled in; the signed DLLs (tools/fetch_fsr.sh, shipped next to the exe) are loaded at run time. No AMD DLL
+// -> fsr_why() says why, the menu hides the row and the old upscalers run unchanged.
 #include "fsr.h"
 
 #include "../../rt.h"

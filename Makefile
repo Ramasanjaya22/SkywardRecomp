@@ -196,6 +196,14 @@ $(B)/ngx/lib%.a:
 	ar rcs $@
 LDFLAGS += -L$(B)/ngx
 endif
+else ifeq ($(PLATFORM)-$(ARCH),linux-x86_64)
+# (Linux x86-64: <folder> with include/ and lib/libnvsdk_ngx.a, tools/fetch_ngx.sh <folder> linux; a GCC-built C++
+# archive, so libstdc++. NVIDIA ships no aarch64 build)
+NGX_SDK ?= $(LARECOMP_NGX_SDK)
+ifneq ($(NGX_SDK),)
+RTFLAGS += -DLARECOMP_NGX -I$(NGX_SDK)/include
+LDFLAGS += $(NGX_SDK)/lib/libnvsdk_ngx.a -lstdc++
+endif
 endif
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP) \
             $(if $(and $(filter windows,$(PLATFORM)),$(filter aarch64,$(ARCH))),-stdlib=libc++)
@@ -379,6 +387,10 @@ dist:
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
+	# NVIDIA DLSS (tools/fetch_ngx.sh): its runtime next to the exe, where dlss.c looks, with NVIDIA's license
+	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
+	# AMD FSR 3.1 / 4 (tools/fetch_fsr.sh; AMD ships x64 DLLs only): its signed DLLs next to the exe, where fsr.c looks
+	$(if $(filter aarch64,$(ARCH)),,$(if $(wildcard build/amd_fidelityfx_loader_vk.dll),cp build/amd_fidelityfx_loader_vk.dll build/amd_fidelityfx_upscaler_vk.dll build/AMD-FidelityFX-LICENSE.md "$(DIST)/"))
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
 	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.

@@ -149,6 +149,13 @@ jobs:
           install: make git curl tar xz diffutils zip unzip
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
             vulkan-memory-allocator:p nasm:p libarchive:p
+      # the tests' bare "clang" ran in C++ mode on this job ("treating 'c' input as 'c++'", 2026-12-02) though ci.yml's
+      # passes: name the UCRT64 compilers by full path so Python's subprocess can't resolve another driver
+      - name: UCRT64 clang for the Python tests
+        run: |
+          echo "CC=$(cygpath -m /ucrt64/bin/clang.exe)" >> "$GITHUB_ENV"
+          echo "CXX=$(cygpath -m /ucrt64/bin/clang++.exe)" >> "$GITHUB_ENV"
+          which -a clang; /ucrt64/bin/clang --version | head -1
       - name: Tests on Windows (junctions, paths)
         run: |
           python3 tools/test_game_find.py
@@ -181,6 +188,13 @@ jobs:
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       # (make dist: the exe holds no game code, no GPL codec libraries)
+      # NVIDIA DLSS / DLAA (x86-64 only: NVIDIA ships no ARM64 build): the pinned SDK, sha256-checked; make dist ships
+      # its runtime, nvngx_dlss.dll, next to the exe with NVIDIA's license (redistribution allowed by the owner's agreement)
+      - name: NVIDIA DLSS SDK
+        run: tools/fetch_ngx.sh build/ngx-sdk && echo "LARECOMP_NGX_SDK=$(cygpath -m build/ngx-sdk)" >> "$GITHUB_ENV"
+      # AMD FSR 3.1 / 4 (x64 only): the pinned FidelityFX SDK DLLs, sha256-checked, into build/; make dist ships them
+      - name: AMD FSR DLLs
+        run: tools/fetch_fsr.sh
       - name: Release zip
         run: make -j"$(nproc)" dist
       - name: No game files or generated C
@@ -191,6 +205,8 @@ jobs:
           [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
           # (RecompLauncher's setup, next to the exe: README "How to play")
           [ -f "$D/recomplauncher.json" ] || { echo "::error::no recomplauncher.json in the zip"; exit 1; }
+          [ -f "$D/nvngx_dlss.dll" ] || { echo "::error::no nvngx_dlss.dll (DLSS) in the zip"; exit 1; }
+          [ -f "$D/amd_fidelityfx_upscaler_vk.dll" ] || { echo "::error::no amd_fidelityfx_upscaler_vk.dll (FSR) in the zip"; exit 1; }
           ls -la build/dist
       # the zip itself, unpacked: its generator starts, its compiler builds the game code entry
       - name: Package smoke check
@@ -231,20 +247,16 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: CLANGARM64
-          update: true
-          install: >-
-            make git python pkgconf nasm curl tar xz unzip zip diffutils
-            mingw-w64-clang-aarch64-clang
-            mingw-w64-clang-aarch64-lld
-            mingw-w64-clang-aarch64-sdl3
-            mingw-w64-clang-aarch64-vulkan-headers
-            mingw-w64-clang-aarch64-vulkan-loader
-            mingw-w64-clang-aarch64-vulkan-memory-allocator
-            mingw-w64-clang-aarch64-shaderc
-            mingw-w64-clang-aarch64-spirv-headers
-            mingw-w64-clang-aarch64-spirv-tools
-            mingw-w64-clang-aarch64-libarchive
-            mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
+          update: false
+      # setup-msys2's own update failed on the arm64 image: the keyring had not trusted the MSYS2 signing key yet
+      # ("signature ... is unknown trust"); populate it first, then update and install (full CLANGARM64 package names)
+      - name: MSYS2 keyring, update and packages
+        shell: msys2 {0}
+        run: |
+          pacman-key --populate msys2
+          pacman -Syuu --noconfirm
+          pacman -Syuu --noconfirm
+          pacman -S --needed --noconfirm make git python pkgconf nasm curl tar xz unzip zip diffutils mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-sdl3 mingw-w64-clang-aarch64-vulkan-headers mingw-w64-clang-aarch64-vulkan-loader mingw-w64-clang-aarch64-vulkan-memory-allocator mingw-w64-clang-aarch64-shaderc mingw-w64-clang-aarch64-spirv-headers mingw-w64-clang-aarch64-spirv-tools mingw-w64-clang-aarch64-libarchive mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
       - uses: actions/setup-python@v5
         id: py
         with:
@@ -342,6 +354,8 @@ jobs:
           bad=$(find "$A" -type d \( -name extracted -o -name 'generated*' -o -name exefs -o -name romfs \);
                 find "$A" -name '*.c' ! -path '*/zig/lib/*' ! -path '*/gamelib-src/gamelib_entry.c'; find "$A" -name 'skywardgame*')
           [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
+          [ "${{ matrix.arch }}" != x86_64 ] || ls "$A"/usr/bin/libnvidia-ngx-dlss.so.* >/dev/null ||
+            { echo "::error::no libnvidia-ngx-dlss.so (DLSS) in the AppImage"; exit 1; }
           find "$A" -type f \( -perm /111 -o -name '*.so*' \) | while read -r f; do
             if readelf -Ws --wide "$f" 2>/dev/null | grep ' f_70' >/dev/null; then echo "::error::game code in $f"; exit 1; fi
           done
