@@ -442,7 +442,8 @@ build/rando-venv/.extract-ok: build/rando-venv/.ok
 	touch $@
 
 build/rando-venv/.gen-ok: build/rando-venv/.ok
-	$(RANDO_VPY) -m pip install -q capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5
+	$(if $(filter aarch64,$(ARCH)),bash tools/win_arm64_pkgs.sh $(RANDO_VPY),\
+$(RANDO_VPY) -m pip install -q capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5)
 	touch $@
 
 build/rando-venv/.ok:

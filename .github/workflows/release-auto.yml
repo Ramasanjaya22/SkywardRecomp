@@ -244,6 +244,7 @@ jobs:
             mingw-w64-clang-aarch64-spirv-headers
             mingw-w64-clang-aarch64-spirv-tools
             mingw-w64-clang-aarch64-libarchive
+            mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
       - uses: actions/setup-python@v5
         id: py
         with:

@@ -22,7 +22,9 @@ a = Analysis(
     [os.path.join(TOOLS, 'gen.py')],
     pathex=[TOOLS],
     binaries=collect_dynamic_libs('capstone') + collect_dynamic_libs('unicorn')
-             + [(p, 'unicorn/lib') for p in _uc_versioned],
+             + [(p, 'unicorn/lib') for p in _uc_versioned]
+             # (the Windows ARM64 unicorn.dll comes from MSYS2 and needs mingw's winpthread next to the exe)
+             + [(p, '.') for p in glob.glob(os.path.join(_uc_lib_dir, 'libwinpthread*.dll'))],
     datas=[(os.path.join(TOOLS, '..', 'runtime', 'game_addresses', 'versions.h'), 'runtime/game_addresses')]
           + [(p, 'runtime/game_addresses')  # (every game version's patch table: gen.py picks one by build ID)
              for p in sorted(glob.glob(os.path.join(TOOLS, '..', 'runtime', 'game_addresses', 'patches_v*.h')))],
