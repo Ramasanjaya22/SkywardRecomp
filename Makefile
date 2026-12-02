@@ -375,6 +375,8 @@ dist:
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
+	# NVIDIA DLSS (tools/fetch_ngx.sh): its runtime next to the exe, where dlss.c looks, with NVIDIA's license
+	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
 	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.

@@ -187,6 +187,10 @@ jobs:
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       # (make dist: the exe holds no game code, no GPL codec libraries)
+      # NVIDIA DLSS / DLAA (x86-64 only: NVIDIA ships no ARM64 build): the pinned SDK, sha256-checked; make dist ships
+      # its runtime, nvngx_dlss.dll, next to the exe with NVIDIA's license (redistribution allowed by the owner's agreement)
+      - name: NVIDIA DLSS SDK
+        run: tools/fetch_ngx.sh build/ngx-sdk && echo "LARECOMP_NGX_SDK=$(cygpath -m build/ngx-sdk)" >> "$GITHUB_ENV"
       - name: Release zip
         run: make -j"$(nproc)" dist
       - name: No game files or generated C
@@ -197,6 +201,7 @@ jobs:
           [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
           # (RecompLauncher's setup, next to the exe: README "How to play")
           [ -f "$D/recomplauncher.json" ] || { echo "::error::no recomplauncher.json in the zip"; exit 1; }
+          [ -f "$D/nvngx_dlss.dll" ] || { echo "::error::no nvngx_dlss.dll (DLSS) in the zip"; exit 1; }
           ls -la build/dist
       - uses: actions/upload-artifact@v4
         with:
