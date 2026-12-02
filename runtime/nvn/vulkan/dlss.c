@@ -1,10 +1,12 @@
 // SKY-28: the optional NVIDIA DLSS / DLAA engine on the shared temporal chain. Ported from Longshot's vk_dlss.cpp
 // (the owner's code, MIT here), reduced to this chain's inputs. NVIDIA's NGX SDK is not in this repo (its license):
 // a build with LARECOMP_NGX_SDK compiles the engine in; without it only the stubs at the end are here. The DLSS
-// runtime (nvngx_dlss.dll) is looked for in LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder; it
-// is never bundled. NGX's core (_nvngx.dll) comes with NVIDIA's driver and must never sit beside the game.
+// runtime (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.<version>) is looked for in LARECOMP_VK_DLSS_DIR, then the
+// exe's folder and its ngx/ subfolder; the x86-64 releases ship it beside the exe. NGX's core (_nvngx.dll; Linux
+// libnvidia-ngx.so.1) comes with NVIDIA's driver and must never sit beside the game.
 #include "dlss.h"
 
+#include "../../paths.h"
 #include "../../rt.h"
 
 #include <stdio.h>
@@ -13,6 +15,10 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dirent.h>
+#include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #ifdef LARECOMP_NGX
@@ -49,35 +55,63 @@ static void log_why_once(void)
 
 static bool dir_from_env_or_exe(char *out, size_t n, const char *sub)
 {
-#ifdef _WIN32
     const char *e = getenv("LARECOMP_VK_DLSS_DIR");
     if (e && *e) { snprintf(out, n, "%s", e); return true; }
+#ifdef _WIN32
     char exe[MAX_PATH];
     DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
     if (!len || len >= MAX_PATH) return false;
     char *slash = strrchr(exe, '\\');
     if (slash) *slash = 0;
     if (sub) snprintf(out, n, "%s\\%s", exe, sub);
+#else
+    char exe[1024];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (len <= 0) return false;
+    exe[len] = 0;
+    char *slash = strrchr(exe, '/');
+    if (slash) *slash = 0;
+    if (sub) snprintf(out, n, "%s/%s", exe, sub);
+#endif
     else snprintf(out, n, "%s", exe);
     return true;
-#else
-    (void)out, (void)n, (void)sub;
-    return false;
-#endif
 }
 
 static bool runtime_present(const char *dir)
 {
+#ifdef _WIN32
     char p[1200];
-    snprintf(p, sizeof p, "%s/%s", dir, dlss_runtime_name());
+    snprintf(p, sizeof p, "%s\\%s", dir, dlss_runtime_name());
     FILE *f = fopen(p, "rb");
     if (f) { fclose(f); return true; }
-#ifdef _WIN32
-    snprintf(p, sizeof p, "%s\\%s", dir, dlss_runtime_name());
-    f = fopen(p, "rb");
-    if (f) { fclose(f); return true; }
-#endif
     return false;
+#else
+    // (NGX takes the newest libnvidia-ngx-dlss.so.<version> it finds: any name with that prefix)
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
+    for (struct dirent *de; !found && (de = readdir(d));)
+        found = !strncmp(de->d_name, dlss_runtime_name(), strlen(dlss_runtime_name()));
+    closedir(d);
+    return found;
+#endif
+}
+
+// A path for NGX, which takes wide strings. Linux: NGX turns them back into bytes in the "C" locale, which fails past
+// ASCII (Longshot's vk_dlss.cpp wide()), so a folder named otherwise is skipped.
+static bool widen(const char *s, wchar_t *out, size_t n)
+{
+#ifdef _WIN32
+    return MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)n) > 0;
+#else
+    size_t i = 0;
+    for (; s[i] && i + 1 < n; i++) {
+        if ((unsigned char)s[i] >= 0x80) { LOG("[temporal] dlss: %s is not all ASCII, which NGX doesn't take\n", s); return false; }
+        out[i] = (wchar_t)s[i];
+    }
+    out[i] = 0;
+    return !s[i];
+#endif
 }
 
 static DlssWhy probe(void)
@@ -86,18 +120,23 @@ static DlssWhy probe(void)
     g.tried = true;
     const char *e = getenv("LARECOMP_VK_DLSS");
     if (e && *e && !atoi(e)) { g.why = DLSS_SWITCH_OFF; return g.why; }
-#ifdef _WIN32
-    // Not NVIDIA, or no NGX from the driver: NVIDIA's static loader crashes when _nvngx.dll is absent (seen on AMD),
-    // so the GPU and the driver's core are checked before NGX is touched.
+    // Not NVIDIA, or no NGX from the driver: NVIDIA's static loader crashes when the driver's core is absent (seen on
+    // AMD with _nvngx.dll), so the GPU and the core are checked before NGX is touched.
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(g.phys, &props);
     if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
+#ifdef _WIN32
     wchar_t sysdir[MAX_PATH];
     UINT syslen = GetSystemDirectoryW(sysdir, MAX_PATH);
     if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
     wchar_t core[MAX_PATH + 32];
     swprintf(core, MAX_PATH + 32, L"%s\\_nvngx.dll", sysdir);
     if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+#else
+    void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (!core) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    dlclose(core);
+#endif
     char dirs[2][1024];
     int nd = 0;
     if (dir_from_env_or_exe(dirs[nd], sizeof dirs[0], NULL)) nd++;
@@ -105,16 +144,20 @@ static DlssWhy probe(void)
     if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx")) snprintf(dirs[nd++], sizeof dirs[0], "%s", ngx);
     g.npaths = 0;
     for (int i = 0; i < nd; i++) {
-        if (!runtime_present(dirs[i])) continue;
-        MultiByteToWideChar(CP_UTF8, 0, dirs[i], -1, g.wdirs[g.npaths], 1024);
+        if (!runtime_present(dirs[i]) || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
         g.wpaths[g.npaths] = g.wdirs[g.npaths];
         g.npaths++;
     }
-    wchar_t appdata[MAX_PATH];
+    // NGX's own files: Windows the exe's folder; Linux the data folder (an AppImage's exe folder is read-only)
+    wchar_t appdata[1024];
+#ifdef _WIN32
     DWORD n = GetModuleFileNameW(NULL, appdata, MAX_PATH);
     if (!n || n >= MAX_PATH) { g.why = DLSS_NO_RUNTIME; return g.why; }
     wchar_t *slash = wcsrchr(appdata, L'\\');
     if (slash) *slash = 0;
+#else
+    if (!widen(rt_data_root(), appdata, 1024)) widen("/tmp", appdata, 1024);
+#endif
     NVSDK_NGX_FeatureCommonInfo info;
     memset(&info, 0, sizeof info);
     info.PathListInfo.Path = g.wpaths;
@@ -140,9 +183,6 @@ static DlssWhy probe(void)
     else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
     else g.why = DLSS_OK, g.ngx = true;
     if (g.why == DLSS_NEEDS_DRIVER) LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer\n", major, minor);
-#else
-    g.why = DLSS_NO_RUNTIME;
-#endif
     return g.why;
 }
 

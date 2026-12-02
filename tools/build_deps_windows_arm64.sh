@@ -19,9 +19,12 @@ fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
 if [ ! -f "$P/lib/libavcodec.dll.a" ]; then
     rm -rf "$S/ffmpeg" && mkdir -p "$S/ffmpeg"
     tar -xf "$S/ffmpeg-9.0.2.tar.xz" -C "$S/ffmpeg" --strip-components 1
+    # a native build (MSYS2 CLANGARM64 on the ARM64 runner), with NEON as MSYS2's own clangarm64 FFmpeg has it.
+    # (--arch / --target-os stay: MSYS2's uname -m says x86_64 there. --disable-asm still built the aarch64 .S files,
+    # with the arch-level check skipped: "unknown arch name" for AS_ARCH_LEVEL.)
     (cd "$S/ffmpeg" && ./configure --prefix="$NEUTRAL" --cc=clang --cxx=clang++ --host-cc=clang --toolchain=llvm \
-        --arch=aarch64 --target-os=mingw32 --enable-cross-compile \
-        --pkg-config=false --disable-debug --disable-asm \
+        --arch=aarch64 --target-os=mingw32 \
+        --pkg-config=false --disable-debug \
         --enable-shared --disable-static \
         --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
         --disable-swresample --disable-everything \

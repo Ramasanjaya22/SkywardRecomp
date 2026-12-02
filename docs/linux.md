@@ -71,6 +71,11 @@ passes the matching `--simd`. A cross build (`ARCH=aarch64` on an x86-64 machine
 keeps its own `generated-aarch64/` and `build/aarch64/`. Distributions that name shaderc's library
 `libshaderc_shared.so` need `SHADERC=-lshaderc_shared`.
 
+NVIDIA DLSS / DLAA (optional, RTX GPUs, x86-64): `tools/fetch_ngx.sh build/ngx-sdk-linux linux` downloads NVIDIA's
+DLSS SDK at its pinned release (not committed: NVIDIA's license), then `make LARECOMP_NGX_SDK=$PWD/build/ngx-sdk-linux`
+and put `build/ngx-sdk-linux/libnvidia-ngx-dlss.so.*` next to the executable (or point `LARECOMP_VK_DLSS_DIR` at it).
+NVIDIA's NGX takes only ASCII paths there. The x86_64 AppImage does all this itself (`tools/linux/package.sh`).
+
 ## AppImages
 Needs podman, and for the other arch's AppImage QEMU user emulation with binfmt (`sudo apt install podman qemu-user
 qemu-user-binfmt`).

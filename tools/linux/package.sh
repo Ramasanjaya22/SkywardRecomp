@@ -30,6 +30,16 @@ else
     MAKEARGS=(ARCH="$ARCH")
 fi
 
+# NVIDIA DLSS / DLAA (x86-64 only: NVIDIA ships no aarch64 build): the pinned SDK, sha256-checked (tools/fetch_ngx.sh);
+# its runtime goes next to the exe, where dlss.c looks, with NVIDIA's license (redistribution allowed by the owner's
+# agreement)
+NGX=
+if [ "$ARCH" = x86_64 ]; then
+    tools/fetch_ngx.sh build/ngx-sdk-linux linux
+    NGX=$PWD/build/ngx-sdk-linux
+    MAKEARGS+=(LARECOMP_NGX_SDK="$NGX")
+fi
+
 # the app alone (the game code is built on the player's machine)
 make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared "${MAKEARGS[@]}" "$B/skywardrecomp"
 if nm "$B/skywardrecomp" | grep ' f_70' >/dev/null; then echo "$B/skywardrecomp has game code linked in"; exit 1; fi
@@ -47,6 +57,10 @@ cp third_party/fonts/BIZUDPGothic/OFL.txt "$APPDIR/usr/bin/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$APPDIR/usr/bin/"  # (last-resort fonts, free license)
 cp third_party/fonts/DejaVu/LICENSE "$APPDIR/usr/bin/DejaVu-LICENSE.txt"
 cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
+if [ -n "$NGX" ]; then
+    cp "$NGX"/libnvidia-ngx-dlss.so.* "$APPDIR/usr/bin/"
+    cp "$NGX/LICENSE.txt" "$APPDIR/usr/bin/NVIDIA-DLSS-LICENSE.txt"
+fi
 [ -d "$L/helper/skywardextract" ] || { echo "no .nsp extractor helper: tools/linux/rando_helper.sh $ARCH first"; exit 1; }
 cp -R "$L/helper/skywardextract" "$APPDIR/usr/bin/"
 [ -d "$L/helper/skywardgen" ] || { echo "no game code generator helper: tools/linux/rando_helper.sh $ARCH first"; exit 1; }

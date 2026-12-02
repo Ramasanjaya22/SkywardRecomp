@@ -25,6 +25,11 @@ files (as for players), given the generator and the compiler (`make gen-helper`,
 
 Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, shaderc DLLs).
 
+NVIDIA DLSS / DLAA (optional, RTX GPUs, x86-64): `tools/fetch_ngx.sh` downloads NVIDIA's DLSS SDK at its pinned
+release into `build/ngx-sdk` (not committed: NVIDIA's license). Then `export LARECOMP_NGX_SDK=$(cygpath -m build/ngx-sdk)`
+before `make`, and copy `build/ngx-sdk/nvngx_dlss.dll` next to the exe; `make dist` does that itself. The release
+workflows build this way.
+
 ## Windows ARM64 (experimental, cross-built from x64)
 
 The build uses clang's `aarch64-windows-gnu` target and an ARM64 dependency prefix (`SYSROOT`) with the MinGW-w64

@@ -150,8 +150,17 @@ static bool find_tools(Tools *t) {
     e = getenv("LARECOMP_CC");
     if (e && *e) snprintf(t->cc, sizeof t->cc, "%s", e);
     else if (rt_resource("zig" SEP "zig" PLAT_EXE_SUFFIX, NULL, t->cc, sizeof t->cc)) t->zig = true;
-#ifndef _WIN32
-    else if (rt_dev_mode() && file_exists("/usr/bin/clang")) snprintf(t->cc, sizeof t->cc, "/usr/bin/clang");
+    // A source checkout ships no zig: use the clang it was built with (MSYS2 UCRT64 on Windows), so a dev build's
+    // start screen can build the game code without LARECOMP_CC.
+#ifdef _WIN32
+    else if ((rt_dev_mode() || t->gen_script[0]) &&
+             (SearchPathA(NULL, "clang.exe", NULL, sizeof t->cc, t->cc, NULL) ||
+              (file_exists("C:\\msys64\\ucrt64\\bin\\clang.exe") &&
+               snprintf(t->cc, sizeof t->cc, "C:\\msys64\\ucrt64\\bin\\clang.exe"))))
+        ;
+#else
+    else if ((rt_dev_mode() || t->gen_script[0]) && file_exists("/usr/bin/clang"))
+        snprintf(t->cc, sizeof t->cc, "/usr/bin/clang");
 #endif
     else return false;
     if (!rt_resource("gamelib-src" SEP "cpu.h", "runtime/cpu.h", t->inc, sizeof t->inc) ||
