@@ -73,6 +73,7 @@ Texture and model mods load in game. Two examples (mod authors' work, not shippe
 | Keyboard + mouse (mouse camera, mouse combat, key map) | `██████████` 100% | see Keyboard + mouse below |
 | Mods (model mods, install / order / conflicts) | supported | see Mods above |
 | Texture packs (4K pack, install / enable / remove, size cap) | experimental | Vulkan only; see Texture packs below |
+| ReShade presets (your own presets and shaders, picked on the Visuals page) | experimental | Vulkan only; see ReShade presets below |
 | Launcher and menu (one theme, Low / Mid / High video preset, first-run look question) | `██████████` 100% | done |
 
 Where shown, the percentage is a rough milestone estimate, not a measured figure; the two rows above are qualitative because the available evidence supplies no defensible percentage for them after 2026-11-22. Evidence: `TASKS.md:28` (old SS-table 30% was LA leftovers), `TASKS.md:165` (90 s 59-60 fps baseline), commits `316eec43`, `068ceed6`, `9d4fbbfd`, `61de4f7c` (frame-rate setting/pacing), and the current address tables (2 verified SS addresses in each patch table, runtime tables all `0x0`).
@@ -141,6 +142,15 @@ texture's. Only BC1, BC3, BC5 and BC7 files matching the game texture's format a
 replaced. The first 20 replacements are logged as `[texpack] replaced <texture> with <file>`, then the total at exit; a
 missing file or a wrong format is logged once and the game texture is kept. Kenji-NX's level/slice form (`..._0x0.dds`)
 is accepted too.
+
+### ReShade presets (Vulkan, experimental)
+
+The Henriko download also carries ReShade presets and their shaders. The same **Install from zip...** or **Install from
+folder...** step copies them into `reshade/` under the data root; nothing from the download is bundled with the app.
+Open **Visuals** on the start screen, switch **Post-processing** on and pick a preset by its file name. It applies live,
+on the game picture only, so the menu and on-screen text are never graded. The line under the switch reports what
+compiled and names any technique that failed. It's off at every launch and needs the Vulkan renderer; Metal has no
+post-processing yet.
 
 ## Legal
 

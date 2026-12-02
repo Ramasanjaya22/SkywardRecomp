@@ -64,6 +64,15 @@ sidecar, and turning the pack off moves those files to `mods/off_<name>/`. Repla
 uploads a PNG at the pack's size, clamps it to the size cap, and skips the lookup when the switch is off. Nothing
 from a pack ships with the app, and the launcher never downloads one.
 
+**ReShade presets.** The start screen's **Visuals** page (`runtime/ui/visuals.mm`) picks one of the player's own
+ReShade presets. `runtime/reshade_import.c` keeps them under `<data root>/reshade/{presets,shaders,textures}`: a
+texture-pack install also stages a dropped bundle's `reshade-shaders/` and every root `.ini` whose first line holds
+`Techniques=`. The runtime (`runtime/nvn/vulkan/reshade/`, Vulkan only) compiles the `.fx` files with the vendored
+ReShade FX compiler (`third_party/reshade_fx`) into its own passes; it injects nothing and ships no shader. In
+`backend_present_now`, before `vk_present_draw`, the pass grades a copy of the game picture, so the menu and OSD are
+never graded and the temporal upscalers (FSR, DLSS) still take their colour from the graded image. Disabled, the hook
+costs two atomic loads. Ported from Longshot's native ReShade runtime.
+
 ## Menus and settings
 
 The overlay menu and the start screen use Dear ImGui (`runtime/ui/`, `third_party/imgui`). Settings live in
