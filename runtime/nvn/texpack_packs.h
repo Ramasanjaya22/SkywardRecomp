@@ -25,6 +25,9 @@ typedef struct {
     uint8_t bc;         // 1, 3, 5 or 7
 } TexPackDds;
 
+// The size a pack image is uploaded at: level 0's dimensions and the mip chain it keeps.
+typedef struct { uint32_t w, h, levels; } TexPackPlan;
+
 // Scan once, recursively under <data root>/textures (a few levels deep). Missing folder is logged once
 // and is not an error.
 void texpack_packs_init(void);
@@ -43,6 +46,17 @@ const char *texpack_packs_find_hash(const char *name, bool want_dds);
 // Bounded success log (issue #21): the first 20 replacements name the guest texture and the pack file,
 // then a final count at exit. Backends call this instead of logging replacements themselves.
 void texpack_packs_log_hit(const char *name, const char *path);
+
+// Plan the upload size of a pack image (pure math, no Vulkan, no I/O). An upscaled pack uploads at its own level-0
+// size and keeps its own mip chain (min(pack_levels, what the size allows)); `cap` (0 = full) clamps the larger
+// dimension and the mips are recomputed for the capped size; a pack smaller than the guest uploads at the guest's
+// size, never downscaling the game. An upscaled pack's dimensions must be an exact power-of-two multiple of the
+// guest's (a DDS is copied block for block: 384 over 128 is refused). False when the pair is unusable.
+bool texpack_packs_plan_dimensions(uint32_t guest_w, uint32_t guest_h, uint32_t guest_levels,
+                                   uint32_t pack_w, uint32_t pack_h, uint32_t pack_levels,
+                                   uint32_t cap, TexPackPlan *out);
+// PNG level-0 dimensions from the IHDR only (no decode). False when the file is not a PNG.
+bool texpack_packs_png_dims(const char *path, uint32_t *w, uint32_t *h);
 
 // Parse a DDS with BC1/BC3/BC5/BC7 blocks. False on any malformed or unsupported file.
 bool texpack_packs_png_load(const char *path, TexPackPng *out);

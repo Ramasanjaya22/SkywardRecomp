@@ -165,6 +165,53 @@ const char *texpack_packs_find_hash(const char *name, bool want_dds) {
     return NULL;
 }
 
+// The full mip chain of a size: 512 -> 10 levels, 2048 -> 12.
+static uint32_t pack_max_levels(uint32_t w, uint32_t h) {
+    uint32_t sz = w > h ? w : h, n = 1;
+    while (sz > 1) { sz >>= 1; n++; }
+    return n;
+}
+
+// An exact power-of-two ratio (1, 2, 4, 8, 32... and 1/2, 1/4 below the guest): the alignment a block-for-block DDS
+// upload and Kenji-NX's upscaled naming need. 384 over 128 (3x) is refused.
+static bool pack_pow2_ratio(uint32_t pack, uint32_t guest) {
+    if (!pack || !guest) return false;
+    uint32_t big = pack > guest ? pack : guest, small = pack < guest ? pack : guest;
+    if (big % small) return false;
+    uint32_t r = big / small;
+    return (r & (r - 1)) == 0;
+}
+
+bool texpack_packs_plan_dimensions(uint32_t guest_w, uint32_t guest_h, uint32_t guest_levels,
+                                   uint32_t pack_w, uint32_t pack_h, uint32_t pack_levels,
+                                   uint32_t cap, TexPackPlan *out) {
+    if (!out || !guest_w || !guest_h || !pack_w || !pack_h) return false;
+    if (guest_w > 16384 || guest_h > 16384 || pack_w > 16384 || pack_h > 16384) return false;
+    memset(out, 0, sizeof *out);
+    uint32_t w = pack_w, h = pack_h;
+    uint32_t levels = pack_levels ? pack_levels : 1;
+    if (pack_w < guest_w || pack_h < guest_h) {  // smaller than the game's: upload at the guest's size (no downscale)
+        w = guest_w;
+        h = guest_h;
+        levels = guest_levels ? guest_levels : levels;
+    } else {
+        if (!pack_pow2_ratio(pack_w, guest_w) || !pack_pow2_ratio(pack_h, guest_h)) return false;
+        if (cap && (w > cap || h > cap)) {  // the size cap: the larger dimension, aspect kept
+            if (w >= h) w = cap, h = (uint32_t)((uint64_t)pack_h * cap / pack_w);
+            else h = cap, w = (uint32_t)((uint64_t)pack_w * cap / pack_h);
+            if (!w) w = 1;
+            if (!h) h = 1;
+        }
+    }
+    uint32_t maxlv = pack_max_levels(w, h);
+    if (levels > maxlv) levels = maxlv;  // never more levels than the (possibly capped) size has
+    if (!levels) levels = 1;
+    out->w = w;
+    out->h = h;
+    out->levels = levels;
+    return true;
+}
+
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
@@ -190,6 +237,24 @@ static uint8_t bc_of_dxgi(uint32_t f) {
 // Minimal PNG reader for the user's own texture packs: 8-bit RGB/RGBA, non-interlaced.
 static uint32_t be32(const uint8_t *p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | (uint32_t)p[3];
+}
+
+// Level-0 dimensions from the IHDR: the launcher's VRAM estimate and the upload plan need them without decoding a
+// multi-megabyte PNG (the 4K pack is 568 files).
+bool texpack_packs_png_dims(const char *path, uint32_t *w, uint32_t *h) {
+    if (!path || !w || !h) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t hd[24];  // signature, IHDR length, type, width, height
+    size_t n = fread(hd, 1, sizeof hd, f);
+    fclose(f);
+    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (n != sizeof hd || memcmp(hd, sig, 8) || be32(hd + 8) != 13 || memcmp(hd + 12, "IHDR", 4)) return false;
+    uint32_t ww = be32(hd + 16), hh = be32(hd + 20);
+    if (!ww || !hh || ww > 16384 || hh > 16384) return false;
+    *w = ww;
+    *h = hh;
+    return true;
 }
 static uint8_t paeth(uint8_t a, uint8_t b, uint8_t c) {
     int p = (int)a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
