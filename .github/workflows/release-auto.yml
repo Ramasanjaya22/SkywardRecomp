@@ -149,6 +149,13 @@ jobs:
           install: make git curl tar xz diffutils zip unzip
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
             vulkan-memory-allocator:p nasm:p libarchive:p
+      # the tests' bare "clang" ran in C++ mode on this job ("treating 'c' input as 'c++'", 2026-12-02) though ci.yml's
+      # passes: name the UCRT64 compilers by full path so Python's subprocess can't resolve another driver
+      - name: UCRT64 clang for the Python tests
+        run: |
+          echo "CC=$(cygpath -m /ucrt64/bin/clang.exe)" >> "$GITHUB_ENV"
+          echo "CXX=$(cygpath -m /ucrt64/bin/clang++.exe)" >> "$GITHUB_ENV"
+          which -a clang; /ucrt64/bin/clang --version | head -1
       - name: Tests on Windows (junctions, paths)
         run: |
           python3 tools/test_game_find.py
