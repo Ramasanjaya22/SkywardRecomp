@@ -53,11 +53,16 @@ jobs:
           update: false
       # setup-msys2's own update failed on the arm64 image: the keyring had not trusted the MSYS2 signing key yet
       # ("signature ... is unknown trust"); populate it first, then update and install (full CLANGARM64 package names)
-      - name: MSYS2 keyring, update and packages
+      # the first update upgrades pacman/msys2-runtime and then closes every MSYS2 process, its own shell included (exit 1):
+      # run it alone and let the next step's update show any real failure (an untrusted key fails there again)
+      - name: MSYS2 keyring and core update
+        shell: pwsh
+        run: |
+          msys2 -c 'pacman-key --populate msys2 && pacman -Syuu --noconfirm'
+          exit 0
+      - name: MSYS2 update and packages
         shell: msys2 {0}
         run: |
-          pacman-key --populate msys2
-          pacman -Syuu --noconfirm
           pacman -Syuu --noconfirm
           pacman -S --needed --noconfirm make git python pkgconf nasm curl tar xz unzip zip diffutils mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-sdl3 mingw-w64-clang-aarch64-vulkan-headers mingw-w64-clang-aarch64-vulkan-loader mingw-w64-clang-aarch64-vulkan-memory-allocator mingw-w64-clang-aarch64-vulkan-validation-layers mingw-w64-clang-aarch64-shaderc mingw-w64-clang-aarch64-spirv-headers mingw-w64-clang-aarch64-spirv-tools mingw-w64-clang-aarch64-libarchive mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
 
