@@ -21,6 +21,7 @@
 
 static bool is_file(const char *p);
 static bool is_dir(const char *p);
+bool mods_order_move(const char *root, const char *name, int dir);
 
 #define MOD_LOAD_DIR "load/01002DA013484000"
 #define MOD_ORDER_MAX 128
@@ -816,6 +817,7 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
             if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
             return false;
         }
+        mods_order_move(root, m.name, -2);  // the mod just installed wins over older ones, as a player expects
         return true;
     }
     m.type = MODS_TYPE_TEXTURES;
@@ -924,6 +926,7 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
         if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be updated");
         return false;
     }
+    if (enabled && m.type == MODS_TYPE_ROMFS) mods_order_move(root, m.name, -2);  // turned on last: wins
     return true;
 }
 
@@ -1056,12 +1059,17 @@ bool mods_order_move(const char *root, const char *name, int dir) {
         if (order_index(names, have, list.items[i].name) < 0 && have < n)
             snprintf(names[have++], 128, "%s", list.items[i].name);
     int at = order_index(names, have, name);
-    int to = at + (dir < 0 ? -1 : 1);
+    int to = dir < -1 ? 0 : at + (dir < 0 ? -1 : 1);  // dir -2: to the top (first in order wins)
     if (at < 0 || to < 0 || to >= have) { mods_installed_free(&list); return false; }
     char tmp[128];
     snprintf(tmp, sizeof tmp, "%s", names[at]);
-    snprintf(names[at], sizeof names[at], "%s", names[to]);
-    snprintf(names[to], sizeof names[to], "%s", tmp);
+    if (dir < -1) {
+        for (int i = at; i > 0; i--) snprintf(names[i], sizeof names[i], "%s", names[i - 1]);
+        snprintf(names[0], sizeof names[0], "%s", tmp);
+    } else {
+        snprintf(names[at], sizeof names[at], "%s", names[to]);
+        snprintf(names[to], sizeof names[to], "%s", tmp);
+    }
     f = fopen(order_path, "wb");
     bool ok = f != NULL;
     if (f) {

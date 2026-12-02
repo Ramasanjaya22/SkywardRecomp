@@ -90,21 +90,23 @@ def main():
         assert run(exe, 'install', data, stage, 'Nested Pack', 646616, 1729175)[0] == 0
         assert (data / LOAD / '646616-nested-pack' / 'romfs' / 'Layout' / 'Map2D.arc').read_bytes() == b'nested'
 
-        # Two mods that place one path conflict; the first in the list wins.
+        # Two mods that place one path conflict; the first in the list wins, and a mod just installed goes first.
         stage = work / 'stage-clash'
         write(stage / 'romfs' / 'Actor' / 'Link.bfres', b'other voice')
         assert run(exe, 'install', data, stage, 'Clash', 900, 901)[0] == 0
         code, out = run(exe, 'conflicts', data)
         assert code == 0, out
-        assert 'Actor/Link.bfres|100-atlas-0|101-atlas-1' in out, out
-        assert 'mod|900-clash|0|1' in out, out
-
-        # Moving a mod up puts it first in mods/order.txt and flips the conflict winner.
-        for _ in range(12):
-            run(exe, 'order', data, '900-clash', -1)
         assert (data / 'mods' / 'order.txt').read_text().splitlines()[0] == '900-clash'
+        assert 'Actor/Link.bfres|900-clash|' in out and 'mod|900-clash|3|0' in out, out
+
+        # Moving a mod down flips the conflict winner; turning it off and on again puts it back on top.
+        for _ in range(12):
+            run(exe, 'order', data, '900-clash', 1)
+        assert (data / 'mods' / 'order.txt').read_text().splitlines()[-1] == '900-clash'
         code, out = run(exe, 'conflicts', data)
-        assert 'Actor/Link.bfres|900-clash|100-atlas-0' in out, out
+        assert 'Actor/Link.bfres|300-wrapped-mod|' in out and 'mod|900-clash|0|' in out, out
+        assert run(exe, 'toggle', data, '900-clash', 0)[0] == 0 and run(exe, 'toggle', data, '900-clash', 1)[0] == 0
+        assert (data / 'mods' / 'order.txt').read_text().splitlines()[0] == '900-clash'
 
         # A texture pack lands in textures/; disabling moves its files aside, removing deletes them and the manifest.
         hashed = 'tex2d_' + 'a' * 32 + '_1024x1024x1.dds'

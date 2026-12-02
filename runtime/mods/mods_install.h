@@ -59,6 +59,7 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
 bool mods_install_remove(const char *root, const char *name, char *err, size_t err_size);
 
 bool mods_conflicts(const char *root, ModsConflicts *out);
+// dir -1 up, 1 down, -2 to the top (the first mod in order wins a shared file).
 bool mods_order_move(const char *root, const char *name, int dir);
 
 #ifdef __cplusplus
