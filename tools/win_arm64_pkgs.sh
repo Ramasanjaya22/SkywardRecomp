@@ -13,8 +13,8 @@ trap 'rm -rf "$S"' EXIT
 SP=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 unzip -q -o "$S"/capstone-*win_amd64*.whl -d "$SP"
 unzip -q -o "$S"/unicorn-*win_amd64*.whl -d "$SP"
-rm -f "$SP/capstone/capstone.dll" "$SP/unicorn/lib/unicorn.dll"  # (the x64 ones the wheels carry)
-cp /clangarm64/bin/libcapstone.dll "$SP/capstone/capstone.dll"  # (MSYS2 names it libcapstone; the binding loads capstone.dll)
+rm -f "$SP/capstone/lib/capstone.dll" "$SP/unicorn/lib/unicorn.dll"  # (the x64 ones the wheels carry)
+cp /clangarm64/bin/libcapstone.dll "$SP/capstone/lib/capstone.dll"  # (MSYS2 names it libcapstone; the binding loads capstone.dll)
 cp /clangarm64/bin/libunicorn.dll "$SP/unicorn/lib/unicorn.dll"
 cp /clangarm64/bin/libwinpthread-1.dll "$SP/unicorn/lib/"  # (libunicorn.dll needs it; the spec ships it beside the exe)
 "$PY" -c 'import capstone, unicorn, lz4; print("win_arm64_pkgs: capstone", capstone.__version__, "unicorn", unicorn.__version__)'
