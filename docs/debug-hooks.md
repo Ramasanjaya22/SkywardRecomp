@@ -238,7 +238,7 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_VK_DEVLOST_TRACE` | 0 / 1 | Log the steps before a device lost. |
 | `LARECOMP_VK_JITTER` | 0 / 1 | Jitter the scene camera by a sub-pixel each frame (`runtime/nvn/temporal.h`), when the game renders below the output size. For a temporal upscaler that accumulates frames; none reads it yet, so alone it shimmers. The Y sign follows the window origin (`temporal_jitter_camera`): `tools/test_temporal.py` checks the math, the game does not. |
 | `LARECOMP_VK_MOTION` | 0 / 1 | Motion vectors: the last world draw's camera and depth, reprojected into post image 5 (`motion_run`, `runtime/nvn/vulkan/exec.c`). The temporal FSR engine reads image 5 when the FSR row is selected. Logs `[motion]` lines on each change: `reset: <reason>`, or `running`. The Y sign and the reset rules are not checked in game. |
-| `LARECOMP_VK_FSR` | 0 / 1 | Optional AMD FSR 3.1 / 4 temporal upscaler (`=0` hides the Video tab row). The DLLs are found in `LARECOMP_VK_FSR_DIR`, then beside the exe; none are bundled. Logs `[temporal]` lines with the chosen engine or the reason it cannot run. |
+| `LARECOMP_VK_FSR` | 0 / 1 | Optional AMD FSR 3.1 / 4 temporal upscaler (`=0` hides the Video tab row). The DLLs are found in `LARECOMP_VK_FSR_DIR`, then beside the exe; the Windows x64 release ships them (`tools/fetch_fsr.sh`). Logs `[temporal]` lines with the chosen engine or the reason it cannot run. |
 | `LARECOMP_WRITE_TRACKING` | 0 | Linux: turn off write tracking of guest memory. |
 
 ## Frame pacing and performance

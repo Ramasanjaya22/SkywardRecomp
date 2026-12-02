@@ -87,7 +87,7 @@ See [Saving and transferring data](docs/saves.md) for backups and emulator save 
 F1 opens it in the game; the start screen has the same pages, except Cheats. A greyed row says what it needs, for example "Needs Mouse combat". A **Restart** tag marks a setting that applies on the next launch. **Reset this page** at the bottom of Video, Audio, Controls and Cheats puts that page back to its defaults after a second press; window state (Fullscreen, monitor, aspect), key bindings and your stick and gyro calibration stay. **Cheats** turns on the optional cheats; each row says what it does.
 
 **NVIDIA DLSS / DLAA** (Video → upscaler) needs an NVIDIA RTX GPU and the Windows x64 or Linux x86_64 release
-(they ship NVIDIA's DLSS runtime next to the exe). It is greyed out on other GPUs and builds, and the row says why. AMD FSR works on any GPU.
+(they ship NVIDIA's DLSS runtime next to the exe). It is greyed out on other GPUs and builds, and the row says why. **AMD FSR 3.1 / 4** works on any GPU; the Windows x64 release ships AMD's FSR DLLs next to the exe.
 
 ## Keyboard + mouse
 
@@ -148,6 +148,8 @@ SkywardRecomp stands on the work of these projects. Thank you.
 - **[SMAA](https://github.com/iryoku/smaa)** by Jorge Jimenez et al.
 - **[NVIDIA DLSS](https://github.com/NVIDIA/DLSS)**: the DLSS / DLAA upscaler; the Windows x64 and Linux x86_64
   releases ship its runtime (`nvngx_dlss.dll`, `libnvidia-ngx-dlss.so`) under NVIDIA's license (`NVIDIA-DLSS-LICENSE.txt`).
+- **[AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)**: the FSR 3.1 / 4 upscaler; the Windows x64
+  release ships AMD's signed `amd_fidelityfx_*_vk.dll` under AMD's license (`AMD-FidelityFX-LICENSE.md`).
 - **[RenderDoc](https://renderdoc.org)** by Baldur Karlsson: used for GPU capture debugging.
 - **[libnx / switchbrew](https://github.com/switchbrew/libnx)**: Switch OS structures and service references.
 - **BIZ UDPGothic, Baloo 2, DejaVu** fonts: see `third_party/fonts/`.

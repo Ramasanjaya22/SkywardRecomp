@@ -13,6 +13,7 @@ Each component below keeps its own license file inside the repository.
 | RenderDoc in-application API header | `third_party/renderdoc/` | MIT |
 | libarchive (7z/rar mod unpacking, linked) | `-larchive` | BSD-2-Clause |
 | AMD FidelityFX SDK FSR API headers (v2.4.0) | `third_party/fidelityfx/` | MIT, see `third_party/fidelityfx/LICENSE.md` |
+| AMD FidelityFX SDK v2.4.0 signed DLLs (`amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`, shipped in the Windows x64 release) | not in the repository: `tools/fetch_fsr.sh` | AMD's binary redistribution license, shipped as `AMD-FidelityFX-LICENSE.md` |
 | NVIDIA DLSS SDK v310.9.16 (static NGX loader linked; `nvngx_dlss.dll` / `libnvidia-ngx-dlss.so` shipped in the Windows x64 and Linux x86_64 releases) | not in the repository: `tools/fetch_ngx.sh` | NVIDIA RTX SDKs license, shipped as `NVIDIA-DLSS-LICENSE.txt` |
 | Fonts (BIZ UDPGothic, Baloo 2, DejaVu) | `third_party/fonts/` | SIL OFL / Bitstream Vera, see the font folders |
 

@@ -385,6 +385,8 @@ dist:
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	# NVIDIA DLSS (tools/fetch_ngx.sh): its runtime next to the exe, where dlss.c looks, with NVIDIA's license
 	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
+	# AMD FSR 3.1 / 4 (tools/fetch_fsr.sh; AMD ships x64 DLLs only): its signed DLLs next to the exe, where fsr.c looks
+	$(if $(filter aarch64,$(ARCH)),,$(if $(wildcard build/amd_fidelityfx_loader_vk.dll),cp build/amd_fidelityfx_loader_vk.dll build/amd_fidelityfx_upscaler_vk.dll build/AMD-FidelityFX-LICENSE.md "$(DIST)/"))
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
 	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.
