@@ -75,9 +75,23 @@ GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/mods/*.c) $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) \
             runtime/platform/$(PLATFORM).c
+# ReShade FX (third_party/reshade_fx, BSD-3-Clause): the vendored parser, preprocessor and SPIR-V generator has its own
+# source list and object path, so the runtime's globs stay as they are. Vulkan platforms only: the pass that will use it
+# is Vulkan, and Metal has no path. It includes <spirv.hpp> the way Vulkan-Headers lays it out (spirv/unified1).
+FX_HDRS  := $(wildcard third_party/reshade_fx/source/*.hpp) third_party/reshade_fx/source/effect_symbol_table_intrinsics.inl
+ifeq ($(PLATFORM),macos)
+FX_SRC   :=
+else
+FX_SRC   := $(wildcard third_party/reshade_fx/source/*.cpp)
+# (SH_DENYWR for _fsopen/_wfsopen: the vendored Windows branches include no <share.h>, which MinGW needs, so include it
+# first as Longshot's build does; the rest is Vulkan-Headers' spirv/unified1 layout for <spirv.hpp>)
+FX_FLAGS := -I$(if $(filter windows,$(PLATFORM)),$(if $(findstring CLANGARM64,$(MSYSTEM)),/clangarm64,/ucrt64),/usr)/include/spirv/unified1 \
+            $(if $(filter windows,$(PLATFORM)),-include share.h)
+endif
+FX_OBJ   := $(patsubst third_party/%.cpp,$(B)/third_party/%.o,$(FX_SRC))
 RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/mods/*.h) \
             $(wildcard runtime/nvn/*.h) $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
-            $(wildcard runtime/ui/*.h) runtime/hle/ss_cheats.h
+            $(wildcard runtime/ui/*.h) runtime/hle/ss_cheats.h $(FX_HDRS)
 UI_SRC   := $(wildcard runtime/ui/*.mm)
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
@@ -278,6 +292,12 @@ $(B)/rt/%.o: runtime/%.cpp $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(OSFLAGS) -c $< -o $@
 
+# Vendored ReShade FX: its own tree and object path ($(B)/third_party/), separate from $(B)/rt/. Its warnings are
+# upstream's: report them, never edit third_party/reshade_fx (PROVENANCE.md).
+$(B)/third_party/%.o: third_party/%.cpp $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(OSFLAGS) $(FX_FLAGS) -c $< -o $@
+
 $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -fobjc-arc -c $< -o $@
@@ -285,7 +305,7 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(NGX_EXTRA_DEPS)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(FX_OBJ) $(NGX_EXTRA_DEPS)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@
