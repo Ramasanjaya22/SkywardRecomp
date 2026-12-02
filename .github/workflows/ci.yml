@@ -350,6 +350,8 @@ jobs:
         run: python tools/test_vulkan_validation.py
       - name: Vulkan overlay command buffer (recorder thread)
         run: python tools/test_vulkan_overlay.py
+      - name: ReShade FX compile path (no GPU, SPIR-V headers from vulkan-devel)
+        run: python tools/test_reshade_fx.py
       - name: Windows guest thread stack regression
         run: |
           clang -std=gnu11 -O1 -Iruntime tools/test_windows_thread_stack.c -lpsapi -o build/test-thread-stack.exe

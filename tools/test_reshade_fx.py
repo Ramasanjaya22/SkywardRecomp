@@ -1,12 +1,17 @@
 """ReShade import (runtime/reshade_import.h): scan lists presets and shaders/textures, stage copies a dropped bundle,
-refuses one over the file cap, accepts a bundle with no presets, skips .ini files without Techniques=. Synthetic
-fixtures only (no shader, preset or pack files). Run: python tools/test_reshade_fx.py (Windows: tools/venv via
+refuses one over the file cap, accepts a bundle with no presets, skips .ini files without Techniques=. Second half
+(tools/test_reshade_fx_compile.cpp): the FX compile path (fx_compile/fx_preset over third_party/reshade_fx) with no GPU:
+one-pass and two-pass (half-size intermediate) synthetic .fx compile, a missing include and a missing preset technique
+are reported by name. Needs SPIR-V headers (spirv/unified1: Vulkan-Headers / spirv-headers; SPIRV_INC overrides).
+Synthetic fixtures only (no shader, preset or pack files). Run: python tools/test_reshade_fx.py (Windows: tools/venv via
 .agents/run_tests.ps1)."""
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 root = Path(__file__).resolve().parents[1]
 
@@ -42,9 +47,104 @@ def bundle(base, presets=True):
     return base
 
 
+GRADE = """uniform float Amount < ui_min = 0.0; > = 0.5;
+texture Scene : COLOR;
+sampler SceneSampler { Texture = Scene; };
+void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
+{
+    uv = float2((id << 1) & 2, id & 2);
+    position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 Grade(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return float4(tex2D(SceneSampler, uv).rgb * Amount, 1.0);
+}
+technique Grade { pass { VertexShader = Fullscreen; PixelShader = Grade; } }
+"""
+TWO_PASS = GRADE.split('\n', 1)[1].split('float4 Grade')[0] + """
+texture Half { Width = BUFFER_WIDTH / 2; Height = BUFFER_HEIGHT / 2; Format = RGBA16F; };
+sampler HalfSampler { Texture = Half; };
+float4 Down(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return tex2D(SceneSampler, uv); }
+float4 Up(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return tex2D(HalfSampler, uv) * 0.5; }
+technique TwoPass {
+    pass Down { VertexShader = Fullscreen; PixelShader = Down; RenderTarget = Half; }
+    pass Up { VertexShader = Fullscreen; PixelShader = Up; }
+}
+"""
+
+
+def spirv_dir():
+    cands = [os.environ.get('SPIRV_INC', '')]
+    cxx = shutil.which(shlex.split(os.environ.get('CXX', 'clang++'))[-1])
+    if cxx:
+        cands.append(str(Path(cxx).resolve().parents[1] / 'include' / 'spirv' / 'unified1'))
+    cands += ['/usr/include/spirv/unified1', '/opt/homebrew/include/spirv/unified1', '/usr/local/include/spirv/unified1']
+    for c in cands:
+        if c and (Path(c) / 'spirv.hpp').is_file():
+            return c
+    raise SystemExit('SPIR-V headers (spirv/unified1/spirv.hpp) not found: install spirv-headers or set SPIRV_INC')
+
+
+def build_fx(work):
+    """Compile the vendored parser + the runtime's fx_compile/fx_files/fx_preset + the probe, objects in parallel."""
+    exe = work / ('fx_compile_probe.exe' if os.name == 'nt' else 'fx_compile_probe')
+    cxx = shlex.split(os.environ.get('CXX', 'clang++'))
+    flags = ['-std=c++17', '-O0', '-Iruntime/nvn/vulkan/reshade', '-Ithird_party/reshade_fx/source', '-I' + spirv_dir()]
+    if os.name == 'nt':
+        flags += ['-include', 'share.h']  # MinGW needs it for the vendored _fsopen use
+    srcs = sorted(Path('third_party/reshade_fx/source').glob('*.cpp')) +         [Path('runtime/nvn/vulkan/reshade') / n for n in ('fx_compile.cpp', 'fx_files.cpp', 'fx_preset.cpp')] +         [Path('tools/test_reshade_fx_compile.cpp')]
+    objs = [work / (str(i) + '.o') for i in range(len(srcs))]
+    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        for f in [pool.submit(subprocess.run, [*cxx, *flags, '-c', str(s), '-o', str(o)], cwd=root, check=True)
+                  for s, o in zip(srcs, objs)]:
+            f.result()
+    subprocess.run([*cxx, *map(str, objs), '-o', str(exe)], cwd=root, check=True)
+    return exe
+
+
+def run_fx(exe, *args):
+    p = subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+def check_fx(work):
+    exe = build_fx(work)
+    sh = work / 'fxroot'
+    write(sh / 'grade.fx', GRADE)
+    write(sh / 'two.fx', TWO_PASS)
+    write(sh / 'bad.fx', '#include "missing.fxh"\n')
+
+    code, out, err = run_fx(exe, 'compile', sh, 'grade.fx')
+    assert code == 0 and 'technique Grade 1' in out and 'pass 0 1 1' in out, (out, err)
+
+    code, out, err = run_fx(exe, 'compile', sh, 'two.fx')
+    assert code == 0 and 'technique TwoPass 2' in out and 'texture Half 960x540' in out, (out, err)
+    assert out.count('pass ') == 2, out
+
+    code, out, err = run_fx(exe, 'compile', sh, 'bad.fx')
+    assert code == 1 and 'missing.fxh' in err, (code, err)
+
+    write(sh / 'ok.ini', 'Techniques=Grade@grade.fx,TwoPass@two.fx\n')
+    code, out, err = run_fx(exe, 'preset', sh, 'ok.ini')
+    assert code == 0 and out.split() == ['ok', 'Grade', 'ok', 'TwoPass'], (out, err)
+
+    write(sh / 'gone.ini', 'Techniques=Grade@grade.fx,Gone@grade.fx\n')
+    code, out, err = run_fx(exe, 'preset', sh, 'gone.ini')
+    assert code == 1 and 'Missing technique Gone in grade.fx' in out, out
+
+    write(sh / 'noshader.ini', 'Techniques=Grade@nothere.fx\n')
+    code, out, err = run_fx(exe, 'preset', sh, 'noshader.ini')
+    assert code == 1 and 'Missing shader nothere.fx' in out, out
+
+    write(sh / 'empty.ini', '[grade.fx]\nAmount=1\n')
+    code, out, err = run_fx(exe, 'preset', sh, 'empty.ini')
+    assert code == 1 and 'missing Techniques' in out, out
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='reshade-fx-') as tmp:
         work = Path(tmp)
+        check_fx(work)
         exe = build(work)
 
         # First scan creates the folders and finds nothing.
