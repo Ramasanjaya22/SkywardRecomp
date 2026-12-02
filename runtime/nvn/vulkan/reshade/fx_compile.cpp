@@ -60,6 +60,9 @@ static std::optional<FxEffect> compile(const std::filesystem::path& path, std::o
     // The game's depth runs from near 0 to far 1. A preset may still supply its own interpretation.
     preprocessor.add_macro_definition("RESHADE_DEPTH_INPUT_IS_REVERSED", "0");
     for (const auto& path : include_paths) preprocessor.add_include_path(path);
+    // The vendored parser has tex2D(s, coords, offset) but not the older tex2Doffset spelling that shipped shaders (CAS, SMAA,
+    // MotionEstimation) still use.
+    preprocessor.append_string("#define tex2Doffset(s, c, o) tex2D(s, c, o)\n", {});
 
     const bool preprocessed = source ? preprocessor.append_string(std::move(*source), path) : preprocessor.append_file(path);
     diagnostics = preprocessor.errors();

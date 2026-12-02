@@ -121,6 +121,11 @@ def check_fx(work):
     assert code == 0 and 'technique TwoPass 2' in out and 'texture Half 960x540' in out, (out, err)
     assert out.count('pass ') == 2, out
 
+    # Shipped shaders (CAS, SMAA, MotionEstimation) use the older tex2Doffset spelling.
+    write(sh / 'off.fx', GRADE.replace('tex2D(SceneSampler, uv)', 'tex2Doffset(SceneSampler, uv, int2(1, 0))'))
+    code, out, err = run_fx(exe, 'compile', sh, 'off.fx')
+    assert code == 0 and 'technique Grade 1' in out, (out, err)
+
     code, out, err = run_fx(exe, 'compile', sh, 'bad.fx')
     assert code == 1 and 'missing.fxh' in err, (code, err)
 
