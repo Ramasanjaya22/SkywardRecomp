@@ -1,0 +1,22 @@
+// C entry points for the present path (device.c, exec.c are C). The ReShade runtime itself is rt::reshade (fx_runtime.h).
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <vulkan/vulkan.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct TexBackend TexBackend;
+
+bool las_reshade_idle(void);  // nothing to do this frame: not enabled and nothing to retire (two atomic loads)
+bool las_reshade_enabled(void);
+void las_reshade_tick(void);
+bool las_reshade_record(VkCommandBuffer cb, TexBackend *picture);  // grades `picture` in place; false: left as it was
+void las_reshade_set_depth_provider(VkImageView (*provider)(uint32_t width, uint32_t height));
+
+#ifdef __cplusplus
+}
+#endif

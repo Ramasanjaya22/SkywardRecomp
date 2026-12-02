@@ -17,6 +17,7 @@
 #include "vk.h"
 #include "fsr.h"
 #include "record.h"
+#include "reshade/fx_c.h"
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -1054,6 +1055,7 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) 
 
 // ================================================================== game presentation (metal.m backend_present)
 // Draws the game's image into the window with the widescreen crop, then the overlay menu.
+extern TexBackend *vk_reshade_grade(VkCommandBuffer cb, TexBackend *b);
 extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]);
 extern bool g_debug_frame;  // (exec.c; set in present_hooks, read in the render thread's present)
 void renderer_submit(void);
@@ -1084,9 +1086,9 @@ void backend_represent(void) {
 
 // (LARECOMP_VK_PROF) the present's time by part, per frame in the fps line ("present/frame"): submit = the frame's
 // last work submitted, acquire = frame slot + window image (waits included), scale = output scale / widescreen /
-// dynamic resolution, blit = the game image into the window (FSR / blit / AA recording), overlay = menu_render (ImGui),
+// dynamic resolution, reshade = the preset's pass (recording), blit = the game image into the window (FSR / blit / AA recording), overlay = menu_render (ImGui),
 // end = the window image's submission + vkQueuePresentKHR, rest = test hooks and the fps line
-enum { PP_SUBMIT, PP_ACQUIRE, PP_SCALE, PP_BLIT, PP_OVERLAY, PP_END, PP_REST, PP_N };
+enum { PP_SUBMIT, PP_ACQUIRE, PP_SCALE, PP_RESHADE, PP_BLIT, PP_OVERLAY, PP_END, PP_REST, PP_N };
 static int pp_on = -1;
 static uint64_t pp_ns[PP_N], pp_frames, pp_t;
 static void pp_mark(int part) {
@@ -1096,12 +1098,12 @@ static void pp_mark(int part) {
     pp_t = t;
 }
 static const char *pp_text(void) {
-    static char s[192];
+    static char s[224];
     s[0] = 0;
     if (!pp_on || !pp_frames) return s;
     double f = (double)pp_frames * 1e6;
-    snprintf(s, sizeof s, " | present/frame submit %.3f acquire %.3f scale %.3f blit %.3f overlay %.3f end %.3f rest %.3f ms",
-             pp_ns[PP_SUBMIT] / f, pp_ns[PP_ACQUIRE] / f, pp_ns[PP_SCALE] / f, pp_ns[PP_BLIT] / f, pp_ns[PP_OVERLAY] / f,
+    snprintf(s, sizeof s, " | present/frame submit %.3f acquire %.3f scale %.3f reshade %.3f blit %.3f overlay %.3f end %.3f rest %.3f ms",
+             pp_ns[PP_SUBMIT] / f, pp_ns[PP_ACQUIRE] / f, pp_ns[PP_SCALE] / f, pp_ns[PP_RESHADE] / f, pp_ns[PP_BLIT] / f, pp_ns[PP_OVERLAY] / f,
              pp_ns[PP_END] / f, pp_ns[PP_REST] / f);
     memset(pp_ns, 0, sizeof pp_ns);
     pp_frames = 0;
@@ -1178,7 +1180,12 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
-        vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
+        TexBackend *pic = b;
+        if (!las_reshade_idle()) {  // (a preset's pass on a copy of the game image; the menu below is recorded after it)
+            pic = vk_reshade_grade(cb, b);
+            pp_mark(PP_RESHADE);
+        }
+        vk_present_draw(cb, pic, (float)vx, (float)vy, (float)vw, (float)vh, pv);
         pp_mark(PP_BLIT);
         static long menu_at = -1;
         if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
