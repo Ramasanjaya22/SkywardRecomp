@@ -22,6 +22,7 @@ extern "C" {
 
 static ReshadeImportScan g_scan;
 static bool g_scanned;
+static char g_sel[256];  // selected.txt, read with the scan: not once per frame
 
 static void visuals_rescan(bool force) {
     static double loaded_at = -1e9;
@@ -30,6 +31,9 @@ static void visuals_rescan(bool force) {
     const char *root = rt_data_root();
     memset(&g_scan, 0, sizeof g_scan);
     if (root && *root) reshade_import_scan(root, &g_scan);
+#ifndef __APPLE__
+    las_reshade_user_selection(g_sel, sizeof g_sel);
+#endif
     g_scanned = true;
     loaded_at = now;
 }
@@ -56,7 +60,7 @@ extern "C" void visuals_draw(float scale) {
     names[0] = "Off";
     for (int i = 0; i < g_scan.presets_n; i++) names[i + 1] = g_scan.presets[i];
     char sel[256];
-    las_reshade_user_selection(sel, sizeof sel);
+    snprintf(sel, sizeof sel, "%s", g_sel);
     size_t sl = strlen(sel);
     if (sl > 4 && !strcmp(sel + sl - 4, ".ini")) sel[sl - 4] = 0;
     int remembered = -1;
@@ -72,6 +76,7 @@ extern "C" void visuals_draw(float scale) {
             char file[128];
             snprintf(file, sizeof file, "%s.ini", g_scan.presets[remembered >= 0 ? remembered : 0]);
             las_reshade_select(file);
+            visuals_rescan(true);  // picks up the new selected.txt
         }
     }
     int idx = on && remembered >= 0 ? remembered + 1 : 0;
@@ -82,6 +87,7 @@ extern "C" void visuals_draw(float scale) {
             char file[128];
             snprintf(file, sizeof file, "%s.ini", names[idx]);
             las_reshade_select(file);
+            visuals_rescan(true);  // picks up the new selected.txt
         }
     }
     char st[256];
