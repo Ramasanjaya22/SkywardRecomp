@@ -165,8 +165,9 @@ jobs:
       # MSYS2 ships clang, clang++, clang-cpp and clang-cl as hardlinks of one file, and LLVM takes the driver mode from
       # the name GetModuleFileNameW returns, which can be another link's: a bare clang then compiled C as C++
       # ("treating 'c' input as 'c++'", 2026-12-02). Give each name its own copy
+      # (clang-cl is then the last name left on the original file; replacing it failed with "Permission denied")
       - name: Separate the clang drivers
-        run: for n in clang clang++ clang-cpp clang-cl; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
+        run: for n in clang clang++ clang-cpp; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
       - name: Deps cache
         id: deps
         uses: actions/cache/restore@v4
