@@ -86,6 +86,10 @@ See [Saving and transferring data](docs/saves.md) for backups and emulator save 
 
 F1 opens it in the game; the start screen has the same pages, except Cheats. A greyed row says what it needs, for example "Needs Mouse combat". A **Restart** tag marks a setting that applies on the next launch. **Reset this page** at the bottom of Video, Audio, Controls and Cheats puts that page back to its defaults after a second press; window state (Fullscreen, monitor, aspect), key bindings and your stick and gyro calibration stay. **Cheats** turns on the optional cheats; each row says what it does.
 
+**NVIDIA DLSS / DLAA** (Video → upscaler) is greyed out in the release builds: NVIDIA's SDK isn't shipped with them. A
+build of your own with `LARECOMP_NGX_SDK` set (see [docs/BUILD-windows.md](docs/BUILD-windows.md)) and NVIDIA's
+`nvngx_dlss.dll` next to the exe turns it on, on an RTX GPU. AMD FSR works on any GPU.
+
 ## Keyboard + mouse
 
 Controls tab → **Keyboard and mouse** → **Keyboard + Mouse preset** applies the preset and turns on Mouse camera, Mouse combat and Free camera look (the mouse camera needs Free camera). Mouse sensitivity appears under them; with Mouse combat on, so do slash deadzone, diagonal snap and the RMB shield bash toggle. **Keyboard map** shows the bound keys on a layout.

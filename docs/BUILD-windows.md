@@ -25,6 +25,10 @@ files (as for players), given the generator and the compiler (`make gen-helper`,
 
 Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, shaderc DLLs).
 
+NVIDIA DLSS / DLAA (optional, RTX GPUs): release builds leave it out, since NVIDIA's NGX SDK can't go in this repo.
+Download the SDK from NVIDIA, then `export LARECOMP_NGX_SDK=<folder with include/ and lib/nvsdk_ngx_s.lib>` before
+`make`, and put the SDK's `nvngx_dlss.dll` next to the exe (or point `LARECOMP_VK_DLSS_DIR` at its folder).
+
 ## Windows ARM64 (experimental, cross-built from x64)
 
 The build uses clang's `aarch64-windows-gnu` target and an ARM64 dependency prefix (`SYSROOT`) with the MinGW-w64
