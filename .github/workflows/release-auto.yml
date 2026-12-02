@@ -240,20 +240,16 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: CLANGARM64
-          update: true
-          install: >-
-            make git python pkgconf nasm curl tar xz unzip zip diffutils
-            mingw-w64-clang-aarch64-clang
-            mingw-w64-clang-aarch64-lld
-            mingw-w64-clang-aarch64-sdl3
-            mingw-w64-clang-aarch64-vulkan-headers
-            mingw-w64-clang-aarch64-vulkan-loader
-            mingw-w64-clang-aarch64-vulkan-memory-allocator
-            mingw-w64-clang-aarch64-shaderc
-            mingw-w64-clang-aarch64-spirv-headers
-            mingw-w64-clang-aarch64-spirv-tools
-            mingw-w64-clang-aarch64-libarchive
-            mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
+          update: false
+      # setup-msys2's own update failed on the arm64 image: the keyring had not trusted the MSYS2 signing key yet
+      # ("signature ... is unknown trust"); populate it first, then update and install (full CLANGARM64 package names)
+      - name: MSYS2 keyring, update and packages
+        shell: msys2 {0}
+        run: |
+          pacman-key --populate msys2
+          pacman -Syuu --noconfirm
+          pacman -Syuu --noconfirm
+          pacman -S --needed --noconfirm make git python pkgconf nasm curl tar xz unzip zip diffutils mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-sdl3 mingw-w64-clang-aarch64-vulkan-headers mingw-w64-clang-aarch64-vulkan-loader mingw-w64-clang-aarch64-vulkan-memory-allocator mingw-w64-clang-aarch64-shaderc mingw-w64-clang-aarch64-spirv-headers mingw-w64-clang-aarch64-spirv-tools mingw-w64-clang-aarch64-libarchive mingw-w64-clang-aarch64-capstone mingw-w64-clang-aarch64-unicorn
       - uses: actions/setup-python@v5
         id: py
         with:
