@@ -277,6 +277,11 @@ jobs:
           install: make git python
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
             vulkan-memory-allocator:p libarchive:p
+      # MSYS2 ships clang, clang++, clang-cpp and clang-cl as hardlinks of one file, and LLVM takes the driver mode from
+      # the name GetModuleFileNameW returns, which can be another link's: a bare clang then compiled C as C++
+      # ("treating 'c' input as 'c++'", 2026-12-02). Give each name its own copy
+      - name: Separate the clang drivers
+        run: for n in clang clang++ clang-cpp clang-cl; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
       - name: App builds
         run: make -j"$(nproc)" build/skywardrecomp.exe
       - name: Build cache and resume tests
@@ -292,7 +297,6 @@ jobs:
         run: python3 tools/test_delete_guard.py
       - name: Game-file detection (the right .nsp among unrelated, update, DLC and damaged files)
         run: |
-          which -a clang; clang --version | head -1  # (diagnostic: 2026-12-02 the runner compiled C as C++)
           python3 tools/test_game_find.py
       - name: Update (1.0.1) RomFS merge tests
         run: python3 tools/test_extract_update.py
