@@ -1,12 +1,15 @@
 #!/bin/bash
-# NVIDIA's DLSS SDK for a Windows build with DLSS / DLAA (runtime/nvn/vulkan/dlss.c): the pinned release v310.9.16 from
-# github.com/NVIDIA/DLSS, each file's sha256 checked (the same files and hashes as Longshot's scripts/fetch.py).
-# Into <folder> (default build/ngx-sdk): LICENSE.txt, include/, lib/nvsdk_ngx_s.lib (the static NGX loader the Makefile
-# links) and nvngx_dlss.dll (DLSS's runtime: make dist ships it next to the exe). Then build with LARECOMP_NGX_SDK=<folder>.
+# tools/fetch_ngx.sh [folder] [windows|linux]: NVIDIA's DLSS SDK for an x86-64 build with DLSS / DLAA
+# (runtime/nvn/vulkan/dlss.c): the pinned release v310.9.16 from github.com/NVIDIA/DLSS, each file's sha256 checked
+# (the same files and hashes as Longshot's scripts/fetch.py). Into <folder> (default build/ngx-sdk): LICENSE.txt,
+# include/, the static NGX loader the Makefile links (lib/nvsdk_ngx_s.lib; Linux lib/libnvsdk_ngx.a) and DLSS's runtime
+# (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.310.9.16), which the release ships next to the exe. The platform defaults
+# to this machine's. Then build with LARECOMP_NGX_SDK=<folder>.
 # NVIDIA's files are under NVIDIA's own license (LICENSE.txt), not SkywardRecomp's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-build/ngx-sdk}
+case ${2:-$(uname -s)} in windows|MINGW*|MSYS*) OS=windows ;; *) OS=linux ;; esac
 BASE=https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689  # (v310.9.16)
 FILES="
 LICENSE.txt d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0 LICENSE.txt
@@ -33,11 +36,16 @@ include/nvsdk_ngx_params.h 943bc8cc5cdae03b6303016fbad3183636f2335ae27a2d1877679
 include/nvsdk_ngx_standalone_common.h 38413c3338b0aea0202c07da95d426bfee7080a42913823fa2d9dd585b087b53 -
 include/nvsdk_ngx_standalone_cuda.h b23436ed5040051ac8e81554c9af080f2463c941435bbc3b82222e5431a09499 -
 include/nvsdk_ngx_vk.h 2d364ce7132881eb669e9498fd570d74cba563b1fbebc82c235f8e1ad2dd8b6d -
-lib/Windows_x86_64/x64/nvsdk_ngx_s.lib 7b9a5239c1145af5f645ab472aa066f9ea79db36ac819562312aae69d65f3765 lib/nvsdk_ngx_s.lib
-lib/Windows_x86_64/rel/nvngx_dlss.dll d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e nvngx_dlss.dll
+windows lib/Windows_x86_64/x64/nvsdk_ngx_s.lib 7b9a5239c1145af5f645ab472aa066f9ea79db36ac819562312aae69d65f3765 lib/nvsdk_ngx_s.lib
+windows lib/Windows_x86_64/rel/nvngx_dlss.dll d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e nvngx_dlss.dll
+linux lib/Linux_x86_64/libnvsdk_ngx.a d3c50bb0d9624fc35e502a8e929b8fc1e2b505017ebdb84c0d5b627e11a235df lib/libnvsdk_ngx.a
+linux lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16 30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6 libnvidia-ngx-dlss.so.310.9.16
 "
-echo "$FILES" | while read -r src sha dst; do
+echo "$FILES" | while read -r src sha dst extra; do
     [ -n "$src" ] || continue
+    case $src in windows|linux)  # (a platform's own file: "<platform> src sha dst")
+        [ "$src" = "$OS" ] || continue
+        src=$sha sha=$dst; dst=$extra ;; esac
     [ "$dst" = - ] && dst=$src
     f="$OUT/$dst"
     have() { [ -f "$f" ] && [ "$( (sha256sum 2>/dev/null || shasum -a 256) < "$f" | cut -d' ' -f1)" = "$sha" ]; }

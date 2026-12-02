@@ -2,7 +2,7 @@
 #define SKYWARD_DLSS_H
 
 // Optional NVIDIA DLSS / DLAA engine on the shared temporal chain (SKY-28). NVIDIA's NGX SDK is only compiled in when
-// a build points LARECOMP_NGX_SDK at it; the DLSS runtime (nvngx_dlss.dll; the Windows x64 release ships it, tools/fetch_ngx.sh) is loaded from
+// a build points LARECOMP_NGX_SDK at it; the DLSS runtime (nvngx_dlss.dll, Linux libnvidia-ngx-dlss.so.*; the x86-64 releases ship it, tools/fetch_ngx.sh) is loaded from
 // LARECOMP_VK_DLSS_DIR or the exe's folder. Without either, nothing here runs.
 #include <vulkan/vulkan.h>
 

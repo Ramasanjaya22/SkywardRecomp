@@ -193,6 +193,14 @@ $(B)/ngx/lib%.a:
 	ar rcs $@
 LDFLAGS += -L$(B)/ngx
 endif
+else ifeq ($(PLATFORM)-$(ARCH),linux-x86_64)
+# (Linux x86-64: <folder> with include/ and lib/libnvsdk_ngx.a, tools/fetch_ngx.sh <folder> linux; a GCC-built C++
+# archive, so libstdc++. NVIDIA ships no aarch64 build)
+NGX_SDK ?= $(LARECOMP_NGX_SDK)
+ifneq ($(NGX_SDK),)
+RTFLAGS += -DLARECOMP_NGX -I$(NGX_SDK)/include
+LDFLAGS += $(NGX_SDK)/lib/libnvsdk_ngx.a -lstdc++
+endif
 endif
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP) \
             $(if $(and $(filter windows,$(PLATFORM)),$(filter aarch64,$(ARCH))),-stdlib=libc++)

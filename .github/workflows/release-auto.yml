@@ -345,6 +345,8 @@ jobs:
           bad=$(find "$A" -type d \( -name extracted -o -name 'generated*' -o -name exefs -o -name romfs \);
                 find "$A" -name '*.c' ! -path '*/zig/lib/*' ! -path '*/gamelib-src/gamelib_entry.c'; find "$A" -name 'skywardgame*')
           [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
+          [ "${{ matrix.arch }}" != x86_64 ] || ls "$A"/usr/bin/libnvidia-ngx-dlss.so.* >/dev/null ||
+            { echo "::error::no libnvidia-ngx-dlss.so (DLSS) in the AppImage"; exit 1; }
           find "$A" -type f \( -perm /111 -o -name '*.so*' \) | while read -r f; do
             if readelf -Ws --wide "$f" 2>/dev/null | grep ' f_70' >/dev/null; then echo "::error::game code in $f"; exit 1; fi
           done
