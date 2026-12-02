@@ -18,7 +18,7 @@
 // Voices decode PCM16 / ADPCM wave buffers, resample to 48 kHz, and mix into their destination mix's
 // buffers; sub mixes route into their destination; the final mix feeds the device sink, which we
 // downmix to stereo and push to an SDL audio stream. Effects: reverb (type 4) and aux (type 2, the
-// game's CPU-side effects) only; the other types are ignored. Splitters are not implemented.
+// game's CPU-side effects) only; the other types are ignored. Splitters send a voice to several mixes.
 #define WB_COUNT 4
 #define MIXBUF_MAX 24
 #define HIST 4
@@ -71,21 +71,27 @@ typedef struct {
     float *buf;  // bufs * sample_count
 } Mix;
 
-// Splitter destination (yuzu/eden SplitterDestinationData::InParameter, rev15 'SNDD'): a voice with no mix id
-// routes through the destinations of its splitter, each one adding to a mix with its own volumes.
+// Splitter destination ('SNDD', its own id): adds a voice channel to a mix with its own volumes. A splitter ('SNDI') is
+// a list of destinations (Ryujinx SplitterContext / SplitterState / SplitterDestination).
 typedef struct {
-    float vol[MIXBUF_MAX];  // in -> this destination's mix buffers
-    int32_t mix_id;
+    float vol[MIXBUF_MAX], prev[MIXBUF_MAX];  // in -> this destination's mix buffers; prev: last frame's (ramp)
+    int32_t mix_id, next;                     // next: the splitter's following destination, -1 = none
     uint8_t used;
 } SplitterDest;
+
+typedef struct {
+    int32_t first;  // first destination, -1 = none
+} Splitter;
 
 typedef struct Effect Effect;
 
 typedef struct {
     uint32_t sample_rate, sample_count, mix_buffers, submixes, voices, sinks, effects, perf_frames;
     uint32_t splitters, revision;
-    SplitterDest *spl;
+    Splitter *spl;
     uint32_t nspl;
+    SplitterDest *dst;
+    uint32_t ndst;
     uint64_t elapsed_frames;
     uint32_t event_r, event_w;
     KEvent *event;
@@ -253,6 +259,67 @@ static int voice_prepare(Renderer *r, Voice *v) {
 }
 
 static Mix *find_mix(Renderer *r, int32_t id) { return id >= 0 && (uint32_t)id < r->nmix && r->mix[id].used ? &r->mix[id] : NULL; }
+
+static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+// The splitter section of RequestUpdate, [p, end): 'SNDH' (magic, info count, destination count; 0x20 bytes), the
+// infos ('SNDI': magic, id, sample rate, destination count, that many destination ids, 12 unused bytes), then the
+// destinations ('SNDD' version 1, 0x70: magic, id, volumes[24], mix id, in use). The game sends the infos once and the
+// destinations every update, so the links persist. A destination's id is its own, not its splitter's: indexing
+// splitters by it gave voices other voices' volumes (#29: music panning with the wind, footsteps cutting out).
+static void splitter_update(Renderer *r, const uint8_t *p, const uint8_t *end) {
+    if (end - p < 0x20 || rd32(p) != 0x48444E53) return;
+    uint32_t ninfo = rd32(p + 4), ndest = rd32(p + 8);
+    p += 0x20;
+    for (uint32_t i = 0; i < ninfo; i++) {
+        if (end - p < 0x1C || rd32(p) != 0x49444E53) return;
+        uint32_t id = rd32(p + 4), count = rd32(p + 12);
+        if (count > (uint64_t)(end - p - 0x1C) / 4) return;
+        const uint8_t *ids = p + 0x10;
+        p += 0x1C + count * 4;
+        if (id >= r->nspl) continue;
+        int32_t first = -1, last = -1;
+        for (uint32_t k = 0; k < count; k++) {
+            uint32_t d = rd32(ids + k * 4);
+            if (d >= r->ndst) break;
+            if (last < 0) first = (int32_t)d;
+            else r->dst[last].next = (int32_t)d;
+            r->dst[d].next = -1;
+            last = (int32_t)d;
+        }
+        r->spl[id].first = first;
+    }
+    for (uint32_t i = 0; i < ndest; i++, p += 0x70) {
+        if (end - p < 0x70 || rd32(p) != 0x44444E53) return;
+        uint32_t id = rd32(p + 4);
+        if (id >= r->ndst) continue;
+        SplitterDest *d = &r->dst[id];
+        memcpy(d->vol, p + 8, sizeof d->vol);
+        memcpy(&d->mix_id, p + 0x68, 4);
+        if (!d->used && p[0x6C]) memcpy(d->prev, d->vol, sizeof d->prev);  // newly used: no ramp up from silence
+        d->used = p[0x6C];
+    }
+}
+
+// Channel c of an nch-channel voice feeds its splitter's c-th destination, then every nch-th after it (Ryujinx
+// CommandGenerator.GenerateVoice), at the voice volume times the destination's, ramped from last frame's.
+static void splitter_mix(Renderer *r, const Voice *v, int c, int nch, const float *smp) {
+    if (v->splitter_id >= r->nspl) return;
+    uint32_t N = r->sample_count;
+    int32_t id = r->spl[v->splitter_id].first;
+    for (uint32_t k = 0; id >= 0 && (uint32_t)id < r->ndst && k < r->ndst; k++, id = r->dst[id].next) {
+        SplitterDest *d = &r->dst[id];
+        Mix *t = d->used ? find_mix(r, d->mix_id) : NULL;
+        if (k < (uint32_t)c || (k - c) % nch || !t) continue;
+        for (uint32_t b = 0; b < t->bufs && b < MIXBUF_MAX; b++) {
+            float g0 = v->prev_volume * d->prev[b], g1 = v->volume * d->vol[b];
+            if (g0 == 0 && g1 == 0) continue;
+            float *o = t->buf + b * N, dg = (g1 - g0) / N;
+            for (uint32_t i = 0; i < N; i++) o[i] += smp[i] * (g0 + dg * i);
+        }
+        memcpy(d->prev, d->vol, sizeof d->prev);
+    }
+}
 
 // ------------------------------------------------------------------ reverb (port of Ryujinx ReverbState/Command)
 typedef struct { float *buf; uint32_t sr, cur, last, count, max; } DelayLine;
@@ -661,8 +728,6 @@ static void render_frame(Renderer *r, float *stereo) {
         int play = voice_prepare(r, v);
         if (!play || v->wb_count == 0 || v->drop) continue;
         Mix *dst = find_mix(r, v->mix_id);
-        SplitterDest *spl = !dst && v->splitter_id != 0xFFFFFFFF && v->splitter_id < r->nspl
-                                ? &r->spl[v->splitter_id] : NULL;
         float ratio = (float)v->rate / r->sample_rate * v->pitch;
         if (!(ratio > 0) || ratio > 8) ratio = 1;
         int nch = v->chans > 6 ? 6 : v->chans;
@@ -708,18 +773,10 @@ static void render_frame(Renderer *r, float *stereo) {
                 double e = (q1 * q1 + q2 * q2 - q1 * q2 * cw) * v->volume * v->volume / N;
                 hf[vi] += e;
             }
-            if (!dst && spl) {  // splitter destination: volumes in -> the splitter's mix
-                Mix *t = find_mix(r, spl->mix_id);
-                if (t && spl->used)
-                    for (uint32_t b = 0; b < t->bufs && b < MIXBUF_MAX; b++) {
-                        float g = v->volume * spl->vol[b];
-                        if (g == 0) continue;
-                        float *o = t->buf + b * N;
-                        for (uint32_t i = 0; i < N; i++) o[i] += smp[i] * g;
-                    }
+            if (!dst) {  // no mix: the splitter's destinations
+                splitter_mix(r, v, c, nch, smp);
                 continue;
             }
-            if (!dst) continue;
             static int solo = -2;
             if (solo == -2) solo = getenv("LARECOMP_AUDIO_SOLO") ? atoi(getenv("LARECOMP_AUDIO_SOLO")) : -1;
             if (solo >= 0 && (int)vi != solo) continue;
@@ -944,10 +1001,6 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out) 
         memcpy(c, b + 2, 10);
         for (int k = 0; k < 5; k++) v->bq[f][k] = c[k] / 16384.0f;
     }
-    if (v->splitter_id != 0xFFFFFFFF && v->mix_id < 0) {
-        static int warned;
-        if (!warned++) LOG("[audren] splitter destinations not implemented\n");
-    }
     ChanState *cs0 = &r->chst[v->chan_ids[0] % r->voices];
     if (is_new)
         for (int c = 0; c < v->chans; c++) memset(r->chst[v->chan_ids[c] % r->voices].valid, 0, WB_COUNT);
@@ -1114,30 +1167,9 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
         }
     }
     const uint8_t *min = ein + effects_sz;
-    if (r->splitters && *(const uint32_t *)min == 0x48444E53) {  // SNDH: magic, info count, destination count
-        uint32_t ninfo, ndest;
-        memcpy(&ninfo, min + 4, 4);
-        memcpy(&ndest, min + 8, 4);
-        // SplitterInfo (0x10 each), then SplitterDestinationData (0x70 each, magic SNDD)
-        const uint8_t *d = min + 0x20 + ninfo * 0x10;
-        for (uint32_t i = 0; i < ndest && i < r->splitters; i++, d += 0x70) {
-            uint32_t magic, sid;
-            memcpy(&magic, d, 4);
-            if (magic != 0x44444E53) break;
-            memcpy(&sid, d + 4, 4);
-            if (sid >= r->splitters) continue;
-            SplitterDest *sd = &r->spl[sid];
-            memcpy(sd->vol, d + 8, sizeof sd->vol);
-            int32_t mix;
-            memcpy(&mix, d + 8 + 4 * MIXBUF_MAX, 4);
-            sd->mix_id = mix;
-            sd->used = d[0x6C];
-        }
-        static int warned;
-        if (!warned++) LOG("[audren] splitters: %u infos, %u destinations\n", ninfo, ndest);
-    }
     // mixes: the section ends right before the sinks
     const uint8_t *sin = ip + h[15] - perf_sz - sinks_sz;
+    splitter_update(r, min, sin - mixes_sz);  // (between the effects and the mixes)
     min = sin - mixes_sz;
     if ((r->revision >> 24) - '0' >= 7 && *(const uint32_t *)min == 0xCAFEBABE) {
         uint32_t n = *(const uint32_t *)(min + 4);
@@ -1270,8 +1302,11 @@ SERVICE("audren:u", audren_u) {
         r->chst = calloc(r->voices, sizeof(ChanState));
         r->mix = calloc(r->nmix, sizeof(Mix));
         r->fx = calloc(r->effects ? r->effects : 1, sizeof(Effect));
-        r->spl = calloc(r->splitters ? r->splitters : 1, sizeof(SplitterDest));
         r->nspl = r->splitters;
+        r->ndst = p[10] > 0x10000 ? 0x10000 : p[10];  // splitter destination count
+        r->spl = calloc(r->nspl ? r->nspl : 1, sizeof(Splitter));
+        r->dst = calloc(r->ndst ? r->ndst : 1, sizeof(SplitterDest));
+        for (uint32_t i = 0; i < r->nspl; i++) r->spl[i].first = -1;
         renderer_open_output(r);
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
         if (!r->stream) { r->threaded = true; pthread_create(&r->thread, NULL, renderer_tick, r); }
