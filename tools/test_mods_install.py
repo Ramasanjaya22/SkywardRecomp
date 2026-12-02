@@ -115,6 +115,87 @@ def main():
         assert run(exe, 'install', data, stage, 'Dup Pack', 777, 888) == (0, 'OK')
         assert (data / 'textures' / dup).read_bytes() == b'DUP'
 
+        # A real 4K pack: 600 Kenji-named files inside the Ryujinx portable bundle, over the old inline 16 KB list.
+        # The downloaded folder is the staging tree itself: the installer reads it and never writes it.
+        def kenji(i):
+            return f'tex2d_{i:032x}_1024x1024x1.png'
+        big_names = [kenji(i) for i in range(600)]
+        portable = work / 'Zelda 4K download'
+        texdir = portable / 'portable' / 'mods' / 'contents' / '01002da013484000' / 'textures'
+        for n in big_names:
+            write(texdir / n, b'PNG!')
+        write(portable / 'Ryujinx.exe', b'not textures')
+        write(portable / 'presets' / 'Ultra.ini', b'not textures')
+        big_title = 'Zelda Skyward Sword 4K 1.1.0c (Switch) (4K)'
+        big_name = '0-zelda-skyward-sword-4k-1-1-0c-switch-4k'
+        code, out = run(exe, 'install', data, portable, big_title, 0, 0)
+        assert code == 0, out
+        assert all((data / 'textures' / n).read_bytes() == b'PNG!' for n in big_names)
+        side = data / 'mods' / 'manifests' / f'{big_name}.files'
+        assert len(side.read_text().splitlines()) == 600
+        manifest = (data / 'mods' / 'manifests' / f'{big_name}.txt').read_text()
+        assert 'files=' not in manifest, manifest
+        assert run(exe, 'stats', data, big_name) == (0, '600|2400')
+
+        # Reinstalling the same pack updates in place: 598 files, the two orphans go, the first file is overwritten.
+        update = work / 'Zelda 4K update'
+        updated = big_names[:598]
+        for i, n in enumerate(updated):
+            write(update / 'portable' / 'mods' / 'contents' / '01002da013484000' / 'textures' / n,
+                  b'NEW!!' if i == 0 else b'PNG!')
+        code, out = run(exe, 'install', data, update, big_title, 0, 0, 1)
+        assert code == 0, out
+        assert (data / 'textures' / big_names[0]).read_bytes() == b'NEW!!'
+        assert not (data / 'textures' / big_names[598]).exists()
+        assert not (data / 'textures' / big_names[599]).exists()
+        assert len(side.read_text().splitlines()) == 598
+        assert run(exe, 'stats', data, big_name) == (0, '598|2393')  # 5 bytes + 597 x 4
+        assert 'enabled=1' in (data / 'mods' / 'manifests' / f'{big_name}.txt').read_text()
+        # Without replace the same install still refuses and touches nothing.
+        code, out = run(exe, 'install', data, update, big_title, 0, 0)
+        assert code == 1 and 'already installed' in out, out
+        assert (data / 'textures' / big_names[0]).read_bytes() == b'NEW!!'
+
+        # Disable moves every listed file, not just one; enable moves them all back.
+        assert run(exe, 'toggle', data, big_name, 0) == (0, 'OK')
+        assert not any((data / 'textures' / n).exists() for n in updated)
+        assert all((data / 'mods' / ('off_' + big_name) / n).exists() for n in updated)
+        assert run(exe, 'stats', data, big_name) == (0, '598|2393')
+        # Another pack can't claim a basename this one owns, even while it is switched off.
+        overlap = work / 'stage-overlap'
+        write(overlap / big_names[0], b'other')
+        code, out = run(exe, 'install', data, overlap, 'Overlap Pack', 701, 1, 1)
+        assert code == 1 and 'already installed' in out, out
+        # Updating while switched off keeps it off: the files land in off_<name>/, not in textures/.
+        code, out = run(exe, 'install', data, update, big_title, 0, 0, 1)
+        assert code == 0, out
+        assert not (data / 'textures' / big_names[0]).exists()
+        assert (data / 'mods' / ('off_' + big_name) / big_names[0]).exists()
+        assert 'enabled=0' in (data / 'mods' / 'manifests' / f'{big_name}.txt').read_text()
+        assert run(exe, 'stats', data, big_name) == (0, '598|2393')
+        assert run(exe, 'toggle', data, big_name, 1) == (0, 'OK')
+        assert all((data / 'textures' / n).exists() for n in updated)
+        assert not any((data / 'mods' / ('off_' + big_name) / n).exists() for n in updated)
+
+        # Remove deletes every listed file, both folders, the manifest and the sidecar.
+        assert run(exe, 'remove', data, big_name) == (0, 'OK')
+        assert not any((data / 'textures' / n).exists() for n in big_names)
+        assert not (data / 'mods' / ('off_' + big_name)).exists()
+        assert not (data / 'mods' / 'manifests' / f'{big_name}.txt').exists()
+        assert not (data / 'mods' / 'manifests' / f'{big_name}.files').exists()
+
+        # Old installs kept the list inline in the manifest; two overlapping packs still report their shared
+        # basename, and loading migrates each inline list to the .files sidecar.
+        old_a, old_b = ['shared-tex.png', 'a.png'], ['shared-tex.png', 'b.png']
+        for old_name, files in [('0-old-a', old_a), ('0-old-b', old_b)]:
+            write(data / 'mods' / 'manifests' / f'{old_name}.txt',
+                  f'name={old_name}\ntitle=Old {old_name}\ntype=2\nenabled=1\nfiles={";".join(files)}\n')
+        code, out = run(exe, 'conflicts', data)
+        assert code == 0, out
+        assert 'shared-tex.png|0-old-a|0-old-b' in out, out
+        assert (data / 'mods' / 'manifests' / '0-old-a.files').read_text().splitlines() == old_a
+        assert (data / 'mods' / 'manifests' / '0-old-b.files').read_text().splitlines() == old_b
+
         # Unsupported layouts, exefs-only packs and another title id are refused in plain words, leaving nothing behind.
         stage = work / 'stage-bad'
         write(stage / 'readme.txt', 'not a mod')

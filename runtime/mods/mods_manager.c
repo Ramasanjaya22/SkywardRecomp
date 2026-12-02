@@ -19,7 +19,7 @@
 #define P 1024
 
 typedef struct {
-    bool used, finished, ok, cancel;
+    bool used, finished, ok, cancel, folder;  // folder: the picked folder itself is the staging (no unzip)
     int id, file_id;
     char title[160], url[512], local[1100];
     uint64_t done, total;
@@ -74,6 +74,8 @@ static void load_installed_locked(void) {
         u->id = list.items[i].source_id;
         u->file_id = list.items[i].file_id;
         u->type = list.items[i].type;
+        u->files_n = list.items[i].files_n;
+        u->bytes = list.items[i].bytes;
         u->enabled = list.items[i].enabled;
         u->installed = true;
     }
@@ -124,11 +126,12 @@ static void *install_worker(void *arg) {
     Job *j = (Job *)arg;
     char title[160], url[512], local[1100], err[256] = {0};
     int id, file_id;
+    bool folder;
     pthread_mutex_lock(&g.lock);
     snprintf(title, sizeof title, "%s", j->title);
     snprintf(url, sizeof url, "%s", j->url);
     snprintf(local, sizeof local, "%s", j->local);
-    id = j->id, file_id = j->file_id;
+    id = j->id, file_id = j->file_id, folder = j->folder;
     pthread_mutex_unlock(&g.lock);
 
     char cache[P], dir[P], zip[P] = {0}, staging[P];
@@ -138,12 +141,15 @@ static void *install_worker(void *arg) {
     mkdir(dir, 0755);
     bool ok = true;
 
-    if (*local) {  // a file the player picked (its own staging name, so two local installs can run together)
+    if (folder) {  // the picked folder is read-only staging: no unpack, no cleanup of the player's folder
+        job_status(j, "Installing…");
+        if (!mods_install_from_staging(g.root, local, title, 0, 0, 1, err, sizeof err)) ok = false;
+    } else if (*local) {  // a file the player picked (its own staging name, so two local installs can run together)
         snprintf(staging, sizeof staging, "%s/stage-local-%p", dir, (void *)j);
         job_status(j, "Installing…");
         plat_remove_tree(staging);
         if (!mods_unpack(local, staging, NULL, err, sizeof err) ||
-            !mods_install_from_staging(g.root, staging, title, 0, 0, err, sizeof err))
+            !mods_install_from_staging(g.root, staging, title, 0, 0, 1, err, sizeof err))
             ok = false;
         plat_remove_tree(staging);
     } else {
@@ -212,7 +218,7 @@ static void *install_worker(void *arg) {
                 ok = false;
             } else {
                 job_status(j, "Installing…");
-                if (!mods_install_from_staging(g.root, staging, title, id, parts.parts[0].file_id, err, sizeof err))
+                if (!mods_install_from_staging(g.root, staging, title, id, parts.parts[0].file_id, 1, err, sizeof err))
                     ok = false;
             }
             plat_remove_tree(staging);
@@ -234,7 +240,7 @@ static void *install_worker(void *arg) {
     return NULL;
 }
 
-static void start_install(const char *title, int id, int file_id, const char *url, const char *local) {
+static void start_install(const char *title, int id, int file_id, const char *url, const char *local, bool folder) {
     if (!g.ready) return;
     pthread_mutex_lock(&g.lock);
     for (int i = 0; i < MODS_UI_MAX_JOBS; i++)  // one install per mod at a time
@@ -251,7 +257,7 @@ static void start_install(const char *title, int id, int file_id, const char *ur
         return;
     }
     memset(j, 0, sizeof *j);
-    j->used = true, j->ok = true, j->id = id, j->file_id = file_id;
+    j->used = true, j->ok = true, j->id = id, j->file_id = file_id, j->folder = folder;
     snprintf(j->title, sizeof j->title, "%s", title);
     if (url) snprintf(j->url, sizeof j->url, "%s", url);
     if (local) snprintf(j->local, sizeof j->local, "%s", local);
@@ -412,7 +418,7 @@ void mods_manager_install(int index) {
     memset(&item, 0, sizeof item);
     if (index >= 0 && index < g.s.browse_n) item = g.s.browse[index];
     pthread_mutex_unlock(&g.lock);
-    if (item.id) start_install(item.title, item.id, item.file_id, item.url, NULL);
+    if (item.id) start_install(item.title, item.id, item.file_id, item.url, NULL, false);
 }
 
 void mods_manager_install_local(const char *path) {
@@ -424,7 +430,22 @@ void mods_manager_install_local(const char *path) {
     snprintf(title, sizeof title, "%s", base);
     char *dot = strrchr(title, '.');
     if (dot && dot != title) *dot = 0;  // "MyMod.zip" -> "MyMod"
-    start_install(title, 0, 0, NULL, path);
+    start_install(title, 0, 0, NULL, path, false);
+}
+
+void mods_manager_install_local_folder(const char *dir) {
+    if (!g.ready || !dir || !*dir) return;
+    size_t n = strlen(dir);
+    while (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\')) n--;
+    size_t start = 0;
+    for (size_t i = 0; i + 1 < n; i++)
+        if (dir[i] == '/' || dir[i] == '\\') start = i + 1;
+    char title[160];
+    size_t len = n - start;
+    if (len >= sizeof title) len = sizeof title - 1;
+    memcpy(title, dir + start, len), title[len] = 0;
+    if (!title[0]) snprintf(title, sizeof title, "Texture pack");
+    start_install(title, 0, 0, NULL, dir, true);
 }
 
 void mods_manager_cancel(void) {

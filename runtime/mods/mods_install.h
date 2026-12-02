@@ -34,7 +34,8 @@ typedef struct {
     int source_id, file_id;
     int type;          // MODS_TYPE_*
     bool enabled;
-    char files[16384];  // texture packs only: basenames separated by ';'
+    int files_n;       // texture packs: listed files found on disk
+    uint64_t bytes;    // texture packs: their total size
 } ModsInstalled;
 
 typedef struct {
@@ -46,8 +47,10 @@ void mods_installed_free(ModsInstalledList *list);
 bool mods_installed_load(const char *root, ModsInstalledList *out);
 void mods_installed_dir(const char *root, const char *name, char *out, size_t n);
 
+// replace: update a texture pack installed under the same name (own files overwritten, orphans removed); a romfs
+// mod and a basename another texture mod owns still refuse.
 bool mods_install_from_staging(const char *root, const char *staging, const char *title, int source_id, int file_id,
-                               char *err, size_t err_size);
+                               int replace, char *err, size_t err_size);
 bool mods_install_set_enabled(const char *root, const char *name, bool enabled, char *err, size_t err_size);
 bool mods_install_remove(const char *root, const char *name, char *err, size_t err_size);
 

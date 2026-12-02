@@ -72,10 +72,202 @@ static bool has_files_sidecar(const char *root, const char *name) {
 #define MKDIR(path) mkdir(path, 0755)
 #endif
 
+static char *dupstr(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *d = (char *)malloc(n);
+    if (d) memcpy(d, s, n);
+    return d;
+}
+
+// One line of a newline list (LF, CRLF tolerated), NULL at the end.
+static char *next_line(char **p) {
+    char *s = *p;
+    if (!s || !*s) return NULL;
+    char *nl = strpbrk(s, "\r\n");
+    if (nl) {
+        *nl = 0;
+        *p = nl + 1;
+    } else {
+        *p = s + strlen(s);
+    }
+    return s;
+}
+
+// The texture files found in a staging tree: basename (what lands in textures/) and where it was found.
 typedef struct {
-    char *items;
-    int n, count;
+    char **names;
+    char **paths;
+    int n, cap;
+    bool overflow;  // more than MAX_TEXTURES matching files
 } Names;
+
+static bool names_have(const Names *names, const char *base) {
+    for (int i = 0; i < names->n; i++)
+        if (!strcmp(names->names[i], base)) return true;
+    return false;
+}
+
+static void names_free(Names *names) {
+    for (int i = 0; i < names->n; i++) free(names->names[i]), free(names->paths[i]);
+    free(names->names), free(names->paths);
+    memset(names, 0, sizeof *names);
+}
+
+static bool names_add(Names *names, const char *base, const char *path) {
+    if (names->n >= MAX_TEXTURES) {
+        names->overflow = true;
+        return true;
+    }
+    if (names->n == names->cap) {
+        int cap = names->cap ? names->cap * 2 : 64;
+        char **nn = (char **)realloc(names->names, (size_t)cap * sizeof *nn);
+        if (!nn) return false;
+        names->names = nn;
+        char **pp = (char **)realloc(names->paths, (size_t)cap * sizeof *pp);
+        if (!pp) return false;
+        names->paths = pp;
+        names->cap = cap;
+    }
+    char *n = dupstr(base);
+    if (!n) return false;
+    char *p = dupstr(path);
+    if (!p) {
+        free(n);
+        return false;
+    }
+    names->names[names->n] = n, names->paths[names->n] = p, names->n++;
+    return true;
+}
+
+// The .files sidecar is the one file list for every mod type: one path per line.
+static char *read_file_list(const char *root, const char *name) {
+    char side[P];
+    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
+    FILE *f = fopen(side, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END)) {
+        fclose(f);
+        return NULL;
+    }
+    long size = ftell(f);
+    if (size < 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    char *buf = (char *)malloc((size_t)size + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)size, f);
+    fclose(f);
+    buf[got] = 0;
+    return buf;
+}
+
+static bool write_file_list(const char *root, const char *name, const char *data) {
+    char side[P], tmp[P + 8];
+    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", side);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    bool ok = fputs(data, f) >= 0 && !ferror(f);
+    if (fclose(f)) ok = false;
+    if (!ok) {
+        remove(tmp);
+        return false;
+    }
+    remove(side);  // Windows' rename won't replace a file that exists
+    if (rename(tmp, side)) {
+        remove(tmp);
+        return false;
+    }
+    return true;
+}
+
+static void remove_file_list(const char *root, const char *name) {
+    char side[P];
+    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
+    remove(side);
+}
+
+// Old manifests kept the texture basenames inline, joined by ';'. The sidecar replaces that list.
+static void migrate_inline_files(const char *root, const char *name, const char *legacy) {
+    if (!legacy || !*legacy || has_files_sidecar(root, name)) return;
+    size_t n = strlen(legacy);
+    char *lines = (char *)malloc(n + 2);
+    if (!lines) return;
+    for (size_t i = 0; i < n; i++) lines[i] = legacy[i] == ';' ? '\n' : legacy[i];
+    lines[n] = 0;
+    write_file_list(root, name, lines);
+    free(lines);
+}
+
+static bool list_has(const char *list, const char *name) {
+    if (!list) return false;
+    const char *p = list;
+    while (*p) {
+        const char *end = strchr(p, '\n');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n && p[n - 1] == '\r') n--;
+        if (n == strlen(name) && !strncmp(p, name, n)) return true;
+        if (!end) break;
+        p = end + 1;
+    }
+    return false;
+}
+
+// A set of basenames another texture mod owns; a reinstall never touches those.
+typedef struct {
+    char **v;
+    int n, cap;
+} NameSet;
+
+static bool nameset_add(NameSet *set, const char *name) {
+    if (!*name) return true;
+    if (set->n == set->cap) {
+        int cap = set->cap ? set->cap * 2 : 128;
+        char **v = (char **)realloc(set->v, (size_t)cap * sizeof *v);
+        if (!v) return false;
+        set->v = v, set->cap = cap;
+    }
+    char *d = dupstr(name);
+    if (!d) return false;
+    set->v[set->n++] = d;
+    return true;
+}
+
+static bool nameset_has(const NameSet *set, const char *name) {
+    for (int i = 0; i < set->n; i++)
+        if (!strcmp(set->v[i], name)) return true;
+    return false;
+}
+
+static void nameset_free(NameSet *set) {
+    for (int i = 0; i < set->n; i++) free(set->v[i]);
+    free(set->v);
+    memset(set, 0, sizeof *set);
+}
+
+// files_n and bytes for a texture pack: one stat per listed file, in the folder its on/off state keeps it.
+static void texture_stats(const char *root, ModsInstalled *m) {
+    if (m->type != MODS_TYPE_TEXTURES) return;
+    char *list = read_file_list(root, m->name);
+    if (!list) return;
+    char dir[P];
+    if (m->enabled) snprintf(dir, sizeof dir, "%s/textures", root);
+    else snprintf(dir, sizeof dir, "%s/mods/off_%s", root, m->name);
+    char *p = list, *line;
+    while ((line = next_line(&p))) {
+        if (!*line) continue;
+        char file[P];
+        struct stat sb;
+        snprintf(file, sizeof file, "%s/%s", dir, line);
+        if (!stat(file, &sb) && S_ISREG(sb.st_mode)) m->files_n++, m->bytes += (uint64_t)sb.st_size;
+    }
+    free(list);
+}
 
 bool mods_name_disabled(const char *name) { return name && !strncmp(name, "off_", 4); }
 
@@ -250,15 +442,6 @@ static bool texture_name(const char *name) {
     return false;
 }
 
-static bool names_have(const Names *names, const char *base) {
-    const char *p = names->items;
-    for (int i = 0; i < names->count; i++) {
-        if (!strcmp(p, base)) return true;
-        p += strlen(p) + 1;
-    }
-    return false;
-}
-
 static bool collect_textures(const char *dir, Names *names, int depth) {
     if (depth > MAX_DEPTH) return false;
     DIR *d = opendir(dir);
@@ -270,40 +453,12 @@ static bool collect_textures(const char *dir, Names *names, int depth) {
         char p[P];
         join(p, sizeof p, dir, e->d_name);
         if (is_dir(p)) ok = collect_textures(p, names, depth + 1);
-        else if (is_file(p) && texture_name(e->d_name) && !names_have(names, e->d_name) && names->count < MAX_TEXTURES) {
-            size_t len = strlen(e->d_name) + 1;
-            char *more = (char *)realloc(names->items, (size_t)names->n + len);
-            if (!more) { ok = false; break; }
-            names->items = more;
-            memcpy(names->items + names->n, e->d_name, len);
-            names->n += (int)len, names->count++;
-        }
+        else if (is_file(p) && texture_name(e->d_name) && !names_have(names, e->d_name))
+            ok = names_add(names, e->d_name, p);
         if (!ok) break;
     }
     closedir(d);
     return ok;
-}
-
-static const char *find_texture(const char *staging, const char *base, char *out, size_t n) {
-    DIR *d = opendir(staging);
-    if (!d) return NULL;
-    struct dirent *e;
-    const char *found = NULL;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        char p[P];
-        join(p, sizeof p, staging, e->d_name);
-        if (is_dir(p)) {
-            found = find_texture(p, base, out, n);
-            if (found) break;
-        } else if (is_file(p) && !strcmp(e->d_name, base)) {
-            snprintf(out, n, "%s", p);
-            found = out;
-            break;
-        }
-    }
-    closedir(d);
-    return found;
 }
 
 static bool write_manifest(const char *root, const ModsInstalled *m) {
@@ -311,8 +466,8 @@ static bool write_manifest(const char *root, const ModsInstalled *m) {
     snprintf(path, sizeof path, "%s/mods/manifests/%s.txt", root, m->name);
     FILE *f = fopen(path, "wb");
     if (!f) return false;
-    fprintf(f, "name=%s\ntitle=%s\nsource=%d\nfile=%d\ntype=%d\nenabled=%d\nfiles=%s\n", m->name, m->title,
-            m->source_id, m->file_id, m->type, m->enabled ? 1 : 0, m->files);
+    fprintf(f, "name=%s\ntitle=%s\nsource=%d\nfile=%d\ntype=%d\nenabled=%d\n", m->name, m->title,
+            m->source_id, m->file_id, m->type, m->enabled ? 1 : 0);
     bool ok = !ferror(f);
     fclose(f);
     return ok;
@@ -339,7 +494,8 @@ static bool split_kv(const char *line, char *key, size_t kn, char *val, size_t v
     return true;
 }
 
-static bool load_one(const char *path, ModsInstalledList *out) {
+// legacy: an old manifest's inline files= list (texture packs only), handed back for migration to the sidecar.
+static bool load_one(const char *path, ModsInstalledList *out, char **legacy) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     ModsInstalled m;
@@ -348,6 +504,8 @@ static bool load_one(const char *path, ModsInstalledList *out) {
     while (fgets(line, sizeof line, f)) {
         size_t n = strlen(line);
         if (n && line[n - 1] == '\n') line[n - 1] = 0;
+        n = strlen(line);
+        if (n && line[n - 1] == '\r') line[n - 1] = 0;
         char key[32], val[32768];
         if (!split_kv(line, key, sizeof key, val, sizeof val)) continue;
         if (!strcmp(key, "name")) snprintf(m.name, sizeof m.name, "%s", val);
@@ -356,7 +514,10 @@ static bool load_one(const char *path, ModsInstalledList *out) {
         else if (!strcmp(key, "file")) m.file_id = atoi(val);
         else if (!strcmp(key, "type")) m.type = atoi(val);
         else if (!strcmp(key, "enabled")) m.enabled = atoi(val) != 0;
-        else if (!strcmp(key, "files")) snprintf(m.files, sizeof m.files, "%s", val);
+        else if (!strcmp(key, "files") && legacy) {
+            free(*legacy);
+            *legacy = dupstr(val);
+        }
     }
     fclose(f);
     return *m.name && (m.type == MODS_TYPE_ROMFS || m.type == MODS_TYPE_TEXTURES) && push(out, &m);
@@ -381,10 +542,15 @@ bool mods_installed_load(const char *root, ModsInstalledList *out) {
         if (e->d_name[0] == '.') continue;
         char path[P];
         join(path, sizeof path, dir, e->d_name);
-        if (is_file(path) && load_one(path, out)) {
+        if (!is_file(path)) continue;
+        char *legacy = NULL;
+        if (load_one(path, out, &legacy)) {
             ModsInstalled *m = &out->items[out->n - 1];
+            if (legacy) migrate_inline_files(root, m->name, legacy);
             if (m->type == MODS_TYPE_ROMFS && !has_files_sidecar(root, m->name)) record_files(root, m->name);
+            texture_stats(root, m);
         }
+        free(legacy);
     }
     closedir(d);
     if (out->n > 1) qsort(out->items, (size_t)out->n, sizeof *out->items, by_name);
@@ -416,8 +582,129 @@ static bool find_named_dir(const char *dir, const char *want, int depth, char *o
     return found;
 }
 
+// Every other texture mod's basenames: a reinstall may overwrite only its own files.
+static bool other_texture_names(const char *root, const char *self, NameSet *set) {
+    ModsInstalledList list = {0};
+    mods_installed_load(root, &list);
+    bool ok = true;
+    for (int i = 0; ok && i < list.n; i++) {
+        if (list.items[i].type != MODS_TYPE_TEXTURES || !strcmp(list.items[i].name, self)) continue;
+        char *buf = read_file_list(root, list.items[i].name);
+        if (!buf) continue;
+        char *p = buf, *line;
+        while (ok && (line = next_line(&p))) ok = nameset_add(set, line);
+        free(buf);
+    }
+    mods_installed_free(&list);
+    return ok;
+}
+
+static char *names_to_lines(const Names *names) {
+    size_t total = 0;
+    for (int i = 0; i < names->n; i++) total += strlen(names->names[i]) + 1;
+    char *buf = (char *)malloc(total + 1);
+    if (!buf) return NULL;
+    char *p = buf;
+    for (int i = 0; i < names->n; i++) {
+        size_t n = strlen(names->names[i]);
+        memcpy(p, names->names[i], n), p[n] = '\n', p += n + 1;
+    }
+    *p = 0;
+    return buf;
+}
+
+// Place a pack in textures/ (or off_<name>/ while it is disabled) and keep its sidecar as the file list.
+// replace: overwrite this mod's own listed files and remove its orphans; a basename another texture mod lists still
+// refuses, so a second pack never takes a name the first one owns.
+static bool install_textures(const char *root, ModsInstalled *m, const Names *names, const char *old_files, bool replacing,
+                             char *err, size_t err_size) {
+    char target[P];
+    if (m->enabled) snprintf(target, sizeof target, "%s/textures", root);
+    else snprintf(target, sizeof target, "%s/mods/off_%s", root, m->name);
+    if (mkdirs(target)) {
+        if (err && err_size) snprintf(err, err_size, "the texture folder couldn't be created");
+        return false;
+    }
+    NameSet others = {0};
+    if (!other_texture_names(root, m->name, &others)) {
+        nameset_free(&others);
+        if (err && err_size) snprintf(err, err_size, "the mod files couldn't be written");
+        return false;
+    }
+    // Check every name before copying, so a refusal leaves the installed pack untouched.
+    bool ok = true;
+    for (int i = 0; ok && i < names->n; i++) {
+        const char *base = names->names[i];
+        char dst[P];
+        join(dst, sizeof dst, target, base);
+        bool mine = replacing && list_has(old_files, base);
+        if ((!mine && is_file(dst)) || (nameset_has(&others, base) && !mine)) {
+            if (err && err_size) snprintf(err, err_size, "a texture with that name is already installed");
+            ok = false;
+        }
+    }
+    uint64_t total = 0;
+    int wrote = 0;
+    for (int i = 0; ok && i < names->n; i++) {
+        const char *base = names->names[i];
+        char dst[P], other[P];
+        join(dst, sizeof dst, target, base);
+        if (!copy_file(names->paths[i], dst, &total)) {
+            if (err && err_size) snprintf(err, err_size, "the mod files couldn't be written");
+            ok = false;
+            break;
+        }
+        wrote++;
+        // a switch that stopped half way may leave this pack's copy in the other place
+        if (m->enabled) {
+            snprintf(other, sizeof other, "%s/mods/off_%s/%s", root, m->name, base);
+            remove(other);
+        } else if (replacing && list_has(old_files, base)) {
+            snprintf(other, sizeof other, "%s/textures/%s", root, base);
+            remove(other);
+        }
+    }
+    if (ok && replacing && old_files) {  // orphans: in the old list, not the new one, and not another texture mod's
+        char *old = dupstr(old_files);
+        char *p = old, *line;
+        while (old && (line = next_line(&p))) {
+            if (!*line || names_have(names, line) || nameset_has(&others, line)) continue;
+            char f[P];
+            snprintf(f, sizeof f, "%s/textures/%s", root, line);
+            remove(f);
+            snprintf(f, sizeof f, "%s/mods/off_%s/%s", root, m->name, line);
+            remove(f);
+        }
+        free(old);
+    }
+    nameset_free(&others);
+    char *lines = ok ? names_to_lines(names) : NULL;
+    if (ok) {
+        if (!lines || !write_file_list(root, m->name, lines)) {
+            if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
+            ok = false;
+        }
+    }
+    if (ok && !write_manifest(root, m)) {
+        if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
+        ok = false;
+    }
+    free(lines);
+    if (!ok) {
+        for (int i = 0; i < wrote; i++) {  // the copies this attempt made
+            char dst[P];
+            join(dst, sizeof dst, target, names->names[i]);
+            remove(dst);
+        }
+        // the record goes back to what it listed before (a fresh install had no sidecar)
+        if (replacing && old_files) write_file_list(root, m->name, old_files);
+        else remove_file_list(root, m->name);
+    }
+    return ok;
+}
+
 bool mods_install_from_staging(const char *root, const char *staging, const char *title, int source_id, int file_id,
-                               char *err, size_t err_size) {
+                               int replace, char *err, size_t err_size) {
     if (err && err_size) err[0] = 0;
     if (!root || !staging || !*root || !*staging) {
         if (err && err_size) snprintf(err, err_size, "the mod couldn't be installed");
@@ -433,17 +720,62 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
     memset(&m, 0, sizeof m);
     m.source_id = source_id, m.file_id = file_id, m.enabled = true;
     snprintf(m.title, sizeof m.title, "%s", title ? title : "Mod");
-    char mpath[P];
     safe_name(m.title, source_id, m.name, sizeof m.name);
+    char mpath[P];
     snprintf(mpath, sizeof mpath, "%s/mods/manifests/%s.txt", root, m.name);
-    if (is_file(mpath)) {
-        if (err && err_size) snprintf(err, err_size, "this mod is already installed");
-        return false;
+
+    char src[P];
+    bool is_romfs = romfs_source(staging, src, sizeof src);
+    Names names = {0};
+    if (!is_romfs) {
+        char exefs[P];
+        if (find_named_dir(staging, "exefs", 0, exefs, sizeof exefs)) {
+            if (err && err_size) snprintf(err, err_size, "this mod patches game code (exefs); SkywardRecomp can't apply those");
+            return false;
+        }
+        if (!collect_textures(staging, &names, 0)) {
+            names_free(&names);
+            if (err && err_size) snprintf(err, err_size, "this mod isn't a romfs mod or a texture pack");
+            return false;
+        }
+        if (names.overflow) {
+            names_free(&names);
+            if (err && err_size) snprintf(err, err_size, "this texture pack has too many files");
+            return false;
+        }
+        if (!names.n) {
+            names_free(&names);
+            if (err && err_size) snprintf(err, err_size, "this mod isn't a romfs mod or a texture pack");
+            return false;
+        }
     }
-    char src[P], target[P];
+
+    bool replacing = false;
+    char *old_files = NULL;
+    if (is_file(mpath)) {
+        ModsInstalledList old = {0};
+        char *legacy = NULL;
+        bool loaded = load_one(mpath, &old, &legacy) && old.n == 1;
+        if (loaded) migrate_inline_files(root, old.items[0].name, legacy);
+        free(legacy);
+        int staged_type = is_romfs ? MODS_TYPE_ROMFS : MODS_TYPE_TEXTURES;
+        // Replace is the pack update path only; a romfs mod still refuses a second install under the same name.
+        if (!loaded || !replace || staged_type == MODS_TYPE_ROMFS || old.items[0].type != staged_type) {
+            mods_installed_free(&old);
+            names_free(&names);
+            if (err && err_size) snprintf(err, err_size, "this mod is already installed");
+            return false;
+        }
+        replacing = true;
+        m.enabled = old.items[0].enabled;
+        old_files = read_file_list(root, m.name);
+        mods_installed_free(&old);
+    }
+
+    char target[P];
     uint64_t total = 0;
     int files = 0;
-    if (romfs_source(staging, src, sizeof src)) {
+    if (is_romfs) {
         m.type = MODS_TYPE_ROMFS;
         mod_dir(root, m.name, 0, target, sizeof target);
         strncat(target, "/romfs", sizeof target - strlen(target) - 1);
@@ -454,77 +786,20 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
             if (err && err_size && !err[0]) snprintf(err, err_size, "this mod has no files the launcher can use");
             return false;
         }
-    } else {
-        char exefs[P];
-        if (find_named_dir(staging, "exefs", 0, exefs, sizeof exefs)) {
-            if (err && err_size) snprintf(err, err_size, "this mod patches game code (exefs); SkywardRecomp can't apply those");
-            return false;
-        }
-        Names names = {NULL, 0, 0};
-        if (!collect_textures(staging, &names, 0) || !names.count) {
-            free(names.items);
-            if (err && err_size) snprintf(err, err_size, "this mod isn't a romfs mod or a texture pack");
-            return false;
-        }
-        m.type = MODS_TYPE_TEXTURES;
-        snprintf(target, sizeof target, "%s/textures", root);
-        if (mkdirs(target)) {
-            free(names.items);
-            if (err && err_size) snprintf(err, err_size, "the texture folder couldn't be created");
-            return false;
-        }
-        bool ok = true;
-        for (int i = 0; i < names.count; i++) {
-            const char *base = names.items + (i ? 0 : 0);  // names are NUL-separated in order
-            for (int k = 0; k < i; k++) base += strlen(base) + 1;
-            char dst[P], found[P];
-            join(dst, sizeof dst, target, base);
-            if (strlen(m.files) + strlen(base) + 2 >= sizeof m.files) {
-                if (err && err_size) snprintf(err, err_size, "this texture pack has too many files");
-                ok = false; break;
-            }
-            if (is_file(dst)) { ok = false; break; }
-            if (!find_texture(staging, base, found, sizeof found) || !copy_file(found, dst, &total)) { ok = false; break; }
-            if (*m.files) strcat(m.files, ";");
-            strcat(m.files, base);
-        }
-        free(names.items);
-        if (!ok) {
-            char *p = m.files;
-            for (;;) {
-                char *next = strchr(p, ';');
-                if (next) *next = 0;
-                char dst[P];
-                join(dst, sizeof dst, target, p);
-                remove(dst);
-                if (!next) break;
-                p = next + 1;
-            }
-            if (err && err_size && !err[0]) snprintf(err, err_size, "a texture with that name is already installed");
-            return false;
-        }
-    }
-    if (!write_manifest(root, &m)) {
-        if (m.type == MODS_TYPE_ROMFS) {
+        if (!write_manifest(root, &m)) {
             char parent[P];
             mod_dir(root, m.name, 0, parent, sizeof parent);
             plat_remove_tree(parent);
-        } else {
-            char *p = m.files;
-            for (;;) {
-                char *next = strchr(p, ';');
-                if (next) *next = 0;
-                char dst[P];
-                join(dst, sizeof dst, target, p);
-                remove(dst);
-                if (!next) break;
-                p = next + 1;
-            }
+            if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
+            return false;
         }
-        if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
-        return false;
+        return true;
     }
-    return true;
+    m.type = MODS_TYPE_TEXTURES;
+    bool ok = install_textures(root, &m, &names, old_files, replacing, err, err_size);
+    free(old_files);
+    names_free(&names);
+    return ok;
 }
 
 static bool find_manifest(const char *root, const char *name, char *path, size_t n, ModsInstalled *m) {
@@ -540,44 +815,45 @@ static bool find_manifest(const char *root, const char *name, char *path, size_t
     snprintf(path, n, "%s/mods/manifests/%s.txt", root, safe);
     if (!is_file(path)) return false;
     ModsInstalledList list = {0};
-    bool ok = load_one(path, &list) && list.n == 1;
-    if (ok) *m = list.items[0];
+    char *legacy = NULL;
+    bool ok = load_one(path, &list, &legacy) && list.n == 1;
+    if (ok) {
+        *m = list.items[0];
+        migrate_inline_files(root, m->name, legacy);
+    }
+    free(legacy);
     mods_installed_free(&list);
     return ok;
 }
 
 // Each texture file lives in textures/ when enabled and in mods/off_<name>/ when disabled.
 static bool move_textures(const char *root, const ModsInstalled *m, bool enabled) {
+    char *list = read_file_list(root, m->name);
+    if (!list) return true;  // nothing recorded: nothing to move
     char off[P], src[P], dst[P];
     snprintf(off, sizeof off, "%s/mods/off_%s", root, m->name);
-    if (mkdirs(off)) return false;
-    char filebuf[sizeof m->files];
-    snprintf(filebuf, sizeof filebuf, "%s", m->files);
-    char *p = filebuf;
-    for (;;) {
-        char *next = strchr(p, ';');
-        if (next) *next = 0;  // (this name alone: p ran on to the end of the whole list, so only the last file ever moved)
-        char base[P];
-        snprintf(base, sizeof base, "%s", p);
-        if (*base) {
-            if (enabled) {
-                snprintf(src, sizeof src, "%s/mods/off_%s/%s", root, m->name, base);
-                snprintf(dst, sizeof dst, "%s/textures/%s", root, base);
-            } else {
-                snprintf(src, sizeof src, "%s/textures/%s", root, base);
-                snprintf(dst, sizeof dst, "%s/%s", off, base);
-            }
-            if (is_file(src)) {
-                // (turning off: a half-finished earlier switch left a copy in off_<mod>, and Windows' rename won't
-                // overwrite it. Turning on never deletes: another mod may own that file in textures/.)
-                if (!enabled && is_file(dst)) remove(dst);
-                if (rename(src, dst)) return false;
-            }
-        }
-        if (!next) break;
-        p = next + 1;
+    if (!enabled && mkdirs(off)) {
+        free(list);
+        return false;
     }
-    return true;
+    bool ok = true;
+    char *p = list, *line;
+    while (ok && (line = next_line(&p))) {
+        if (!*line) continue;
+        if (enabled) {
+            snprintf(src, sizeof src, "%s/mods/off_%s/%s", root, m->name, line);
+            snprintf(dst, sizeof dst, "%s/textures/%s", root, line);
+        } else {
+            snprintf(src, sizeof src, "%s/textures/%s", root, line);
+            snprintf(dst, sizeof dst, "%s/%s", off, line);
+        }
+        if (!is_file(src)) continue;
+        // turning off: a half-finished earlier switch left a copy in off_<mod>, and Windows' rename won't overwrite it
+        if (!enabled && is_file(dst)) remove(dst);
+        if (rename(src, dst)) ok = false;
+    }
+    free(list);
+    return ok;
 }
 
 bool mods_install_set_enabled(const char *root, const char *name, bool enabled, char *err, size_t err_size) {
@@ -632,25 +908,20 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         plat_remove_tree(p);
         mod_dir(root, m.name, 1, p, sizeof p);
         plat_remove_tree(p);
-        snprintf(p, sizeof p, "%s/mods/manifests/%s.files", root, m.name);
-        remove(p);
     } else {
-        char filebuf[sizeof m.files];
-        snprintf(filebuf, sizeof filebuf, "%s", m.files);
-        char *p = filebuf;
-        for (;;) {
-            char target[P];
-            char *next = strchr(p, ';');
-            if (next) *next = 0;
-            // both places, whatever the record says: a switch that stopped half way leaves the pack split between them
-            if (*p) {
-                snprintf(target, sizeof target, "%s/textures/%s", root, p);
+        char *list = read_file_list(root, m.name);
+        if (list) {
+            char *p = list, *line;
+            while ((line = next_line(&p))) {
+                if (!*line) continue;
+                // both places, whatever the record says: a switch that stopped half way leaves the pack split between them
+                char target[P];
+                snprintf(target, sizeof target, "%s/textures/%s", root, line);
                 remove(target);
-                snprintf(target, sizeof target, "%s/mods/off_%s/%s", root, m.name, p);
+                snprintf(target, sizeof target, "%s/mods/off_%s/%s", root, m.name, line);
                 remove(target);
             }
-            if (!next) break;
-            p = next + 1;
+            free(list);
         }
         char dir[P];
         snprintf(dir, sizeof dir, "%s/mods/off_%s", root, m.name);
@@ -660,6 +931,7 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be removed");
         return false;
     }
+    remove_file_list(root, m.name);
     return true;
 }
 
@@ -667,19 +939,7 @@ void mods_installed_dir(const char *root, const char *name, char *out, size_t n)
     if (out && n) mod_dir(root && *root ? root : ".", name, 0, out, n);
 }
 
-static bool load_sidecar(const char *root, const char *name, char *buf, size_t cap) {
-    char side[P];
-    snprintf(side, sizeof side, "%s/mods/manifests/%s.files", root, name);
-    FILE *f = fopen(side, "rb");
-    if (!f) return false;
-    size_t got = fread(buf, 1, cap - 1, f);
-    fclose(f);
-    buf[got] = 0;
-    return got > 0;
-}
-
 static int order_index(char names[][128], int n, const char *name);
-static bool load_sidecar(const char *root, const char *name, char *buf, size_t cap);
 
 bool mods_conflicts(const char *root, ModsConflicts *out) {
     if (!out) return false;
@@ -718,9 +978,11 @@ bool mods_conflicts(const char *root, ModsConflicts *out) {
         int i = idx[k];
         snprintf(out->mods[k].name, sizeof out->mods[k].name, "%s", list.items[i].name);
         if (!list.items[i].enabled) continue;
-        char buf[16384];
-        if (!load_sidecar(root, list.items[i].name, buf, sizeof buf)) continue;
-        for (char *path = strtok(buf, "\n"); path; path = strtok(NULL, "\n")) {
+        char *buf = read_file_list(root, list.items[i].name);
+        if (!buf) continue;
+        char *bufp = buf, *path;
+        while ((path = next_line(&bufp))) {
+            if (!*path) continue;
             int owner = -1;
             for (int q = 0; q < out->paths_n; q++)
                 if (!strcmp(out->paths[q].path, path)) { owner = q; break; }
@@ -740,6 +1002,7 @@ bool mods_conflicts(const char *root, ModsConflicts *out) {
                 if (!pp->loser[0]) snprintf(pp->loser, sizeof pp->loser, "%s", list.items[i].name);
             }
         }
+        free(buf);
     }
     mods_installed_free(&list);
     return true;

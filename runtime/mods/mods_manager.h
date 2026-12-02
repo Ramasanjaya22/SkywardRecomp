@@ -22,6 +22,8 @@ typedef struct {
     char url[512];
     int id, file_id;
     int type;
+    int files_n;   // texture packs: listed files found on disk
+    uint64_t bytes;  // texture packs: their total size
     bool installed, enabled;
 } ModsUiItem;
 
@@ -50,6 +52,7 @@ void mods_manager_init(const char *data_root);
 void mods_manager_refresh(void);                    // fetch the GameBanana list
 void mods_manager_install(int index);               // start downloading + installing a browse item (async)
 void mods_manager_install_local(const char *path);  // install a zip/7z/rar the player picked from disk
+void mods_manager_install_local_folder(const char *dir);  // install a folder the player picked (read-only staging, no unzip)
 void mods_manager_cancel(void);                     // cancel every running install (not a half-done one)
 bool mods_manager_active(int mod_id);               // an install for this mod is still running
 void mods_manager_dismiss(int slot);                // drop that finished install's notification
