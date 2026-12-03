@@ -223,3 +223,24 @@ bool reshade_import_stage(const char *root, const char *src_root, int *presets_s
     if (presets_staged) *presets_staged = n;
     return true;
 }
+
+bool reshade_import_remember(const char *root, bool on) {
+    char dir[P], path[P];
+    snprintf(dir, sizeof dir, "%s/reshade", root);
+    if (mkdirs(dir)) return false;
+    snprintf(path, sizeof path, "%s/enabled.txt", dir);
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = fputc(on ? '1' : '0', f) != EOF;
+    return fclose(f) == 0 && ok;
+}
+
+bool reshade_import_wanted(const char *root) {
+    char path[P];
+    snprintf(path, sizeof path, "%s/reshade/enabled.txt", root);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    const int c = fgetc(f);
+    fclose(f);
+    return c == '1';
+}

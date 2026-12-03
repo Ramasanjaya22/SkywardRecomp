@@ -75,6 +75,8 @@ costs two atomic loads. Ported from Longshot's native ReShade runtime; added for
 RG16F/R16F render targets, up to four render targets per pass, mip chains for textures that declare `MipLevels`, and
 the `source = "frametime" / "framecount" / "random"` uniforms rewritten every frame. A preset that samples DEPTH
 (DRME and most Henriko presets do) starts grading when a world draw gives the frame its camera depth, not on menus.
+The chosen preset and the switch's on/off state are kept in `reshade/selected.txt` and `reshade/enabled.txt` and
+restored at the next start, so the player's post-processing setting survives closing and reopening the app.
 
 ## Menus and settings
 

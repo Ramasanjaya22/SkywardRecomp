@@ -29,6 +29,12 @@ bool reshade_import_scan(const char *root, ReshadeImportScan *out);
 // and nothing is copied. presets_staged may be NULL.
 bool reshade_import_stage(const char *root, const char *src_root, int *presets_staged, char *err, size_t err_size);
 
+// The player's ON/OFF choice for post-processing, kept beside selected.txt as reshade/enabled.txt ("1" on, "0" off).
+// The runtime writes it when the Visuals page changes the switch and reads it once at startup, so the effect comes
+// back on after a restart. Missing or any other content reads as off. False only when the file can't be written.
+bool reshade_import_remember(const char *root, bool on);
+bool reshade_import_wanted(const char *root);
+
 #ifdef __cplusplus
 }
 #endif

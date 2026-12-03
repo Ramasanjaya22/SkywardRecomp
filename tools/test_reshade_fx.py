@@ -175,6 +175,20 @@ def main():
         code, out = run(exe, 'scan', data)
         assert 'C_Upper' not in out and 'preset|B_Preset' in out, out
 
+        # The ON/OFF choice survives a restart through reshade/enabled.txt; missing or garbled reads as off.
+        code, out = run(exe, 'wanted', data)
+        assert code == 0 and out == 'wanted|0', out
+        assert run(exe, 'remember', data, 1)[0] == 0
+        assert (data / 'reshade' / 'enabled.txt').read_bytes() == b'1'
+        code, out = run(exe, 'wanted', data)
+        assert out == 'wanted|1', out
+        write(data / 'reshade' / 'enabled.txt', 'garbage')
+        code, out = run(exe, 'wanted', data)
+        assert out == 'wanted|0', out
+        assert run(exe, 'remember', data, 0)[0] == 0
+        code, out = run(exe, 'wanted', data)
+        assert out == 'wanted|0', out
+
         # A bundle with shaders but no presets stages the shaders and is not an error.
         data2 = work / 'data2'
         data2.mkdir()

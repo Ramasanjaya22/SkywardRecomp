@@ -17,6 +17,7 @@ bool las_reshade_enabled(void);
 void las_reshade_tick(void);
 bool las_reshade_select(const char *preset_file);  // "name.ini" in presets/: remembers it and turns the effect on
 void las_reshade_select_off(void);
+bool las_reshade_restore(void);  // the saved ON/OFF choice, read once; true when it turned the effect on
 void las_reshade_user_selection(char *out, size_t n);  // the remembered preset file ("" = none)
 void las_reshade_status(char *out, size_t n);  // the launcher's line ("" = off)
 bool las_reshade_ready(TexBackend *picture);  // would record grade it now (starts the preparation)

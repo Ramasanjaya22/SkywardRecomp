@@ -21,5 +21,11 @@ int main(int argc, char **argv) {
         else printf("%s", err);
         return ok ? 0 : 1;
     }
+    if (argc == 4 && !strcmp(argv[1], "remember"))
+        return reshade_import_remember(argv[2], atoi(argv[3]) != 0) ? 0 : 1;
+    if (argc == 3 && !strcmp(argv[1], "wanted")) {
+        printf("wanted|%d\n", reshade_import_wanted(argv[2]) ? 1 : 0);
+        return 0;
+    }
     return 2;
 }

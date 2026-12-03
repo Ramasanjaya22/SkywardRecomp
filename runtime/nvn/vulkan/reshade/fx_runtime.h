@@ -27,6 +27,9 @@ extern std::atomic<bool> depth_requested;  // the selected preset samples the fr
 // The only preset there is comes from presets/selected.txt.
 void select_off();
 void select_user(std::string name);
+// The saved ON/OFF choice (reshade/enabled.txt, written by the two calls above): read once, at the first present or
+// the first Visuals page, so the player's post-processing comes back on after a restart. True when it was restored.
+bool restore_user();
 // Preview (a hover in the launcher): show one preset without saving it, then restore saved_preset (0 = Off, 1 = the
 // saved selection).
 void preview_bypass(bool bypass);

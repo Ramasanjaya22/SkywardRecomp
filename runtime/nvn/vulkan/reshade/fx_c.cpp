@@ -19,6 +19,7 @@ bool las_reshade_select(const char *preset_file) {
     return rt::reshade::user_selection() == preset_file;
 }
 void las_reshade_select_off(void) { rt::reshade::select_off(); }
+bool las_reshade_restore(void) { return rt::reshade::restore_user(); }
 static void copy_out(const std::string &s, char *out, size_t n) {
     if (n) snprintf(out, n, "%s", s.c_str());
 }

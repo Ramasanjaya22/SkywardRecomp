@@ -1182,12 +1182,16 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
         TexBackend *pic = b;
-        // LARECOMP_RESHADE=<name.ini> (test): pick that preset at the first presented frame, as the Visuals page would
-        static const char *reshade_boot;
-        if (!reshade_boot) {
-            reshade_boot = getenv("LARECOMP_RESHADE");
-            if (reshade_boot && *reshade_boot)
-                LOG("[vk] ReShade: test hook selects %s -> %d\n", reshade_boot, las_reshade_select(reshade_boot));
+        // The first presented frame takes the player's saved post-processing choice (or, in a test run,
+        // LARECOMP_RESHADE=<name.ini>, which selects that preset as the Visuals page would).
+        static bool reshade_checked;
+        if (!reshade_checked) {
+            reshade_checked = true;
+            const char *preset = getenv("LARECOMP_RESHADE");
+            if (preset && *preset)
+                LOG("[vk] ReShade: test hook selects %s -> %d\n", preset, las_reshade_select(preset));
+            else
+                LOG("[vk] ReShade: saved setting restored -> %d\n", las_reshade_restore());
         }
         if (!las_reshade_idle()) {  // (a preset's pass on a copy of the game image; the menu below is recorded after it)
             pic = vk_reshade_grade(cb, b);

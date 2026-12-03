@@ -10,6 +10,7 @@
 // and the data root come from there instead of Longshot's dev/vk_internal.h and vk_paths.h.
 extern "C" {
 #include "../../../paths.h"
+#include "../../../reshade_import.h"
 #include "../record.h"
 #include "../vk.h"
 }
@@ -1100,6 +1101,20 @@ void select_off() {
     std::lock_guard lock(s.mutex);
     if (!s.request.preset && !enabled.load(std::memory_order_acquire)) return;
     request_preset(s, 0, {}, true, false);
+    const char *data = rt_data_root();
+    if (data && *data) reshade_import_remember(data, false);
+}
+
+bool restore_user() {
+    static std::atomic<bool> done{false};
+    if (done.exchange(true, std::memory_order_acq_rel)) return enabled.load(std::memory_order_acquire);
+    const char *data = rt_data_root();
+    const auto root = user_root();
+    if (!data || !*data || root.empty() || !reshade_import_wanted(data)) return false;
+    const auto name = read_selection();
+    if (name.empty()) return false;
+    select_user(name);  // (validates that the preset is still staged; rewrites the state when it is)
+    return enabled.load(std::memory_order_acquire);
 }
 
 void select_user(std::string name) {
@@ -1113,6 +1128,8 @@ void select_user(std::string name) {
     out << name;
     out.close();
     if (out) fs::rename(temporary, file, error);
+    const char *data = rt_data_root();
+    if (data && *data) reshade_import_remember(data, true);
     auto& s = state();
     std::lock_guard lock(s.mutex);
     request_preset(s, user_preset, std::move(name), true, false);

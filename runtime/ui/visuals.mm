@@ -1,6 +1,7 @@
 // Visuals page (start screen): the player's own ReShade presets, shaders and textures under <data>/reshade. Nothing is
 // shipped; the page lists what is there and picks the preset. The effect itself is a Vulkan renderer feature
-// (runtime/nvn/vulkan/reshade); the chosen preset is remembered in reshade/selected.txt, the switch starts off.
+// (runtime/nvn/vulkan/reshade); the chosen preset and whether it is on are remembered in reshade/selected.txt and
+// reshade/enabled.txt, so the effect comes back on at the next start.
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -68,10 +69,17 @@ extern "C" void visuals_draw(float scale) {
     for (int i = 0; i < g_scan.presets_n; i++)
         if (!strcmp(g_scan.presets[i], sel)) remembered = i;
 
+    // The saved ON/OFF choice comes back once per session, so the switch shows what the game will run with (the
+    // present path restores it too, for a run that never opens this page).
+    static bool restored;
+    if (!restored) {
+        restored = true;
+        las_reshade_restore();
+    }
     bool on = las_reshade_enabled();
     opt_section("Post-processing");
     if (!g_scan.presets_n) opt_disable_next("Put a preset in the presets folder first.");
-    if (opt_toggle("Post-processing", &on, false, "Runs your ReShade preset on the picture. Starts off each launch.")) {
+    if (opt_toggle("Post-processing", &on, false, "Runs your ReShade preset on the picture. Remembered for the next start.")) {
         g_select_failed = false;
         if (!on) las_reshade_select_off();
         else {
