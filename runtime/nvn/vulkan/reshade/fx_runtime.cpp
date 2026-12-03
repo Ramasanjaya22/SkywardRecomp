@@ -247,6 +247,8 @@ struct State {
     std::optional<std::pair<uint64_t, Scene>> attempted;
     std::unique_ptr<Program> active;
     uint64_t active_revision = 0;
+    Scene settle_scene{};                               // (the picture size last seen; a prepare waits for it to hold)
+    std::chrono::steady_clock::time_point settle_at{};  // when the picture became that size
     std::optional<uint64_t> preview_start;
     bool show_requested_only = false;
     std::vector<std::pair<uint64_t, std::unique_ptr<Program>>> retired;
@@ -1247,6 +1249,19 @@ static bool poll(TexBackend* picture, bool native_hdr) {
     auto& s = state();
     std::lock_guard lock(s.mutex);
     if (!s.request.preset) return false;
+    // The game's picture alternates between the widescreen and 16:9 sizes (interiors, menus, fades), and every size
+    // needs its own prepared program - about a gigabyte of textures at 2x. Preparing on each flip rebuilt the effect
+    // over and over and churned GPU memory until a device fault, so a prepare waits for a size to hold; brief flips
+    // keep the running program (ungraded while the size differs) instead of rebuilding.
+    if (!s.active || s.active->scene != scene) {
+        const auto now = std::chrono::steady_clock::now();
+        if (scene != s.settle_scene) {
+            s.settle_scene = scene;
+            s.settle_at = now;
+            return false;
+        }
+        if (now - s.settle_at < std::chrono::milliseconds(2000)) return false;
+    }
     const auto key = std::pair<uint64_t, Scene>{s.request.revision, scene};
     if (!s.work.valid() && (!s.attempted || *s.attempted != key)) {
         s.attempted = key;
