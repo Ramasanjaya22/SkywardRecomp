@@ -1726,6 +1726,9 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
 static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf, jx, jy; } mot_cap;
+// The world draw's depth for ReShade this frame. motion_run() clears mot_cap.valid before the present, and the
+// depth-using preset still needs to grade then, so this survives until the present has taken it.
+static bool reshade_depth_fresh;
 static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
 // Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
 // (Vulkan: motion_capture and cbuf_info).
@@ -1740,6 +1743,7 @@ static bool motion_on(void) {
 static void motion_capture(const float *u, float vx, float vy, float vw, float vh, float zn, float zf, TexBackend *color,
                            TexBackend *depth) {
     mot_cap.valid = true; mot_cap.stale = false;
+    reshade_depth_fresh = true;
     mot_cap.color = color; mot_cap.depth = depth;
     memcpy(mot_cap.view, u, sizeof mot_cap.view);
     for (int i = 0; i < 16; i++) mot_cap.vp[i] = u[32 + i];
@@ -1758,6 +1762,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     if (depth && pass_depth && mot_cap.valid && pass_depth_tb == mot_cap.depth) mot_cap.stale = true;  // (motion: the world's depth is cleared)
+    if (depth && pass_depth && pass_depth_tb == mot_cap.depth) reshade_depth_fresh = false;
     bool simple = (index < 0 || (mask & 0xF) == 0xF) && (!stencil || (smask & 0xFF) == 0xFF);
     if (simple) {
         VkClearAttachment a[2];
@@ -7335,8 +7340,25 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
 // ---- ReShade preset (reshade/fx_runtime.cpp): grades a copy of the game image, so the game's own texture stays clean
 // (a re-present of the last frame, loading screens, would otherwise grade it again and again).
 // The camera depth for a preset that samples DEPTH: the world's depth of this frame, when it matches the picture's size.
+static bool reshade_depth_now;  // the depth taken for this present (see reshade_depth)
 static VkImageView reshade_depth(uint32_t w, uint32_t h) {
-    if (!mot_cap.valid || mot_cap.stale || !mot_cap.depth || mot_cap.depth->width != w || mot_cap.depth->height != h) return VK_NULL_HANDLE;
+    static int said;
+    if (!reshade_depth_now) {
+        if (said < 1) { said = 1; fprintf(stderr, "[vk] ReShade: no world depth this frame (a draw cleared it after the world)\n"); }
+        return VK_NULL_HANDLE;
+    }
+    if (!mot_cap.depth) {
+        if (said < 2) { said = 2; fprintf(stderr, "[vk] ReShade: the world draw had no depth texture\n"); }
+        return VK_NULL_HANDLE;
+    }
+    if (mot_cap.depth->width != w || mot_cap.depth->height != h) {
+        if (said < 3) {
+            said = 3;
+            fprintf(stderr, "[vk] ReShade: depth %ux%u but the picture is %ux%u\n", mot_cap.depth->width,
+                    mot_cap.depth->height, w, h);
+        }
+        return VK_NULL_HANDLE;
+    }
     static const VkComponentMapping id = {0};
     return vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
@@ -7358,11 +7380,15 @@ static void reshade_free_scratch(void) {
 // Outside the window image's rendering (suspended around the pass). Never touches `b`.
 TexBackend *vk_reshade_grade(VkCommandBuffer cb, TexBackend *b) {
     las_reshade_tick();
+    // This frame's world draw (taken now: motion_run clears the motion capture before the present).
+    reshade_depth_now = reshade_depth_fresh;
+    reshade_depth_fresh = false;
     TexBackend *s = &reshade_scratch;
     if (!las_reshade_enabled()) { reshade_free_scratch(); return b; }  // (idle: give the copy back)
-    if (!las_reshade_ready(b)) return b;
+    // Before ready(): a preset sampling DEPTH makes ready() ask the provider whether this frame has the depth.
     static bool provider_set;
     if (!provider_set) { las_reshade_set_depth_provider(reshade_depth); provider_set = true; }
+    if (!las_reshade_ready(b)) return b;
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();  // (the layout init below records outside the window image's rendering)
@@ -7386,6 +7412,11 @@ TexBackend *vk_reshade_grade(VkCommandBuffer cb, TexBackend *b) {
     rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_full_barrier(cb);
     bool ok = las_reshade_record(cb, s);
+    static bool graded_once;
+    if (ok && !graded_once) {
+        graded_once = true;
+        fprintf(stderr, "[vk] ReShade: grading %ux%u every frame\n", b->width, b->height);
+    }
     vk_full_barrier(cb);
     vk_frame_resume();
     if (!ok) return b;

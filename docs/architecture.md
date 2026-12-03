@@ -71,7 +71,10 @@ texture-pack install also stages a dropped bundle's `reshade-shaders/` and every
 ReShade FX compiler (`third_party/reshade_fx`) into its own passes; it injects nothing and ships no shader. In
 `backend_present_now`, before `vk_present_draw`, the pass grades a copy of the game picture, so the menu and OSD are
 never graded and the temporal upscalers (FSR, DLSS) still take their colour from the graded image. Disabled, the hook
-costs two atomic loads. Ported from Longshot's native ReShade runtime.
+costs two atomic loads. Ported from Longshot's native ReShade runtime; added for SS's presets: R8G8B8A8 and
+RG16F/R16F render targets, up to four render targets per pass, mip chains for textures that declare `MipLevels`, and
+the `source = "frametime" / "framecount" / "random"` uniforms rewritten every frame. A preset that samples DEPTH
+(DRME and most Henriko presets do) starts grading when a world draw gives the frame its camera depth, not on menus.
 
 ## Menus and settings
 
