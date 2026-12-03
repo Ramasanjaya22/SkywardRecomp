@@ -426,6 +426,17 @@ const reshadefx::texture* find_texture(const FxEffect& effect, const std::string
     return nullptr;
 }
 
+// The device's 2D texture limit (Longshot's fixed 4096 refused the full-size resources at 2x on ultrawide: the
+// picture there is 5160x2160).
+uint32_t max_texture_size() {
+    static const uint32_t size = [] {
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(g_vk.phys, &properties);
+        return properties.limits.maxImageDimension2D ? properties.limits.maxImageDimension2D : 4096u;
+    }();
+    return size;
+}
+
 Resource* make_resource(Program& p, Resources& resources, const reshadefx::texture& tex,
                         const fs::path& root, std::string& error) {
     if (auto it = resources.find(tex.unique_name); it != resources.end()) return it->second;
@@ -438,8 +449,8 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
     default: break;
     }
     if (!tex.semantic.empty() || tex.type != reshadefx::texture_type::texture_2d || tex.levels < 1 || tex.levels > 8 ||
-        tex.storage_access || format == VK_FORMAT_UNDEFINED || !tex.width || !tex.height || tex.width > 4096 ||
-        tex.height > 4096) {
+        tex.storage_access || format == VK_FORMAT_UNDEFINED || !tex.width || !tex.height ||
+        tex.width > max_texture_size() || tex.height > max_texture_size()) {
         error = "Unsupported texture format or dimensions for " + tex.name +
                 " (requires 2D RGBA8, RGBA16F, RG16F or R16F, up to 8 mip levels)";
         return nullptr;
@@ -449,7 +460,7 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
         if (annotation.name == "source") source = &annotation;
     const auto bytes = size_t(tex.width) * tex.height *
                        (format == hdr_format ? 8 : format == VK_FORMAT_R16G16_SFLOAT ? 4 : format == VK_FORMAT_R16_SFLOAT ? 2 : 4);
-    if (p.resources.size() >= 64 || p.resource_bytes + bytes > 512 * 1024 * 1024) {
+    if (p.resources.size() >= 64 || p.resource_bytes + bytes > 6144ull * 1024 * 1024) {
         error = "ReShade resources exceed the preset limit";
         return nullptr;
     }
