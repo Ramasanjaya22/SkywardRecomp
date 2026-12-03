@@ -90,6 +90,12 @@ def main():
         assert run(exe, 'install', data, stage, 'Nested Pack', 646616, 1729175)[0] == 0
         assert (data / LOAD / '646616-nested-pack' / 'romfs' / 'Layout' / 'Map2D.arc').read_bytes() == b'nested'
 
+        # A yuzu package (yuzu/load/<title id>/<Mod>/romfs, GameBanana's Hero of Time) installs too.
+        stage = work / 'stage-yuzu'
+        write(stage / 'yuzu' / 'load' / '01002DA013484000' / 'OOTLink' / 'romfs' / 'Object' / 'NX' / 'ObjectPack.arc', b'yuzu')
+        assert run(exe, 'install', data, stage, 'Yuzu Pack', 387107, 823989)[0] == 0
+        assert (data / LOAD / '387107-yuzu-pack' / 'romfs' / 'Object' / 'NX' / 'ObjectPack.arc').read_bytes() == b'yuzu'
+
         # A romfs of empty folders (the mod's real file is a separate download) is refused, not installed as nothing.
         stage = work / 'stage-empty'
         (stage / 'romfs' / 'Sound').mkdir(parents=True)

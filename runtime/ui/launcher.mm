@@ -1460,14 +1460,14 @@ void mods_tab_draw(float sc) {
     for (int i = 0; i < snap.jobs_n; i++) {
         const ModsJobUi &j = snap.jobs[i];
         if (!j.finished) continue;
-        if (j.ok)
-            ImGui::TextColored(PAL_OK_V4, "Installed: %s — restart the game to use it.", j.title);
-        else
-            ImGui::TextColored(PAL_ERR_V4, "Install failed: %s — %s", j.title,
-                               j.err[0] ? j.err : "see the Mods page");
-        ImGui::SameLine();
+        // Dismiss first, the message wraps beside it: a long error used to push the button off the right edge.
         if (ImGui::SmallButton((std::string("Dismiss##note") + std::to_string(j.slot)).c_str()))
             mods_manager_dismiss(j.slot);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, j.ok ? PAL_OK_V4 : PAL_ERR_V4);
+        if (j.ok) ImGui::TextWrapped("Installed: %s — restart the game to use it.", j.title);
+        else ImGui::TextWrapped("Install failed: %s — %s", j.title, j.err[0] ? j.err : "see the Mods page");
+        ImGui::PopStyleColor();
     }
 
     if (page == 0) {
