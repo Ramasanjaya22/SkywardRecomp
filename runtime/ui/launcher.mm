@@ -2564,13 +2564,15 @@ static void draw_status_checklist(const std::string &status, bool busy, float x0
                      : changed ? CHANGED_HINT : nullptr;
 
     const float lh = ImGui::GetTextLineHeightWithSpacing();
-    float h = 5 * lh;
+    const bool no_update_row = in_recomplauncher();  // (RecompLauncher handles updates: "Not checked" would read as a fault)
+    float h = (no_update_row ? 4 : 5) * lh;
     if (hint)
         h += ImGui::CalcTextSize(hint, nullptr, false, wrap_w).y + 2;
     ImGui::SetCursorPos(ImVec2(x0, bottom - h));
     ImGui::TextColored(status_check_color(head_level), "%s", headline);
 
     for (int i = 0; i < 4; ++i) {
+        if (i == 2 && no_update_row) continue;
         ImGui::SetCursorPosX(x0);
         const StatusCheckRow &row = rows[i];
         if (row.level == StatusCheckLevel::Ok) {
