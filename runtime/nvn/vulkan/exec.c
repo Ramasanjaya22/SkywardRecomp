@@ -6011,7 +6011,10 @@ static void draw_(CmdRec *r, bool indexed) {
     if (ss_need(SS_FF, ss.ff == ff)) { ss.ff = ff; rec_CmdSetFrontFace(cb, ff); }
     VkPrimitiveTopology tp = native ? topo : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     if (ss_need(SS_TOPO, ss.topo == tp)) { ss.topo = tp; rec_CmdSetPrimitiveTopology(cb, tp); }
-    VkBool32 pre = st.prim_restart && native && (mode == 3 || mode == 5);
+    bool list_mode = mode == 0 || mode == 1 || mode == 4;
+    bool hw_list_restart = g_vk.list_restart && (!indexed || (uint32_t)r->x[1] == 0 ||
+        ((uint32_t)r->x[1] == 1 ? (st.restart_index & 0xFFFFu) == 0xFFFFu : st.restart_index == 0xFFFFFFFFu));
+    VkBool32 pre = st.prim_restart && native && (mode == 3 || mode == 5 || (list_mode && hw_list_restart));
     if (ss_need(SS_PRE, ss.pre == pre)) { ss.pre = pre; rec_CmdSetPrimitiveRestartEnable(cb, pre); }
     {
         float f[3] = {0, 0, 0};
@@ -6188,13 +6191,44 @@ static void draw_(CmdRec *r, bool indexed) {
         if (native && itype != 0) {
             uint32_t isz = itype == 1 ? 2 : 4;
             itype_vk = itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-            icount = count;
-            if (iaddr % isz == 0 && guest_direct(1, iaddr, (uint64_t)count * isz, &ib.buf, &ib.off)) {
-                scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
+            if (st.prim_restart && list_mode && !hw_list_restart) {
+                // Fallback when VK_EXT_primitive_topology_list_restart is absent or restart_index is custom:
+                // strip restart indices and any trailing incomplete primitive before each restart.
+                uint32_t step = mode == 4 ? 3 : mode == 1 ? 2 : 1;
+                ib = vk_transient((uint64_t)count * isz + 4, 4);
+                uint32_t n = 0, k = 0;
+                if (isz == 2) {
+                    const uint16_t *s = src;
+                    uint16_t *w = ib.ptr, rst = (uint16_t)restart;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint16_t v = s[i];
+                        if (v == rst) { n -= k; k = 0; continue; }
+                        w[n++] = v;
+                        if (++k == step) k = 0;
+                        if (v > max_index) max_index = v;
+                    }
+                } else {
+                    const uint32_t *s = src;
+                    uint32_t *w = ib.ptr;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint32_t v = s[i];
+                        if (v == restart) { n -= k; k = 0; continue; }
+                        w[n++] = v;
+                        if (++k == step) k = 0;
+                        if (v > max_index) max_index = v;
+                    }
+                }
+                n -= k;
+                icount = n;
             } else {
-                ib = vk_transient_copy(src, (uint64_t)count * isz + 4, 4);
-                if (isz == 2) { const uint16_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != (uint16_t)restart) max_index = s[i]; }
-                else { const uint32_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != restart) max_index = s[i]; }
+                icount = count;
+                if (iaddr % isz == 0 && guest_direct(1, iaddr, (uint64_t)count * isz, &ib.buf, &ib.off)) {
+                    scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
+                } else {
+                    ib = vk_transient_copy(src, (uint64_t)count * isz + 4, 4);
+                    if (isz == 2) { const uint16_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != (uint16_t)restart) max_index = s[i]; }
+                    else { const uint32_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != restart) max_index = s[i]; }
+                }
             }
         } else if (native) {  // 8-bit indices: widen to 16
             ib = vk_transient((uint64_t)count * 2 + 4, 4);
