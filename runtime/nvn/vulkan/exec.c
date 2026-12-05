@@ -1726,9 +1726,10 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
 static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf, jx, jy; } mot_cap;
-// The world draw's depth for ReShade this frame. motion_run() clears mot_cap.valid before the present, and the
-// depth-using preset still needs to grade then, so this survives until the present has taken it.
+// The world draw's depth for ReShade: motion_run() clears mot_cap.valid before the present, and a preset sampling
+// DEPTH still grades then. The present does not consume it: a re-present of the same picture grades it again.
 static bool reshade_depth_fresh;
+static uint64_t reshade_depth_seq;  // the submission that captured it (reshade_depth_in_window: one frame of latency)
 static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
 // Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
 // (Vulkan: motion_capture and cbuf_info).
@@ -1744,6 +1745,7 @@ static void motion_capture(const float *u, float vx, float vy, float vw, float v
                            TexBackend *depth) {
     mot_cap.valid = true; mot_cap.stale = false;
     reshade_depth_fresh = true;
+    reshade_depth_seq = vk_pending_seq();
     mot_cap.color = color; mot_cap.depth = depth;
     memcpy(mot_cap.view, u, sizeof mot_cap.view);
     for (int i = 0; i < 16; i++) mot_cap.vp[i] = u[32 + i];
@@ -7175,11 +7177,12 @@ static bool motion_run(VkCommandBuffer cb, TexBackend *b) {
     return wrote;
 }
 
-// The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
+// The image the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
 // size in the window (its crop is drawn into the viewport).
-static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
+static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
     VkImageView v = raw_view(b);
     TexBackend *scene = b;  // the image the upscaler reads (SMAA's output when that pass runs)
+    TexBackend *pic = b;    // the image whose view `v` is (what this returns)
     bool smaa = g_settings.antialias == AA_SMAA;
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
@@ -7206,7 +7209,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     bool frame_has_jitter = mot_cap.has_jitter;
     float frame_jx = mot_cap.jx, frame_jy = mot_cap.jy;
     mot_cap.has_jitter = false;
-    if (!smaa && !fsr && !temporal_fsr && !sharp && !mot) { *upscaled = false; return v; }
+    if (!smaa && !fsr && !temporal_fsr && !sharp && !mot) { *upscaled = false; return b; }
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
@@ -7231,6 +7234,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         post_area_w = post_area_h = 0;
         v = post_view(out);
         scene = out;
+        pic = out;
     }
     if (temporal_fsr) {
         static TemporalChain chain;
@@ -7299,6 +7303,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
             if (temporal_chain_frame(&chain, cw, ch, ow, oh, false, false,
                                      mot_cap.view, ms, &ti)) {
                 v = post_view(tfo);
+                pic = tfo;
             } else {
                 // No context this frame: FSR 1 below keeps the image upscaled, so there is no black frame.
                 temporal_fsr = false;
@@ -7320,6 +7325,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         VkImageView ri_[3] = {post_view(e)};
         post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
         v = post_view(r);
+        pic = r;
     }
     if (sharp) {  // the existing FidelityFX RCAS pass, at the game image's size
         float iw = (float)cw, ih = (float)ch;
@@ -7328,6 +7334,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         VkImageView ri_[3] = {v};
         post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
         v = post_view(r);
+        pic = r;
     }
     vk_full_barrier(cb);
     vk_frame_resume();
@@ -7341,44 +7348,38 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
                 temporal_fsr ? " fsr-temporal" : "", sharp ? " rcas" : "", ow, oh);
         piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = sharp; ptf = temporal_fsr;
     }
-    return v;
+    return pic;
 }
 
-// ---- ReShade preset (reshade/fx_runtime.cpp): grades a copy of the game image, so the game's own texture stays clean
-// (a re-present of the last frame, loading screens, would otherwise grade it again and again).
-// The camera depth for a preset that samples DEPTH: the world's depth of this frame, when it matches the picture's size.
-static bool reshade_depth_now;  // the depth taken for this present (see reshade_depth)
-static VkImageView reshade_depth(uint32_t w, uint32_t h) {
-    static int said;
-    if (!reshade_depth_now) {
-        if (said < 1) { said = 1; fprintf(stderr, "[vk] ReShade: no world depth this frame (a draw cleared it after the world)\n"); }
-        return VK_NULL_HANDLE;
-    }
-    if (!mot_cap.depth) {
-        if (said < 2) { said = 2; fprintf(stderr, "[vk] ReShade: the world draw had no depth texture\n"); }
-        return VK_NULL_HANDLE;
-    }
-    if (mot_cap.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
-        if (said < 2) { said = 2; fprintf(stderr, "[vk] ReShade: the world depth is not a single-sample depth texture\n"); }
-        return VK_NULL_HANDLE;
-    }
-    if (mot_cap.depth->width != w || mot_cap.depth->height != h) {
-        if (said < 3) {
-            said = 3;
-            fprintf(stderr, "[vk] ReShade: depth %ux%u but the picture is %ux%u\n", mot_cap.depth->width,
-                    mot_cap.depth->height, w, h);
-        }
-        return VK_NULL_HANDLE;
-    }
-    static const VkComponentMapping id = {0};
-    return vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+// ---- ReShade preset (reshade/fx_runtime.cpp): grades the picture the window shows - after the upscale / SMAA, as
+// Longshot does - into a copy of it, so the game's own texture stays clean and the window never sees the allocation's
+// padding. A re-present of the last frame (loading screens) is not graded again: only the copy's region is sampled.
+// reshade grade regions: begin
+static void reshade_grade_regions(const float crop[4], float fx, float fy, bool upscaled, uint32_t pic_w, uint32_t pic_h,
+                                  uint32_t content_w, uint32_t content_h, float color[4], float depth[4]) {
+    float u = crop[0], v = crop[1], w = crop[2], h = crop[3];
+    if (!upscaled) { u *= fx; v *= fy; w *= fx; h *= fy; }  // (the view is the whole allocation)
+    color[0] = u * (float)pic_w; color[1] = v * (float)pic_h;
+    color[2] = w * (float)pic_w; color[3] = h * (float)pic_h;
+    depth[0] = crop[0] * (float)content_w; depth[1] = crop[1] * (float)content_h;
+    depth[2] = crop[2] * (float)content_w; depth[3] = crop[3] * (float)content_h;
 }
+// reshade grade regions: end
 
-static TexBackend reshade_scratch;
-static TexBackend *reshade_color_saved;  // mot_cap.color while the scratch stands in for it (vk_reshade_done restores)
+// reshade depth window: begin
+// A re-present of the same picture (loading screens) keeps its frame's depth; Longshot allows one frame of latency.
+static bool reshade_depth_in_window(uint64_t captured, uint64_t now) {
+    return captured != 0 && now >= captured && now - captured <= 1;
+}
+// reshade depth window: end
 
-static void reshade_free_scratch(void) {
-    TexBackend *s = &reshade_scratch;
+static bool reshade_depth_now;        // the depth taken for this present (see reshade_depth_view)
+static TexBackend reshade_scratch;    // the picture's graded copy (the present samples it instead of the picture)
+static TexBackend reshade_depth_img;  // the world depth's crop, at the picture's size, for a preset sampling DEPTH
+
+// Give an image back once the submission that may use it has completed (motion_forget: never leave mot_cap a pointer
+// to an image that goes).
+static void reshade_free_image(TexBackend *s) {
     if (!s->image) return;
     motion_forget(s);
     vk_views_forget(s);
@@ -7387,59 +7388,123 @@ static void reshade_free_scratch(void) {
     s->mem = VK_NULL_HANDLE;
 }
 
-// The image to present: `b` itself, or a graded copy of it (same fields the present reads, so dynamic resolution holds).
-// Outside the window image's rendering (suspended around the pass). Never touches `b`.
-TexBackend *vk_reshade_grade(VkCommandBuffer cb, TexBackend *b) {
+// The picture-sized depth a preset sampling DEPTH gets: mot_cap.depth's crop, which the blit in reshade_grade fills
+// every graded frame. It is allocated here but not filled; NULL when this present has no usable world depth (a depth
+// texture without the DEPTH aspect, R32_SFLOAT-as-depth, is refused, as before).
+static VkImageView reshade_depth_view(uint32_t w, uint32_t h) {
+    if (!reshade_depth_now || !mot_cap.depth) return VK_NULL_HANDLE;
+    if (mot_cap.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return VK_NULL_HANDLE;
+    TexBackend *d = &reshade_depth_img;
+    if (d->image && (d->width != w || d->height != h || d->format != mot_cap.depth->format)) reshade_free_image(d);
+    if (!d->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = mot_cap.depth->format, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
+        d->format = mot_cap.depth->format; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->samples = 1; d->aspect = VK_IMAGE_ASPECT_DEPTH_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+    }
+    static const VkComponentMapping id = {0};
+    return vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+}
+
+// The image to present: the post-processed picture `pic`, or a graded copy of its window crop. `scene` is the game
+// image the picture came from: the depth's region is the contents' crop (the picture's region is the window's crop).
+// Inside the window image's rendering (suspended around the copy and the preset's passes). Never touches `pic`.
+static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend *scene, const float crop[4], float fx, float fy,
+                                 bool upscaled) {
     las_reshade_tick();
-    // This frame's world draw (taken now: motion_run clears the motion capture before the present).
-    reshade_depth_now = reshade_depth_fresh;
-    reshade_depth_fresh = false;
+    // The first presented frame takes the player's saved post-processing choice (or, in a test run,
+    // LARECOMP_RESHADE=<name.ini>, which selects that preset as the Visuals page would).
+    static bool reshade_checked;
+    if (!reshade_checked) {
+        reshade_checked = true;
+        const char *preset = getenv("LARECOMP_RESHADE");
+        if (preset && *preset)
+            fprintf(stderr, "[vk] ReShade: test hook selects %s -> %d\n", preset, las_reshade_select(preset));
+        else
+            fprintf(stderr, "[vk] ReShade: saved setting restored -> %d\n", las_reshade_restore());
+    }
     TexBackend *s = &reshade_scratch;
-    if (!las_reshade_enabled()) { reshade_free_scratch(); return b; }  // (idle: give the copy back)
-    // Before ready(): a preset sampling DEPTH makes ready() ask the provider whether this frame has the depth.
-    static bool provider_set;
-    if (!provider_set) { las_reshade_set_depth_provider(reshade_depth); provider_set = true; }
-    if (!las_reshade_ready(b)) return b;
+    if (!las_reshade_enabled()) {  // (idle: give the copies back)
+        reshade_free_image(s);
+        reshade_free_image(&reshade_depth_img);
+        return pic;
+    }
+    // This frame's world draw, or the frame before (motion_run clears mot_cap.valid before the present; a re-present
+    // keeps the captured depth). Not consumed here: a later re-present of the same picture can still take it.
+    reshade_depth_now = reshade_depth_fresh && reshade_depth_in_window(reshade_depth_seq, vk_pending_seq());
+    uint32_t cw = (uint32_t)lroundf(scene->width * fx), ch = (uint32_t)lroundf(scene->height * fy);  // (the contents' size)
+    if (cw > scene->width) cw = scene->width;
+    if (ch > scene->height) ch = scene->height;
+    float color[4], depth[4];
+    reshade_grade_regions(crop, fx, fy, upscaled, pic->width, pic->height, cw, ch, color, depth);
+    int x = (int)lroundf(color[0]), y = (int)lroundf(color[1]), w = (int)lroundf(color[2]), h = (int)lroundf(color[3]);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x + w > (int)pic->width) w = (int)pic->width - x;
+    if (y + h > (int)pic->height) h = (int)pic->height - y;
+    if (w < 1 || h < 1) return pic;  // (a degenerate crop: nothing of the picture is in the window)
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
-    vk_frame_suspend();  // (the layout init below records outside the window image's rendering)
-    if (s->image && (s->width != b->width || s->height != b->height || s->format != b->format)) reshade_free_scratch();
+    // The layout inits below (this copy's image and the provider's depth image) record outside the window image's rendering.
+    vk_frame_suspend();
+    if (s->image && (s->width != (uint32_t)w || s->height != (uint32_t)h || s->format != pic->format)) reshade_free_image(s);
     if (!s->image) {
-        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = b->format,
-                                .extent = {b->width, b->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = pic->format,
+                                .extent = {(uint32_t)w, (uint32_t)h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                                 .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &s->image, &s->mem, NULL));
-        s->format = b->format; s->width = b->width; s->height = b->height; s->depth = 1; s->layers = 1; s->levels = 1;
+        s->format = pic->format; s->width = (uint32_t)w; s->height = (uint32_t)h; s->depth = 1; s->layers = 1; s->levels = 1;
         s->samples = 1; s->aspect = VK_IMAGE_ASPECT_COLOR_BIT; s->base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(cb, s->image, s->aspect);
     }
-    s->scalable = b->scalable; s->sx = b->sx; s->sy = b->sy; s->ax = b->ax; s->ay = b->ay;
+    // Before ready(): a preset sampling DEPTH makes ready() ask the provider whether this frame has the depth (that
+    // call also allocates the picture-sized depth image, so the blit below always has its destination).
+    static bool provider_set;
+    if (!provider_set) { las_reshade_set_depth_provider(reshade_depth_view); provider_set = true; }
+    if (!las_reshade_ready(s)) { vk_frame_resume(); return pic; }
     vk_full_barrier(cb);
     const VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    const VkImageCopy c = {l, {0, 0, 0}, l, {0, 0, 0}, {b->width, b->height, 1}};
-    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    const VkImageCopy c = {l, {x, y, 0}, l, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
+    rec_CmdCopyImage(cb, pic->image, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_full_barrier(cb);
+    if (reshade_depth_now && reshade_depth_img.image && mot_cap.depth &&
+        reshade_depth_img.format == mot_cap.depth->format && reshade_depth_img.width == s->width &&
+        reshade_depth_img.height == s->height) {  // (only the image the provider just sized for this picture)
+        // The world depth's crop (the contents' region the window shows) blitted whole into the picture-sized copy, so
+        // the preset addresses both with the same uv. NEAREST: resampling depth values would change them.
+        int dx = (int)lroundf(depth[0]), dy = (int)lroundf(depth[1]);
+        int dw = (int)lroundf(depth[2]), dh = (int)lroundf(depth[3]);
+        if (dx < 0) dx = 0;
+        if (dy < 0) dy = 0;
+        if (dx + dw > (int)mot_cap.depth->width) dw = (int)mot_cap.depth->width - dx;
+        if (dy + dh > (int)mot_cap.depth->height) dh = (int)mot_cap.depth->height - dy;
+        if (dw >= 1 && dh >= 1) {
+            VkImageAspectFlags da = (mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                                                        : VK_IMAGE_ASPECT_COLOR_BIT;
+            const VkImageBlit bl = {{da, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}},
+                                    {da, 0, 0, 1}, {{0, 0, 0}, {(int32_t)reshade_depth_img.width, (int32_t)reshade_depth_img.height, 1}}};
+            rec_CmdBlitImage(cb, mot_cap.depth->image, VK_IMAGE_LAYOUT_GENERAL, reshade_depth_img.image,
+                             VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+            vk_full_barrier(cb);
+        }
+    }
     bool ok = las_reshade_record(cb, s);
     static bool graded_once;
     if (ok && !graded_once) {
         graded_once = true;
-        fprintf(stderr, "[vk] ReShade: grading %ux%u every frame\n", b->width, b->height);
+        fprintf(stderr, "[vk] ReShade: grading %ux%u every frame\n", s->width, s->height);
     }
     vk_full_barrier(cb);
     vk_frame_resume();
-    if (!ok) return b;
-    // The temporal upscalers take the world's motion only for the image its colour was captured with: the graded copy
-    // stands in for it until the present has recorded (vk_reshade_done).
-    if (mot_cap.color == b) { reshade_color_saved = b; mot_cap.color = s; }
-    return s;
-}
-
-void vk_reshade_done(void) {
-    if (reshade_color_saved && mot_cap.color == &reshade_scratch) mot_cap.color = reshade_color_saved;
-    reshade_color_saved = NULL;
+    return ok ? s : pic;
 }
 
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
@@ -7449,10 +7514,18 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     // the present samples the part
     float fx = b->scalable && b->ax > 0 ? b->sx / b->ax : 1, fy = b->scalable && b->ay > 0 ? b->sy / b->ay : 1;
     bool upscaled = false;
-    VkImageView src = post_process(cb, b, fx, fy, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh, &upscaled);
+    TexBackend *pic = post_process(cb, b, fx, fy, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh, &upscaled);
+    float crop0[4] = {pv[4], pv[5], pv[6], pv[7]};  // (the grade's regions: the original crop, before the scale below)
     float pvc[8];
     memcpy(pvc, pv, sizeof pvc);
     if (!upscaled) { pvc[4] *= fx; pvc[5] *= fy; pvc[6] *= fx; pvc[7] *= fy; }
+    // The preset grades the picture the window shows, after the upscale / SMAA like Longshot. It is called even while
+    // ReShade is idle: its first call restores the saved choice, and its enabled check is the cheap early-out.
+    TexBackend *g = reshade_grade(cb, pic, b, crop0, fx, fy, upscaled);
+    VkImageView src = raw_view(g);  // (the bytes as written: an sRGB image is not decoded, like the game image)
+    if (g != pic) { pvc[4] = 0; pvc[5] = 0; pvc[6] = 1; pvc[7] = 1; }  // (the copy holds the crop: sample it whole)
+    extern void vk_post_mark_reshade(void);  // (device.c: closes the grade's span in the LARECOMP_VK_PROF line)
+    vk_post_mark_reshade();
     pv = pvc;
     VkPipeline p = present_pipeline(g_vk.sc_format);
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);

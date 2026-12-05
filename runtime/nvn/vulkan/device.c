@@ -1073,9 +1073,8 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) 
 
 // ================================================================== game presentation (metal.m backend_present)
 // Draws the game's image into the window with the widescreen crop, then the overlay menu.
-extern TexBackend *vk_reshade_grade(VkCommandBuffer cb, TexBackend *b);
-extern void vk_reshade_done(void);
 extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]);
+extern void vk_post_mark_reshade(void);  // (exec.c: the grade runs inside vk_present_draw now)
 extern bool g_debug_frame;  // (exec.c; set in present_hooks, read in the render thread's present)
 void renderer_submit(void);
 void renderer_set_scale(float sx, float sy);
@@ -1116,6 +1115,7 @@ static void pp_mark(int part) {
     pp_ns[part] += t - pp_t;
     pp_t = t;
 }
+void vk_post_mark_reshade(void) { pp_mark(PP_RESHADE); }  // (the grade runs inside vk_present_draw now; this mark closes its span)
 static const char *pp_text(void) {
     static char s[224];
     s[0] = 0;
@@ -1199,24 +1199,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
-        TexBackend *pic = b;
-        // The first presented frame takes the player's saved post-processing choice (or, in a test run,
-        // LARECOMP_RESHADE=<name.ini>, which selects that preset as the Visuals page would).
-        static bool reshade_checked;
-        if (!reshade_checked) {
-            reshade_checked = true;
-            const char *preset = getenv("LARECOMP_RESHADE");
-            if (preset && *preset)
-                LOG("[vk] ReShade: test hook selects %s -> %d\n", preset, las_reshade_select(preset));
-            else
-                LOG("[vk] ReShade: saved setting restored -> %d\n", las_reshade_restore());
-        }
-        if (!las_reshade_idle()) {  // (a preset's pass on a copy of the game image; the menu below is recorded after it)
-            pic = vk_reshade_grade(cb, b);
-            pp_mark(PP_RESHADE);
-        }
-        vk_present_draw(cb, pic, (float)vx, (float)vy, (float)vw, (float)vh, pv);
-        vk_reshade_done();
+        vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
         pp_mark(PP_BLIT);
         static long menu_at = -1;
         if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
