@@ -19,4 +19,24 @@ const char *dlss_why_text(DlssWhy why);
 // The runtime file name NGX loads on this OS.
 const char *dlss_runtime_name(void);
 
+// Why the optional NVIDIA DLSS Frame Generation engine (DLSS-G / MFG) cannot run: the same shape as DlssWhy, kept apart
+// because the two runtimes and the GPU requirements differ (DLSS-G needs an RTX 40+ and hardware GPU scheduling on
+// Windows). DLSSG_NOT_CHECKED is the initial state: only device init's probe, with the runtime present and NVIDIA's own
+// answer, may turn it into DLSSG_OK.
+typedef enum {
+    DLSSG_OK = 0,
+    DLSSG_NOT_CHECKED,  // device init has not probed it yet
+    DLSSG_SWITCH_OFF,   // LARECOMP_VK_DLSS=0
+    DLSSG_NO_SDK,       // built without NVIDIA's NGX SDK (LARECOMP_NGX_SDK)
+    DLSSG_NO_RUNTIME,   // nvngx_dlssg.dll / libnvidia-ngx-dlssg.so.* not found beside the exe or in LARECOMP_VK_DLSS_DIR
+    DLSSG_NEEDS_RTX40,  // not an RTX 40/50, or NVIDIA reports no frame generation (HWS off on Windows)
+    DLSSG_NEEDS_DRIVER, // NVIDIA's driver is too old for DLSS Frame Generation
+    DLSSG_WHY_COUNT
+} DlssgWhy;
+
+const char *dlssg_why_text(DlssgWhy why);
+
+// The Frame Generation runtime file name NGX loads on this OS.
+const char *dlssg_runtime_name(void);
+
 #endif

@@ -2,9 +2,9 @@
 # tools/fetch_ngx.sh [folder] [windows|linux]: NVIDIA's DLSS SDK for an x86-64 build with DLSS / DLAA
 # (runtime/nvn/vulkan/dlss.c): the pinned release v310.9.16 from github.com/NVIDIA/DLSS, each file's sha256 checked
 # (the same files and hashes as Longshot's scripts/fetch.py). Into <folder> (default build/ngx-sdk): LICENSE.txt,
-# include/, the static NGX loader the Makefile links (lib/nvsdk_ngx_s.lib; Linux lib/libnvsdk_ngx.a) and DLSS's runtime
-# (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.310.9.16), which the release ships next to the exe. The platform defaults
-# to this machine's. Then build with LARECOMP_NGX_SDK=<folder>.
+# include/, the static NGX loader the Makefile links (lib/nvsdk_ngx_s.lib; Linux lib/libnvsdk_ngx.a) and DLSS's runtimes
+# (nvngx_dlss.dll and Frame Generation's nvngx_dlssg.dll; Linux libnvidia-ngx-dlss*.so.310.9.16), which the release ships
+# next to the exe. The platform defaults to this machine's. Then build with LARECOMP_NGX_SDK=<folder>.
 # NVIDIA's files are under NVIDIA's own license (LICENSE.txt), not SkywardRecomp's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -38,8 +38,10 @@ include/nvsdk_ngx_standalone_cuda.h b23436ed5040051ac8e81554c9af080f2463c941435b
 include/nvsdk_ngx_vk.h 2d364ce7132881eb669e9498fd570d74cba563b1fbebc82c235f8e1ad2dd8b6d -
 windows lib/Windows_x86_64/x64/nvsdk_ngx_s.lib 7b9a5239c1145af5f645ab472aa066f9ea79db36ac819562312aae69d65f3765 lib/nvsdk_ngx_s.lib
 windows lib/Windows_x86_64/rel/nvngx_dlss.dll d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e nvngx_dlss.dll
+windows lib/Windows_x86_64/rel/nvngx_dlssg.dll 8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7 nvngx_dlssg.dll
 linux lib/Linux_x86_64/libnvsdk_ngx.a d3c50bb0d9624fc35e502a8e929b8fc1e2b505017ebdb84c0d5b627e11a235df lib/libnvsdk_ngx.a
 linux lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16 30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6 libnvidia-ngx-dlss.so.310.9.16
+linux lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.310.9.16 574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7 libnvidia-ngx-dlssg.so.310.9.16
 "
 echo "$FILES" | while read -r src sha dst extra; do
     [ -n "$src" ] || continue

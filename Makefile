@@ -194,7 +194,8 @@ RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(PATHMAP)
 # NVIDIA DLSS (SKY-28): export LARECOMP_NGX_SDK=<folder with include/ and lib/nvsdk_ngx_s.lib> to compile the engine
-# in and link NVIDIA's static loader (never committed: NVIDIA's license). Unset: dlss.c's stubs, nothing extra links.
+# in and link NVIDIA's static loader (never committed: NVIDIA's license). The same folder holds Frame Generation's runtime
+# (nvngx_dlssg.dll; tools/fetch_ngx.sh), copied beside the exe with DLSS's by `make dist` below. Unset: dlss.c's stubs.
 ifeq ($(PLATFORM),windows)
 NGX_SDK ?= $(LARECOMP_NGX_SDK)
 ifneq ($(NGX_SDK),)
@@ -411,8 +412,9 @@ dist:
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
-	# NVIDIA DLSS (tools/fetch_ngx.sh): its runtime next to the exe, where dlss.c looks, with NVIDIA's license
-	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
+	# NVIDIA DLSS and Frame Generation (tools/fetch_ngx.sh): their runtimes next to the exe, where dlss.c looks, with
+	# NVIDIA's license
+	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(NGX_SDK)/nvngx_dlssg.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
 	# AMD FSR 3.1 / 4 (tools/fetch_fsr.sh; AMD ships x64 DLLs only): its signed DLLs next to the exe, where fsr.c looks
 	$(if $(filter aarch64,$(ARCH)),,$(if $(wildcard build/amd_fidelityfx_loader_vk.dll),cp build/amd_fidelityfx_loader_vk.dll build/amd_fidelityfx_upscaler_vk.dll build/AMD-FidelityFX-LICENSE.md "$(DIST)/"))
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
