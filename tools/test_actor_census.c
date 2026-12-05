@@ -199,6 +199,35 @@ static void test_history_ring(void) {
     printf("history: right-aligned ring, full window refuses more\n");
 }
 
+// The renderer's handoff (exec.c actor_census_present): a ring of ACTOR_CENSUS_MAX_DRAWS entries collects the frame's
+// draws; at the present the last kept draws are copied out to a tail of exactly that size and handed to the history
+// with the tail's length (never the frame's: a longer count reads past the tail). A frame over the cap keeps its last
+// draws unshifted; a frame at or under it keeps every draw, in order.
+static void test_caller_over_capacity(void) {
+    static ActorDraw ring[ACTOR_CENSUS_MAX_DRAWS], tail[ACTOR_CENSUS_MAX_DRAWS];
+    const int cap = ACTOR_CENSUS_MAX_DRAWS, n = 1768;  // (a frame past the cap: the census keeps the last 768 draws)
+    for (int i = 0; i < n; i++) ring[i % cap] = mk(0x1000, 0x2000, 1u << 7, 0, 0, ACTOR_SLOT_CBUF, 7, 4096, 4, (uint64_t)i);
+    int m = n < cap ? n : cap;
+    for (int i = 0; i < m; i++) tail[i] = ring[(n - m + i) % cap];
+    CHECK(tail[0].slots[0].digest == 1000);  // the first of the last 768 draws, not shifted
+    CHECK(tail[m - 1].slots[0].digest == 1767);
+    actor_census_history_reset(&hist);
+    CHECK(actor_census_history_add(&hist, tail, m));
+    CHECK(hist.ndraws[0] == cap);
+    CHECK(hist.draws[0][0].slots[0].digest == 1000);
+    CHECK(hist.draws[0][cap - 1].slots[0].digest == 1767);
+    for (int over = 0; over <= 1; over++) {  // (<= the cap: nothing is dropped, the row stays right-aligned)
+        int k = cap - over;
+        actor_census_history_reset(&hist);
+        for (int i = 0; i < k; i++) tail[i] = mk(0x1000, 0x2000, 1u << 7, 0, 0, ACTOR_SLOT_CBUF, 7, 4096, 4, (uint64_t)i);
+        CHECK(actor_census_history_add(&hist, tail, k));
+        CHECK(hist.ndraws[0] == k);
+        CHECK(hist.draws[0][cap - 1].slots[0].digest == (uint64_t)(k - 1));
+        CHECK(hist.draws[0][cap - k].slots[0].digest == 0);
+    }
+    printf("caller over capacity: %d draws keep %d..%d unshifted\n", n, n - cap, n - 1);
+}
+
 int main(void) {
     test_helpers();
     test_feasible();
@@ -209,6 +238,7 @@ int main(void) {
     test_short_and_empty();
     test_per_frame_and_sbuf();
     test_history_ring();
+    test_caller_over_capacity();
     if (failures) {
         printf("FAILED: %d assertion(s)\n", failures);
         return 1;

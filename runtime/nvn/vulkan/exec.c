@@ -2129,7 +2129,7 @@ static void actor_census_present(void) {
     if (actor_ndraws > 0 && actor_hist->frames < ACTOR_CENSUS_FRAMES) {
         int m = actor_ndraws < ACTOR_CENSUS_MAX_DRAWS ? actor_ndraws : ACTOR_CENSUS_MAX_DRAWS;
         for (int i = 0; i < m; i++) actor_tail[i] = actor_ring[(actor_ndraws - m + i) % ACTOR_CENSUS_MAX_DRAWS];
-        actor_census_history_add(actor_hist, actor_tail, actor_ndraws);
+        actor_census_history_add(actor_hist, actor_tail, m);  // (m, not actor_ndraws: a longer count reads past the tail)
         if (actor_hist->frames == 1 || actor_hist->frames % 10 == 0)
             LOG("[actor] census: %d/%d frames, this frame %d world draws\n", actor_hist->frames, ACTOR_CENSUS_FRAMES,
                 actor_ndraws);
