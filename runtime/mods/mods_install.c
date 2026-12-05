@@ -574,6 +574,26 @@ static int by_name(const void *a, const void *b) {
     return strcmp(((const ModsInstalled *)a)->name, ((const ModsInstalled *)b)->name);
 }
 
+// A mod folder with no install record is still the player's mod: an install that stopped between copying the files
+// and writing the record, or one made by an older launcher, leaves the files without a manifest. Read it from disk,
+// so it is listed and can be switched; the record is written the next time it is switched.
+static bool mod_from_dir(const char *root, const char *dir_name, const char *dir_path, ModsInstalled *m) {
+    bool off = !strncmp(dir_name, "off_", 4);
+    const char *name = off ? dir_name + 4 : dir_name;
+    if (!*name || !strcmp(name, "manifests")) return false;
+    char romfs[P], mp[P];
+    join(romfs, sizeof romfs, dir_path, "romfs");
+    if (!is_dir(romfs)) return false;  // only romfs mods: a texture pack's files sit loose in textures/, unattributable
+    snprintf(mp, sizeof mp, "%s/mods/manifests/%s.txt", root, name);
+    if (is_file(mp)) return false;  // recorded already
+    memset(m, 0, sizeof *m);
+    snprintf(m->name, sizeof m->name, "%s", name);
+    snprintf(m->title, sizeof m->title, "%s", name);
+    m->type = MODS_TYPE_ROMFS;
+    m->enabled = !off;
+    return true;
+}
+
 bool mods_installed_load(const char *root, ModsInstalledList *out) {
     if (!out) return false;
     out->items = NULL, out->n = out->cap = 0;
@@ -598,6 +618,21 @@ bool mods_installed_load(const char *root, ModsInstalledList *out) {
         free(legacy);
     }
     closedir(d);
+    // folders with no record (an interrupted install, an older launcher): the player still has them, so list them
+    for (int r = 0; r < 2; r++) {
+        char rd[P];
+        snprintf(rd, sizeof rd, "%s/%s", root, r ? "mods" : MOD_LOAD_DIR);
+        DIR *md = opendir(rd);
+        if (!md) continue;
+        while ((e = readdir(md))) {
+            if (e->d_name[0] == '.') continue;
+            char dp[P];
+            join(dp, sizeof dp, rd, e->d_name);
+            ModsInstalled m;
+            if (mod_from_dir(root, e->d_name, dp, &m)) push(out, &m);
+        }
+        closedir(md);
+    }
     if (out->n > 1) qsort(out->items, (size_t)out->n, sizeof *out->items, by_name);
     return true;
 }
@@ -863,7 +898,17 @@ static bool find_manifest(const char *root, const char *name, char *path, size_t
     }
     safe[i] = 0;
     snprintf(path, n, "%s/mods/manifests/%s.txt", root, safe);
-    if (!is_file(path)) return false;
+    if (!is_file(path)) {
+        // no record: adopt the folder if it is on disk (mod_from_dir), so it can still be switched and removed
+        for (int r = 0; r < 2; r++)
+            for (int p = 0; p < 2; p++) {
+                char dir[P], nm[160];
+                snprintf(nm, sizeof nm, "%s%s", p ? "off_" : "", safe);
+                snprintf(dir, sizeof dir, "%s/%s/%s", root, r ? "mods" : MOD_LOAD_DIR, nm);
+                if (mod_from_dir(root, nm, dir, m)) return true;
+            }
+        return false;
+    }
     ModsInstalledList list = {0};
     char *legacy = NULL;
     bool ok = load_one(path, &list, &legacy) && list.n == 1;
@@ -977,7 +1022,7 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
             return false;
         }
     }
-    if (remove(path)) {
+    if (is_file(path) && remove(path)) {
         if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be removed");
         return false;
     }
