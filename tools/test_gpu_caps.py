@@ -7,6 +7,7 @@ to MetalFX) on a machine whose compiler is not macOS."""
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +24,8 @@ SRC = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Iruntime",
 # comparison and stays.
 ENGINES = r"UPSCALE_(?:BILINEAR|METALFX|FSR1|FSR_AA|FSR|DLSS|DLAA)"
 COMPARED = re.compile(rf"(?:==|!=)\s*\b{ENGINES}\b|\b{ENGINES}\b\s*(?:==|!=)")
+# Every source suffix a renderer decision can live in: the Objective-C backends (.m / .mm) are Metal, not a blind spot.
+SCANNED = (".c", ".h", ".m", ".mm", ".cpp")
 ALLOWED = {
     "runtime/nvn/gpu_caps.c",  # the table and the one selector
     "runtime/nvn/gpu_caps.h",  # the row ids (each stored value is a row id)
@@ -34,21 +37,39 @@ def engine_comparisons(text):
     return [(n, line) for n, line in enumerate(text.splitlines(), 1) if COMPARED.search(line)]
 
 
-def check_enumeration():
-    # The scanner itself must flag a comparison and leave an assignment alone (a check that never fails is no check).
-    assert engine_comparisons("if (g_settings.upscaler == UPSCALE_DLSS) x;")
-    assert engine_comparisons("if (UPSCALE_FSR_AA != g_settings.upscaler) x;")
-    assert not engine_comparisons("g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : UPSCALE_SHARP;")
+def scan_tree(runtime):
+    """(bad, allowed) over every scanned source under `runtime`; accepted paths print as runtime/<rel>."""
     bad, allowed = [], 0
-    for path in sorted((ROOT / "runtime").rglob("*")):
-        if path.suffix not in (".c", ".h", ".mm", ".cpp"):
+    for path in sorted(runtime.rglob("*")):
+        if path.suffix not in SCANNED:
             continue
-        rel = path.relative_to(ROOT).as_posix()
+        rel = "runtime/" + path.relative_to(runtime).as_posix()
         hits = engine_comparisons(path.read_text(encoding="utf-8"))
         if rel in ALLOWED:
             allowed += len(hits)
         else:
             bad += [f"{rel}:{n}: {line.strip()}" for n, line in hits]
+    return bad, allowed
+
+
+def check_enumeration():
+    # The scanner itself must flag a comparison and leave an assignment alone (a check that never fails is no check).
+    assert engine_comparisons("if (g_settings.upscaler == UPSCALE_DLSS) x;")
+    assert engine_comparisons("if (UPSCALE_FSR_AA != g_settings.upscaler) x;")
+    assert not engine_comparisons("g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : UPSCALE_SHARP;")
+    # The walker must scan .m as well as .c/.h/.mm/.cpp: metal.m is exactly where a raw comparison survived the first
+    # pass, so an injected .m comparison must be reported (and a non-source suffix must not be). Real files, so this
+    # proves the suffix list, not just engine_comparisons().
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "runtime"
+        (tree / "nvn").mkdir(parents=True)
+        (tree / "nvn" / "metal.m").write_text("if (g_settings.upscaler == UPSCALE_FSR) return nil;\n", encoding="utf-8")
+        bad, _ = scan_tree(tree)
+        assert bad, "an injected .m comparison was not caught"
+        (tree / "nvn" / "metal.txt").write_text("if (g_settings.upscaler == UPSCALE_FSR) return nil;\n", encoding="utf-8")
+        bad, _ = scan_tree(tree)
+        assert len(bad) == 1, bad  # (.txt is not source)
+    bad, allowed = scan_tree(ROOT / "runtime")
     if bad:
         print("engine availability compared outside gpu_caps (use gpu_caps_selected*()):")
         print("\n".join(bad))

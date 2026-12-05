@@ -46,6 +46,14 @@ int main(int argc, char **argv) {
         assert(g_settings.upscaler == UPSCALE_SHARP);
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "upscaler-clamp")) {  // a value this OS's gate replaces is kept and said once
+        settings_load();
+        settings_log_upscaler_clamp();  // (the Metal backend's gate-time call: must not repeat the load line)
+        assert(!g_settings.upscaler_auto);
+        assert(g_settings.upscaler == atoi(argv[2]));  // kept as saved: the ini is not rewritten
+        printf("stored=%d\n", g_settings.upscaler);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names
         settings_load();
         assert(g_settings.tunic.pick == 3);                                          // Yellow (older tunic) -> Gold

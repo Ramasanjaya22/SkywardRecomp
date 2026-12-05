@@ -148,6 +148,11 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// A stored upscaler this OS's gate replaces (a Vulkan-only value saved on Windows, read on macOS) is kept in the ini
+// and answered by gpu_caps_gate(): say it once, with the reason and the value actually used, so the picture is never
+// silently different from the menu row. No line when the gate keeps the stored value. Called by settings_load (the
+// stored value's own path) and the Metal backend's init (the renderer's gate use); a guard keeps it to one line.
+void settings_log_upscaler_clamp(void);
 // "Reset this page" in the menu: the page's settings back to the build's defaults (after settings_load)
 void settings_reset_video(void);
 void settings_reset_audio(void);

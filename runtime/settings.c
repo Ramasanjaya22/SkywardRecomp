@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "nvn/gpu_caps.h"  // the OS gate and the reason it answers with (settings_log_upscaler_clamp)
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -234,6 +235,20 @@ static int framegen_parse(const char *val) {  // 0 Off, 1 Auto, 2..8 fixed; 3x a
     return n > FRAMEGEN_MAX ? FRAMEGEN_MAX : (int)n;
 }
 
+// The ini keeps the stored value (never rewritten by a load); the renderer and the menu use the gate's answer for it.
+// One line, once, naming both sides and the table's reason, so a Vulkan-only value read on macOS is explicable from the
+// log rather than only from the picture. gpu_caps_gate() is the one owner of the answer; this only says it.
+void settings_log_upscaler_clamp(void) {
+    static bool logged;
+    if (logged) return;
+    GpuEngine stored = (GpuEngine)g_settings.upscaler;
+    GpuEngine used = gpu_caps_gate(stored);
+    if (used == stored) return;
+    logged = true;
+    LOG("[settings] upscaler %s kept: %s; using %s\n", gpu_caps_key(stored),
+        gpu_caps_reason_text(gpu_caps_why(stored)), gpu_caps_key(used));
+}
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -449,6 +464,7 @@ void settings_load(void) {
         if (*cheat_speeds[i] > 2.0f) *cheat_speeds[i] = 2.0f;
     }
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
+    settings_log_upscaler_clamp();
 }
 
 void settings_save(void) {
