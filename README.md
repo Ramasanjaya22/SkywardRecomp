@@ -7,6 +7,7 @@ Windows app with a Vulkan renderer. Derived from [LAS Recomp](https://github.com
 
 <a href="https://ko-fi.com/ramaas8"><img alt="Support on Ko-fi" src="https://ko-fi.com/img/githubbutton_sm.svg" height="32"></a>
 <a href="https://github.com/sponsors/Ramasanjaya22"><img alt="Sponsor on GitHub" src="https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white&style=for-the-badge" height="32"></a>
+<a href="https://recompedia.com"><img alt="Listed on Recompedia" src="https://img.shields.io/badge/Listed_on-Recompedia-1F6FEB?style=for-the-badge" height="32"></a>
 
 > **Unofficial fan project, not affiliated with or endorsed by Nintendo.** "The Legend of Zelda" and "Skyward Sword"
 > are trademarks of Nintendo. This repository contains **no** game code, assets, fonts, keys or game files.
