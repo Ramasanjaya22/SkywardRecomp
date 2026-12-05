@@ -17,6 +17,7 @@
 #include "vk.h"
 #include "fsr.h"
 #include "interp_measure.h"
+#include "presenter.h"
 #include "record.h"
 #include "reshade/fx_c.h"
 #include "../output_scale.h"
@@ -843,8 +844,9 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 }
 
 // id: frames acquired so far; secondary: the window image's rendering open now is the overlay's (vk_overlay_end), for
-// secondary command buffers only
-typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary; uint64_t id; } Frame;
+// secondary command buffers only; presenter: this frame composes into the presenter's owned picture, not a window
+// image; ui_drawn: the menu recorded into the presenter's UI image this frame (composed on the first present)
+typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, presenter, ui_drawn; uint64_t id; } Frame;
 static Frame cur_frame;
 
 // ---- LARECOMP_INTERP=measure (plan experiment A): the seam frame generation will need. One presenter acquires and
@@ -877,10 +879,22 @@ static void interp_measure_init(void) {
     else LOG("[interp] measure: %d presents per game frame, display %d Hz\n", interp_measure, hz);
 }
 
+// The presenter's frame: the game's picture into an owned display-size image. Off (no maker, the launcher, a maker
+// failure): the direct path below, which draws into the acquired window image exactly as before.
+static Presenter *presenter;
+static bool presenter_active(void) { return interp_measure_on() && im_in_present; }
+// The image this frame's rendering is open on: the presenter's picture, or the acquired window image.
+static VkImageView frame_view(void) {
+    return cur_frame.presenter ? presenter_picture_view(presenter) : g_vk.sc_views[cur_frame.image];
+}
+
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
 bool vk_frame_begin(const float clear[4]) {
     cur_frame.ok = false;
+    cur_frame.presenter = false;
+    cur_frame.secondary = false;
+    cur_frame.ui_drawn = false;
     if (rq_stopping()) return false;  // quitting: no window image after the window closed (#40)
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
@@ -890,30 +904,70 @@ bool vk_frame_begin(const float clear[4]) {
     // LARECOMP_INTERP=measure: except when the measure presenter owns acquire and present. It presents more images than
     // the game makes frames, and this wait for the last present is exactly the game-to-display coupling the experiment
     // exists to remove; a hang or a lower game frame rate is its answer.
-    if (!(interp_measure_on() && im_in_present)) WAITING(rec_wait_presents(rec_presents_queued()));
+    bool owned = presenter_active();
+    if (!owned) WAITING(rec_wait_presents(rec_presents_queued()));
+    bool recreated = false;
     if (im_recreate || rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast)) {
         im_recreate = false;
         recreate_swapchain();
+        recreated = true;
     }
-    if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
+    if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) {
+        recreate_swapchain();
+        recreated = true;
+    }
     if (!g_vk.swapchain) return false;
+    if (recreated && presenter) presenter_swapchain_recreated(presenter);  // (the device was idle: stale slots are gone)
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
-    if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height);
+    if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u, %s)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height,
+                   owned ? "presenter" : "direct");
     slot = (slot + 1) % FRAMES;
+    cur_frame.id++;
+    if (owned) {
+        if (!presenter) presenter = presenter_create();
+        if (presenter && presenter_target(presenter, g_vk.sc_format, (uint32_t)w, (uint32_t)h) &&
+            presenter_reuse_picture(presenter)) {
+            VkCommandBuffer cb = vk_cmd();
+            if (presenter_ui_needs_layout(presenter)) {
+                vk_image_init_layout(cb, presenter_ui_image(presenter), VK_IMAGE_ASPECT_COLOR_BIT);
+                presenter_ui_layout_done(presenter);
+            }
+            image_barrier(cb, presenter_picture(presenter), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            presenter_picture_layout_rendering(presenter);
+            vk_gpu_timer_window_start();  // (the composed picture is this frame's window work)
+            VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                            .imageView = presenter_picture_view(presenter),
+                                            .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                            .clearValue.color.float32 = {clear[0], clear[1], clear[2], clear[3]}};
+            VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
+                                  .colorAttachmentCount = 1, .pColorAttachments = &ca};
+            rec_CmdBeginRendering(cb, &ri);
+            VkViewport vp = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
+            VkRect2D sc = {{0, 0}, g_vk.sc_extent};
+            rec_CmdSetViewport(cb, 0, 1, &vp);
+            rec_CmdSetScissor(cb, 0, 1, &sc);
+            cur_frame.ok = true;
+            cur_frame.presenter = true;
+            return true;
+        }
+        static int fell_back;
+        if (fell_back++ < 5)
+            LOG("[interp] presenter: %s: the direct path shows this frame\n", presenter ? presenter_why(presenter) : "not created");
+    }
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     WAITING_AT(0, vk_wait_seq(slot_seq[slot]));
     VkResult r;
     WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image));
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         recreate_swapchain();
+        if (presenter) presenter_swapchain_recreated(presenter);  // (the presenter's slots and window indexes went with it)
         WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE,
                                           &cur_frame.image));
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
-    cur_frame.id++;
-    cur_frame.secondary = false;
     slot_seq[slot] = vk_pending_seq();
     VkCommandBuffer cb = vk_cmd();
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -942,7 +996,7 @@ void vk_frame_resume(void) {
     if (!cur_frame.ok) return;
     cur_frame.secondary = false;
     VkCommandBuffer cb = vk_cmd();
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[cur_frame.image],
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = frame_view(),
                                     .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
@@ -1012,7 +1066,7 @@ void *vk_overlay_begin(void *window_cmd) {
         ov_direct = !rec_on() || (e && atoi(e) != 0);
         LOG("[vk] overlay: %s\n", ov_direct ? "recorded into the window image's command buffer" : "a secondary command buffer the recorder executes");
     }
-    if (ov_direct || !cur_frame.ok || ov_open || ov_frame[slot] == cur_frame.id || !ov_slot_ready()) {
+    if ((ov_direct && !cur_frame.presenter) || !cur_frame.ok || ov_open || ov_frame[slot] == cur_frame.id || !ov_slot_ready()) {
         if (cur_frame.ok && cur_frame.secondary) {  // (a second overlay this frame: inline draws again, in a rendering of their own)
             vk_frame_suspend();
             vk_frame_resume();
@@ -1039,13 +1093,36 @@ void vk_overlay_end(void *window_cmd, void *cmd) {
     ov_open = VK_NULL_HANDLE;
     VK_CHECK(vkEndCommandBuffer(sec));
     rec_CmdEndRendering(cb);
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[cur_frame.image],
-                                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
-                          .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
-    rec_CmdBeginRendering(cb, &ri);
-    rec_CmdExecuteCommands(cb, 1, &sec);
+    if (cur_frame.presenter) {
+        // The menu's image is its own: ImGui draws into a transparent display-size image the presenter composes over the
+        // first window image (vk_overlay_compose). A second overlay in one frame was recorded into the picture above by
+        // vk_overlay_begin's inline branch, as before.
+        VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = presenter_ui_view(presenter),
+                                        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                        .clearValue.color.float32 = {0, 0, 0, 0}};
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                              .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+        rec_CmdBeginRendering(cb, &ri);
+        rec_CmdExecuteCommands(cb, 1, &sec);
+        rec_CmdEndRendering(cb);
+        // Reopen the picture's rendering so vk_frame_end keeps its single end (nothing draws after the overlay).
+        VkRenderingAttachmentInfo pca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = presenter_picture_view(presenter),
+                                         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                         .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        VkRenderingInfo pri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
+                               .colorAttachmentCount = 1, .pColorAttachments = &pca};
+        rec_CmdBeginRendering(cb, &pri);
+        cur_frame.ui_drawn = true;
+    } else {
+        VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[cur_frame.image],
+                                        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                              .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+        rec_CmdBeginRendering(cb, &ri);
+        rec_CmdExecuteCommands(cb, 1, &sec);
+    }
     cur_frame.secondary = true;
     ov_seq[slot] = vk_pending_seq();  // (the submission window_cmd goes in)
 }
@@ -1066,10 +1143,42 @@ static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
 static bool antilag_paused;
 void vk_antilag_pause(bool on) { antilag_paused = on; }
 
+// The readback as a PNG: the window's channel order and an opaque alpha (both present paths).
+static void save_shot_pixels(const char *path, uint8_t *px, uint32_t w, uint32_t h) {
+    bool bgr = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
+    for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
+    vk_save_png(path, px, w, h);
+}
+
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
     rec_CmdEndRendering(cb);
+    if (cur_frame.presenter) {
+        uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
+        VkSpan shot = {0};
+        if (shot_path) shot = vk_readback((uint64_t)w * h * 4);
+        uint64_t seq = vk_pending_seq();
+        // The picture's work goes into the recorder's order; then this thread takes the queue for the presents: an
+        // acquire and a present need the swapchain externally synchronised, and the seam keeps them off the game frame.
+        vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        rec_drain();
+        int want = interp_measure > 1 ? interp_measure : 1;
+        PresentOutcome o = presenter_present(presenter, seq, cur_frame.ui_drawn, want, shot_path != NULL, shot.buf, shot.off);
+        if (o.recreate) im_recreate = true;
+        if (im_in_present) im_presents += (uint64_t)o.presents;
+        if (o.presents < want) {
+            static int n;
+            if (n++ < 20) LOG("[interp] presenter: %d of %d presents: %s\n", o.presents, want, o.why ? o.why : "?");
+        }
+        cur_frame.ok = false;
+        if (shot_path) {
+            if (o.shot_ready) save_shot_pixels(shot_path, shot.ptr, w, h);
+            else LOG("[vk] saving %s failed: the presenter showed no real frame\n", shot_path);
+        }
+        return;
+    }
     VkSpan shot = {0};
     if (shot_path) save_window_image(cb, &shot);
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -1089,28 +1198,22 @@ void vk_frame_end(const char *shot_path) {
     // the present follows the submission in the recorder's order (its wait for the display is the recorder's, counted in
     // g_vk_frame_waits[2]; an out-of-date result makes the next vk_frame_begin recreate the swapchain)
     if (interp_measure_on() && im_in_present) {
-        // LARECOMP_INTERP=measure: the measure presenter owns acquire and present on this thread. Drain first so the
-        // recorder has queued the submission that signals done_sem, then present here: acquire and present stay ordered
-        // on one thread (the swapchain requires external synchronization) without waiting for the display through the
-        // recorder - the coupling the experiment removes. Its result reaches the next vk_frame_begin via im_recreate.
+        // LARECOMP_INTERP=measure, this frame fell back to the direct path (the presenter was not ready): present here
+        // after a drain - the same one-present form the seam had before the presenter owned the frames.
         rec_drain();
         VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
                                .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
         VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) im_recreate = true;
         else if (r != VK_SUCCESS) { static int n; if (n++ < 10) LOG("[vk] measure present failed: %d\n", r); }
+        im_presents++;
     } else {
         rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img);
     }
     cur_frame.ok = false;
     if (shot_path) {
         vk_wait_seq(seq);
-        uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
-        uint8_t *px = shot.ptr;
-        bool bgr = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
-        for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
-        for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
-        vk_save_png(shot_path, px, w, h);
+        save_shot_pixels(shot_path, shot.ptr, g_vk.sc_extent.width, g_vk.sc_extent.height);
     }
 }
 
@@ -1137,17 +1240,6 @@ uint64_t renderer_present_count(void) { return total_frames; }  // (the game thr
 // render thread, total_frames.
 uint64_t renderer_exec_frame(void) { return rq_current_item() ? rq_frame() : total_frames; }
 uint64_t vk_frame_counter(void) { return renderer_exec_frame(); }  // (the translation's: g_frame_counter == total_frames)
-
-// The measure presenter's extra image: the same real game image, drawn and presented once more. No overlay (ImGui
-// makes one frame per game frame; its FPS history would count this one twice) and no screenshot - save_window_image
-// stays on the first, real present. False: no window image (minimised / quitting).
-static bool interp_measure_present_again(TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
-    static const float black[4] = {0, 0, 0, 1};
-    if (!vk_frame_begin(black)) return false;
-    vk_present_draw(vk_cmd(), b, vx, vy, vw, vh, pv);
-    vk_frame_end(NULL);
-    return true;
-}
 
 // One [interp] line a second: the presents the seam made against the game frames, the average game frame time and the
 // worst gap (two refresh intervals or more is a stall: the presenter or the recorder held this thread). A hang shows
@@ -1297,14 +1389,6 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         bool shot = win_shot && (long)frame + 1 == win_shot;
         vk_frame_end(shot ? "build/window.png" : NULL);
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) exit_after_shot();
-        // LARECOMP_INTERP=measure: the presenter's extra real presents (one per display refresh, no interpolation)
-        if (interp_measure_on()) {
-            im_presents++;  // (this frame's real present, above)
-            for (int i = 1; i < interp_measure; i++) {
-                if (!interp_measure_present_again(b, (float)vx, (float)vy, (float)vw, (float)vh, pv)) break;
-                im_presents++;
-            }
-        }
     } else {
         renderer_submit();
     }

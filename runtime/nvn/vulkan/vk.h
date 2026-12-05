@@ -163,3 +163,8 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 uint64_t vk_device_local_budget(void);  // device.c: three quarters of the device-local budget, 0 if unknown
+// The presenter's UI image over a window image (exec.c vk_overlay_compose): raw vkCmd* calls on the presenter's own
+// command buffer, which the recorder never records into. A descriptor pool made from this layout is the caller's.
+VkDescriptorSetLayout vk_present_set_layout(void);
+void vk_overlay_compose(VkCommandBuffer cb, VkImageView dst, VkImageView ui, VkExtent2D extent, VkFormat fmt,
+                        VkDescriptorPool pool);
