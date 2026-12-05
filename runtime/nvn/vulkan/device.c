@@ -16,6 +16,7 @@
 #include "pcache_policy.h"
 #include "vk.h"
 #include "fsr.h"
+#include "interp_measure.h"
 #include "record.h"
 #include "reshade/fx_c.h"
 #include "../output_scale.h"
@@ -846,6 +847,36 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary; uint64_t id; } Frame;
 static Frame cur_frame;
 
+// ---- LARECOMP_INTERP=measure (plan experiment A): the seam frame generation will need. One presenter acquires and
+// presents N window images per game frame; in "measure" mode every image after the first is the real picture again
+// (no interpolation), so the one-second [interp] line says whether presents can be decoupled from game frames at the
+// game's frame rate. Off, the present path below is unchanged.
+static int interp_measure = -1;  // -1: env not read; 0: off; N > 0: window images one game frame presents
+static int interp_measure_hz;    // the refresh the count and the stall threshold came from
+static __thread bool im_in_present;  // (backend_present_now's frames own their presents; the launcher's keep the wait)
+static bool im_recreate;             // (this thread's present answered OUT_OF_DATE / SUBOPTIMAL)
+static uint64_t im_presents, im_frames, im_t0, im_prev_frame_ns, im_gap_ns;
+static const char *interp_measure_why;
+
+static bool interp_measure_on(void) { return interp_measure > 0; }
+
+static void interp_measure_init(void) {
+    const char *e = getenv("LARECOMP_INTERP");
+    interp_measure = 0;
+    if (!e || strcmp(e, "measure")) return;
+    int hz = 0;
+    const char *hz_e = getenv("LARECOMP_INTERP_HZ");
+    if (hz_e && atoi(hz_e) > 0) hz = atoi(hz_e);
+    else {
+        const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+        if (dm) hz = (int)(dm->refresh_rate + 0.5f);
+    }
+    interp_measure_hz = hz;
+    interp_measure = interp_measure_presents(hz, &interp_measure_why);
+    if (interp_measure_why) LOG("[interp] measure: %d present per game frame: %s\n", interp_measure, interp_measure_why);
+    else LOG("[interp] measure: %d presents per game frame, display %d Hz\n", interp_measure, hz);
+}
+
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
 bool vk_frame_begin(const float clear[4]) {
@@ -855,9 +886,15 @@ bool vk_frame_begin(const float clear[4]) {
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
-    // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
-    WAITING(rec_wait_presents(rec_presents_queued()));
-    if (rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast)) recreate_swapchain();
+    // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain.
+    // LARECOMP_INTERP=measure: except when the measure presenter owns acquire and present. It presents more images than
+    // the game makes frames, and this wait for the last present is exactly the game-to-display coupling the experiment
+    // exists to remove; a hang or a lower game frame rate is its answer.
+    if (!(interp_measure_on() && im_in_present)) WAITING(rec_wait_presents(rec_presents_queued()));
+    if (im_recreate || rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast)) {
+        im_recreate = false;
+        recreate_swapchain();
+    }
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
     if (!g_vk.swapchain) return false;
     static int trace = -1;
@@ -1051,7 +1088,20 @@ void vk_frame_end(const char *shot_path) {
 #endif
     // the present follows the submission in the recorder's order (its wait for the display is the recorder's, counted in
     // g_vk_frame_waits[2]; an out-of-date result makes the next vk_frame_begin recreate the swapchain)
-    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img);
+    if (interp_measure_on() && im_in_present) {
+        // LARECOMP_INTERP=measure: the measure presenter owns acquire and present on this thread. Drain first so the
+        // recorder has queued the submission that signals done_sem, then present here: acquire and present stay ordered
+        // on one thread (the swapchain requires external synchronization) without waiting for the display through the
+        // recorder - the coupling the experiment removes. Its result reaches the next vk_frame_begin via im_recreate.
+        rec_drain();
+        VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
+                               .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
+        VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) im_recreate = true;
+        else if (r != VK_SUCCESS) { static int n; if (n++ < 10) LOG("[vk] measure present failed: %d\n", r); }
+    } else {
+        rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img);
+    }
     cur_frame.ok = false;
     if (shot_path) {
         vk_wait_seq(seq);
@@ -1087,6 +1137,39 @@ uint64_t renderer_present_count(void) { return total_frames; }  // (the game thr
 // render thread, total_frames.
 uint64_t renderer_exec_frame(void) { return rq_current_item() ? rq_frame() : total_frames; }
 uint64_t vk_frame_counter(void) { return renderer_exec_frame(); }  // (the translation's: g_frame_counter == total_frames)
+
+// The measure presenter's extra image: the same real game image, drawn and presented once more. No overlay (ImGui
+// makes one frame per game frame; its FPS history would count this one twice) and no screenshot - save_window_image
+// stays on the first, real present. False: no window image (minimised / quitting).
+static bool interp_measure_present_again(TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
+    static const float black[4] = {0, 0, 0, 1};
+    if (!vk_frame_begin(black)) return false;
+    vk_present_draw(vk_cmd(), b, vx, vy, vw, vh, pv);
+    vk_frame_end(NULL);
+    return true;
+}
+
+// One [interp] line a second: the presents the seam made against the game frames, the average game frame time and the
+// worst gap (two refresh intervals or more is a stall: the presenter or the recorder held this thread). A hang shows
+// as no line at all.
+static void interp_measure_note_frame(uint64_t now_ns) {
+    if (!interp_measure_on()) return;
+    if (!im_t0) im_t0 = now_ns;
+    if (im_prev_frame_ns) {
+        uint64_t gap = now_ns - im_prev_frame_ns;
+        if (gap > im_gap_ns) im_gap_ns = gap;
+    }
+    im_prev_frame_ns = now_ns;
+    im_frames++;
+    if (now_ns - im_t0 < 1000000000ull) return;
+    double s = (now_ns - im_t0) / 1e9;
+    uint64_t stall_ns = interp_measure_hz >= 24 ? 2000000000ull / (uint64_t)interp_measure_hz : 50000000ull;
+    LOG("[interp] measure: %llu presents, %llu game frames, %.2f presents/frame, avg frame time %.2f ms, worst gap %.2f ms (%s)\n",
+        (unsigned long long)im_presents, (unsigned long long)im_frames, (double)im_presents / (double)im_frames,
+        s * 1e3 / (double)im_frames, im_gap_ns / 1e6, im_gap_ns > stall_ns ? "stall" : "no stall");
+    im_presents = im_frames = im_gap_ns = 0;
+    im_t0 = now_ns;
+}
 static float g_shot_crop[4] = {0, 0, 1, 1};
 static double last_fps_time;
 static NvnTexture *g_last_presented;
@@ -1132,6 +1215,8 @@ static const char *pp_text(void) {
 // The GPU side of a present (the render thread when it's on, rqueue.c): the present pass, the overlay, shots.
 // frame: the number of this present (the game thread's frame when it was queued).
 void backend_present_now(NvnTexture *t, uint64_t frame) {
+    if (interp_measure < 0) interp_measure_init();
+    im_in_present = true;
     if (pp_on < 0) pp_on = getenv("LARECOMP_VK_PROF") != NULL;
     if (pp_on) pp_t = SDL_GetTicksNS();
     TexBackend *b = vk_tex(t, true);
@@ -1212,6 +1297,14 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         bool shot = win_shot && (long)frame + 1 == win_shot;
         vk_frame_end(shot ? "build/window.png" : NULL);
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) exit_after_shot();
+        // LARECOMP_INTERP=measure: the presenter's extra real presents (one per display refresh, no interpolation)
+        if (interp_measure_on()) {
+            im_presents++;  // (this frame's real present, above)
+            for (int i = 1; i < interp_measure; i++) {
+                if (!interp_measure_present_again(b, (float)vx, (float)vy, (float)vw, (float)vh, pv)) break;
+                im_presents++;
+            }
+        }
     } else {
         renderer_submit();
     }
@@ -1284,6 +1377,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     static double mem_at = 60.0, mem_iv = -1;
     if (mem_iv < 0) { const char *e = getenv("LARECOMP_VK_MEMLOG"); mem_iv = e && atof(e) >= 1 ? atof(e) : 600.0; if (mem_iv < 600.0) mem_at = mem_iv; }
     if (now >= mem_at) { vk_log_memory("playing"); mem_at = now + mem_iv; }
+    if (interp_measure_on()) interp_measure_note_frame(SDL_GetTicksNS());
+    im_in_present = false;
 }
 
 // The game thread's side of a present: the frame counters and the per-frame hooks (input, pacing, test hooks).
