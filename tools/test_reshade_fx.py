@@ -2,7 +2,8 @@
 refuses one over the file cap, accepts a bundle with no presets, skips .ini files without Techniques=. Second half
 (tools/test_reshade_fx_compile.cpp): the FX compile path (fx_compile/fx_preset over third_party/reshade_fx) with no GPU:
 one-pass and two-pass (half-size intermediate) synthetic .fx compile, a missing include and a missing preset technique
-are reported by name. Needs SPIR-V headers (spirv/unified1: Vulkan-Headers / spirv-headers; SPIRV_INC overrides).
+are reported by name, and a .fx that calls ReShade 6's add-on-only ray tracing API is refused with the symbol named.
+Needs SPIR-V headers (spirv/unified1: Vulkan-Headers / spirv-headers; SPIRV_INC overrides).
 Synthetic fixtures only (no shader, preset or pack files). Run: python tools/test_reshade_fx.py (Windows: tools/venv via
 .agents/run_tests.ps1)."""
 import os
@@ -71,6 +72,16 @@ technique TwoPass {
     pass Up { VertexShader = Fullscreen; PixelShader = Up; }
 }
 """
+# ReShade 6 added hardware ray tracing as an add-on (C++) API, not an FX function; a preset that calls it must be
+# refused by the compiler instead of being half understood.
+RT_ADDON = GRADE.split('float4 Grade')[0] + """
+float4 Trace(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    reshade::api::command_list::dispatch_rays(0);
+    return tex2D(SceneSampler, uv);
+}
+technique HardwareRT { pass { VertexShader = Fullscreen; PixelShader = Trace; } }
+"""
 
 
 def spirv_dir():
@@ -125,6 +136,11 @@ def check_fx(work):
     write(sh / 'off.fx', GRADE.replace('tex2D(SceneSampler, uv)', 'tex2Doffset(SceneSampler, uv, int2(1, 0))'))
     code, out, err = run_fx(exe, 'compile', sh, 'off.fx')
     assert code == 0 and 'technique Grade 1' in out, (out, err)
+
+    write(sh / 'rt.fx', RT_ADDON)
+    code, out, err = run_fx(exe, 'compile', sh, 'rt.fx')
+    assert code == 1 and 'dispatch_rays' in err and 'undeclared identifier' in err, (code, out, err)
+    print('add-on ray tracing API rejected by the FX compiler')
 
     code, out, err = run_fx(exe, 'compile', sh, 'bad.fx')
     assert code == 1 and 'missing.fxh' in err, (code, err)
