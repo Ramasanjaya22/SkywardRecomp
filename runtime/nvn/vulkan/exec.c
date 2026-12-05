@@ -1983,7 +1983,8 @@ static void hud_census_present(void) {
             uint64_t tail[HUD_CENSUS_MAX_DRAWS];
             int m = hud_ndraws < HUD_CENSUS_MAX_DRAWS ? hud_ndraws : HUD_CENSUS_MAX_DRAWS;
             for (int i = 0; i < m; i++) tail[i] = hud_keys[(hud_ndraws - m + i) % HUD_CENSUS_MAX_DRAWS];
-            hud_census_history_add(&hud_hist, tail, hud_ndraws);
+            // m keys are what tail holds; hud_ndraws stays the true count because hud_boundary = ndraws - tail_len.
+            hud_census_history_add(&hud_hist, tail, m, hud_ndraws);
             if (hud_hist.frames == 1 || hud_hist.frames % 10 == 0)
                 LOG("[hud] census: %d/%d frames, this frame %d draws after the last world draw\n", hud_hist.frames,
                     HUD_CENSUS_FRAMES, hud_ndraws);

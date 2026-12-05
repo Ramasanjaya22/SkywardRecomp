@@ -12,8 +12,8 @@
 
 typedef struct {
     int frames;                                             // frames stored (at most HUD_CENSUS_FRAMES)
-    int ndraws[HUD_CENSUS_FRAMES];                          // draws after the last world draw, that frame
-    uint64_t keys[HUD_CENSUS_FRAMES][HUD_CENSUS_MAX_DRAWS]; // right-aligned: the frame's last min(ndraws, MAX) keys
+    int ndraws[HUD_CENSUS_FRAMES];                          // draws after the last world draw, that frame (true count)
+    uint64_t keys[HUD_CENSUS_FRAMES][HUD_CENSUS_MAX_DRAWS]; // right-aligned: the frame's last min(nkeys, MAX) keys
 } HudCensusHistory;
 
 typedef struct {
@@ -26,8 +26,10 @@ typedef struct {
 } HudCensusVerdict;
 
 void hud_census_history_reset(HudCensusHistory *h);
-// Stores one presented frame's keys (in draw order, after the last world draw); false when the window is full.
-bool hud_census_history_add(HudCensusHistory *h, const uint64_t *keys, int n);
+// Stores one presented frame: `nkeys` pipeline keys in draw order (the frame's last min(nkeys, HUD_CENSUS_MAX_DRAWS)
+// are kept, right-aligned) and the frame's true draw count `ndraws` (which may exceed the keys handed over: the
+// boundary is measured on it); false when the window is full.
+bool hud_census_history_add(HudCensusHistory *h, const uint64_t *keys, int nkeys, int ndraws);
 // The longest common suffix of pipeline keys over the 60 frames: the candidate HUD tail.
 HudCensusVerdict hud_census_classify(const HudCensusHistory *h);
 // One stable family key for a pipeline (the guest vertex / fragment shader addresses, which the renderer already has).

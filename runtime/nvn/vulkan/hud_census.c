@@ -18,11 +18,14 @@ void hud_census_history_reset(HudCensusHistory *h) {
     if (h) memset(h, 0, sizeof *h);
 }
 
-bool hud_census_history_add(HudCensusHistory *h, const uint64_t *keys, int n) {
+bool hud_census_history_add(HudCensusHistory *h, const uint64_t *keys, int nkeys, int ndraws) {
     if (!h || h->frames >= HUD_CENSUS_FRAMES) return false;
-    int m = n < 0 ? 0 : n > HUD_CENSUS_MAX_DRAWS ? HUD_CENSUS_MAX_DRAWS : n;
-    h->ndraws[h->frames] = n < 0 ? 0 : n;
-    for (int i = 0; i < m; i++) h->keys[h->frames][HUD_CENSUS_MAX_DRAWS - m + i] = keys[n - m + i];
+    int n = ndraws < 0 ? 0 : ndraws;
+    int avail = nkeys < 0 ? 0 : nkeys;
+    int m = avail < HUD_CENSUS_MAX_DRAWS ? avail : HUD_CENSUS_MAX_DRAWS;
+    if (m > n) m = n;  // (a tail can never hold more draws than the frame had)
+    h->ndraws[h->frames] = n;
+    for (int i = 0; i < m; i++) h->keys[h->frames][HUD_CENSUS_MAX_DRAWS - m + i] = keys[avail - m + i];
     h->frames++;
     return h->frames < HUD_CENSUS_FRAMES;
 }
