@@ -28,6 +28,7 @@
 #include "../temporal.h"
 #include "fsr.h"
 #include "dlss.h"
+#include "hud_census.h"
 #include "reshade/fx_c.h"
 #include "../../settings.h"
 
@@ -1722,6 +1723,33 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
     return p;
 }
 
+// ================================================================== HUD/scene boundary census
+// LARECOMP_HUD_CENSUS=1 (Experiment B, graphics vendor parity plan): every draw recorded between the last world draw
+// (motion_capture) and the present is logged with its pipeline key, render target, viewport and depth state. After 60
+// such frames the longest pipeline-key suffix common to all of them is the candidate HUD tail (hud_census.h); the
+// pre-HUD copy is taken there, never at a guessed draw number. Off by default: with the variable unset nothing below
+// runs and the renderer behaves exactly as before.
+static int hud_on = -1;
+static HudCensusHistory hud_hist;
+static uint64_t hud_keys[HUD_CENSUS_MAX_DRAWS];  // this frame's keys, a ring (the tail is what is kept)
+static int hud_ndraws;                           // draws after the last world draw in this frame (counted past the ring)
+static bool hud_capture_draw;                    // the draw that just called motion_capture: the census starts after it
+static bool hud_pre_copied;                      // the pre-HUD copy was recorded for this frame
+static int hud_boundary = -1;                    // the verdict's boundary: draws before the stable tail (-1: none)
+static int hud_boundary_draws;                   // the draw count that boundary was measured on
+static bool hud_closed;                          // the 60-frame verdict was logged (once per run)
+static TexBackend hud_pre;                       // the pre-HUD copy of the presented image (prototype)
+static bool hud_census_on(void) {
+    if (hud_on < 0) {
+        const char *e = getenv("LARECOMP_HUD_CENSUS");
+        hud_on = e && atoi(e) != 0;
+        if (hud_on)
+            LOG("[hud] census on: %d frames classify the stable tail; LARECOMP_HUD_CENSUS_SHOT=<frame> saves build/hud_pre.png\n",
+                HUD_CENSUS_FRAMES);
+    }
+    return hud_on;
+}
+
 // Motion vectors (LARECOMP_VK_MOTION=1; motion_run, from post_process): the last world draw into the presented image, with its
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
@@ -1752,6 +1780,7 @@ static void motion_capture(const float *u, float vx, float vy, float vw, float v
     mot_cap.vx = vx; mot_cap.vy = vy; mot_cap.vw = vw; mot_cap.vh = vh;
     mot_cap.zn = fminf(fmaxf(zn, 0), 1); mot_cap.zf = fminf(fmaxf(zf, 0), 1);  // (set_viewport clamps the same way)
     mot_cap.minus_one = nvn_depth_mode() == 0; mot_cap.flip = renderer_origin_lower_left();
+    if (hud_census_on()) { hud_ndraws = 0; hud_capture_draw = true; hud_pre_copied = false; }  // a new census frame
 }
 // textures.c backend_texture_destroyed: a capture of that image is dropped, its pointers would dangle
 void motion_forget(TexBackend *b) {
@@ -1835,6 +1864,160 @@ typedef struct {
     bool xfail;                 // the translator failed (state 2): xwhy is the failure's slot (xw_intern)
     uint8_t xwhy;
 } Prog;
+
+// The presented image at the candidate boundary, copied into hud_pre and (when LARECOMP_HUD_CENSUS_SHOT matches this
+// frame) written to build/hud_pre.png, so the owner can compare it with the normal window shot. The boundary comes only
+// from the 60-frame verdict; this is the prototype the HUD mask (todo 11) would consume.
+static void hud_census_copy_pre(VkCommandBuffer cb) {
+    if (hud_pre_copied || !mot_cap.valid || !mot_cap.color) return;
+    TexBackend *src = mot_cap.color;
+    if (!src->image || (src->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    // Dynamic resolution: the contents are the top-left part, as renderer_save_texture_tex crops it.
+    int w = content_extent((int)src->width, src->scalable, src->sx, src->ax);
+    int h = content_extent((int)src->height, src->scalable, src->sy, src->ay);
+    if (w < 1 || h < 1) return;
+    vk_end_pass();  // (the last pre-tail draw's rendering; copies record outside it, the next draw reopens it)
+    if (!hud_pre.image || hud_pre.width != (uint32_t)w || hud_pre.height != (uint32_t)h || hud_pre.format != src->format) {
+        if (hud_pre.image) {
+            vk_views_forget(&hud_pre);
+            vk_defer_image(hud_pre.image, hud_pre.mem);
+        }
+        memset(&hud_pre, 0, sizeof hud_pre);
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = src->format, .extent = {(uint32_t)w, (uint32_t)h, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &hud_pre.image, &hud_pre.mem, NULL));
+        hud_pre.format = src->format; hud_pre.width = (uint32_t)w; hud_pre.height = (uint32_t)h; hud_pre.depth = 1;
+        hud_pre.layers = 1; hud_pre.levels = 1; hud_pre.samples = 1; hud_pre.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        hud_pre.base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(cb, hud_pre.image, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    vk_full_barrier(cb);
+    const VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const VkImageCopy copy = {l, {0, 0, 0}, l, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
+    rec_CmdCopyImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, hud_pre.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    hud_pre_copied = true;
+    static long shot = -1;
+    if (shot < 0) {
+        const char *e = getenv("LARECOMP_HUD_CENSUS_SHOT");
+        shot = e ? atol(e) : 0;
+    }
+    extern uint64_t renderer_exec_frame(void);
+    long frame = (long)renderer_exec_frame() + 1;  // (1-based, as LARECOMP_WINDOW_SHOT and the [hud] draw lines)
+    if (shot <= 0 || frame != shot) return;
+    bool rgba8 = hud_pre.format == VK_FORMAT_R8G8B8A8_UNORM || hud_pre.format == VK_FORMAT_R8G8B8A8_SRGB ||
+                 hud_pre.format == VK_FORMAT_B8G8R8A8_UNORM || hud_pre.format == VK_FORMAT_B8G8R8A8_SRGB;
+    if (!rgba8) {
+        LOG("[hud] pre-HUD copy: frame %ld has format %#x, not 8-bit RGBA: no PNG\n", frame, hud_pre.format);
+        return;
+    }
+    VkSpan out = vk_readback((uint64_t)w * h * 4);
+    const VkBufferImageCopy rg = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .imageExtent = {(uint32_t)w, (uint32_t)h, 1}};
+    vk_full_barrier(cb);
+    rec_CmdCopyImageToBuffer(cb, hud_pre.image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &rg);
+    renderer_flush();  // (the frame's work up to the copy is done: the pixels are in the readback buffer)
+    uint8_t *px = out.ptr;
+    bool bgr = hud_pre.format == VK_FORMAT_B8G8R8A8_UNORM || hud_pre.format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (uint64_t i = 0; i < (uint64_t)w * h; i++) {
+        if (bgr) {
+            uint8_t t = px[i * 4];
+            px[i * 4] = px[i * 4 + 2];
+            px[i * 4 + 2] = t;
+        }
+        px[i * 4 + 3] = 255;
+    }
+    if (renderer_origin_lower_left())  // (the present shader flips; the comparison shot does the same)
+        for (int y = 0; y < h / 2; y++) {
+            uint8_t *a = px + (uint64_t)y * w * 4, *b = px + (uint64_t)(h - 1 - y) * w * 4;
+            for (int x = 0; x < w * 4; x++) {
+                uint8_t t = a[x];
+                a[x] = b[x];
+                b[x] = t;
+            }
+        }
+    vk_save_png("build/hud_pre.png", px, (uint32_t)w, (uint32_t)h);
+    LOG("[hud] pre-HUD copy: build/hud_pre.png frame %ld (%dx%d, copy after draw %d; the boundary came from a %d-draw frame)\n",
+        frame, w, h, hud_boundary, hud_boundary_draws);
+}
+
+// Called after a game draw is recorded: count it, log it, and take the pre-HUD copy at the classified boundary. The
+// draw that just captured motion (the last depth-tested world draw into the presented image) starts a new frame.
+static void hud_census_after_draw(VkCommandBuffer cb, const Prog *pr) {
+    if (!hud_census_on()) return;
+    if (hud_capture_draw) {  // (the capturing world draw itself: the census counts what comes after it)
+        hud_capture_draw = false;
+        if (hud_boundary == 0) hud_census_copy_pre(cb);  // (the whole post-world range is the stable tail)
+        return;
+    }
+    uint64_t vs = pr->code[0] ? pr->code[0] : pr->prep_vh, fs = pr->code[1] ? pr->code[1] : pr->prep_fh;
+    uint64_t key = hud_census_pipeline_key(vs, fs);
+    int idx = hud_ndraws;
+    hud_keys[hud_ndraws % HUD_CENSUS_MAX_DRAWS] = key;
+    hud_ndraws++;
+    if (idx < HUD_CENSUS_MAX_DRAWS) {
+        TexBackend *rt = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->backend : NULL;
+        extern uint64_t renderer_exec_frame(void);
+        LOG("[hud] frame %llu draw %d key %016llx vs %llx fs %llx rt %p %ux%u f%#x depth %s dtest %d dwrite %d dcleared %d vp %.0f %.0f %.0f %.0f%s\n",
+            (unsigned long long)(renderer_exec_frame() + 1), idx, (unsigned long long)key, (unsigned long long)vs,
+            (unsigned long long)fs, (void *)rt, rt ? rt->width : 0, rt ? rt->height : 0, rt ? (unsigned)rt->format : 0,
+            st.rt.depth && st.rt.depth->backend ? "yes" : "no", st.ds[0] != 0, st.ds[1] != 0, mot_cap.stale ? 1 : 0,
+            st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3],
+            idx == hud_boundary ? " <- candidate boundary" : "");
+    } else if (idx == HUD_CENSUS_MAX_DRAWS) {
+        LOG("[hud] more than %d draws after the last world draw: per-draw logging stops (the tail is still kept)\n",
+            HUD_CENSUS_MAX_DRAWS);
+    }
+    if (hud_boundary > 0 && idx + 1 == hud_boundary) hud_census_copy_pre(cb);  // (the next draw starts the tail)
+}
+
+// Per present: close the frame's census and, at 60 frames, log the run's candidate boundary and verdict.
+static void hud_census_present(void) {
+    if (!hud_census_on()) return;
+    if (hud_ndraws > 0) {
+        if (hud_hist.frames < HUD_CENSUS_FRAMES) {
+            uint64_t tail[HUD_CENSUS_MAX_DRAWS];
+            int m = hud_ndraws < HUD_CENSUS_MAX_DRAWS ? hud_ndraws : HUD_CENSUS_MAX_DRAWS;
+            for (int i = 0; i < m; i++) tail[i] = hud_keys[(hud_ndraws - m + i) % HUD_CENSUS_MAX_DRAWS];
+            hud_census_history_add(&hud_hist, tail, hud_ndraws);
+            if (hud_hist.frames == 1 || hud_hist.frames % 10 == 0)
+                LOG("[hud] census: %d/%d frames, this frame %d draws after the last world draw\n", hud_hist.frames,
+                    HUD_CENSUS_FRAMES, hud_ndraws);
+        }
+        if (!hud_closed && hud_hist.frames >= HUD_CENSUS_FRAMES) {
+            hud_closed = true;
+            HudCensusVerdict v = hud_census_classify(&hud_hist);
+            if (v.separable) {
+                int n = hud_hist.ndraws[hud_hist.frames - 1];
+                hud_boundary = n - v.tail_len;
+                if (hud_boundary < 0) hud_boundary = 0;
+                hud_boundary_draws = n;
+                LOG("[hud] candidate boundary: %d draws after the last world draw in the last counted frame; the last %d "
+                    "draws share one pipeline-key sequence in all %d frames -> boundary at draw %d (0-based, the tail's "
+                    "first draw), family key %016llx\n",
+                    n, v.tail_len, v.frames, hud_boundary, (unsigned long long)v.family);
+                LOG("[hud] verdict: SEPARABLE (%s)\n", v.why);
+            } else {
+                hud_boundary = -1;
+                LOG("[hud] candidate boundary: none\n");
+                LOG("[hud] verdict: NOT-SEPARABLE (%s)\n", v.why);
+            }
+        }
+        if (hud_pre_copied && hud_boundary >= 0) {
+            extern uint64_t renderer_exec_frame(void);
+            LOG("[hud] pre-HUD copy: frame %llu had %d draws; the boundary came from a %d-draw frame (%s)\n",
+                (unsigned long long)(renderer_exec_frame() + 1), hud_ndraws, hud_boundary_draws,
+                hud_ndraws == hud_boundary_draws ? "aligned" : "MISALIGNED: compare with care");
+        }
+    }
+    hud_ndraws = 0;
+    hud_capture_draw = false;
+    hud_pre_copied = false;
+}
+
 // (render thread) a draw or dispatch skipped for a program that did not translate
 static void xw_skip(const Prog *p) { if (p && p->xfail) xw_skips[p->xwhy]++; }
 
@@ -6149,7 +6332,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         set_viewport(vx, vy, vw, vh, zn, zf);
         // motion: a depth-tested, depth-writing draw into the presented image (the world's), with the scene camera
-        if (motion_on() && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
+        if ((motion_on() || hud_census_on()) && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
             st.rt.color[0]->backend && renderer_texture_presented(st.rt.color[0]) && st.ubuf[0][5].addr && st.ubuf[0][5].size >= 320)
             motion_capture((const float *)(uintptr_t)st.ubuf[0][5].addr, vx, vy, vw, vh, zn, zf, st.rt.color[0]->backend,
                            st.rt.depth->backend);
@@ -6277,6 +6460,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (!use_index) rec_CmdDraw(cb, count, inst, first, base_inst);
     else rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
     stat_draws++;
+    if (hud_census_on()) hud_census_after_draw(cb, pr);
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {
         if (!gp_draws[gp_n - 1]) {  // first draw of the row: its fragment shader hash
@@ -7512,6 +7696,7 @@ static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend
 
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
+    hud_census_present();
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     // Dynamic: the image occupies the top-left part of the texture; FSR maps that part to its whole output, otherwise
     // the present samples the part
