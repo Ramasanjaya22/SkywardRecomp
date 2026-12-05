@@ -1752,7 +1752,14 @@ static void motion_capture(const float *u, float vx, float vy, float vw, float v
     mot_cap.minus_one = nvn_depth_mode() == 0; mot_cap.flip = renderer_origin_lower_left();
 }
 // textures.c backend_texture_destroyed: a capture of that image is dropped, its pointers would dangle
-void motion_forget(TexBackend *b) { if (mot_cap.color == b || mot_cap.depth == b) mot_cap.valid = false; }
+void motion_forget(TexBackend *b) {
+    if (mot_cap.color == b || mot_cap.depth == b) mot_cap.valid = false;
+    if (mot_cap.depth == b) {  // (ReShade's depth view outlives mot_cap.valid: never hand it a freed backend)
+        mot_cap.depth = NULL;
+        mot_cap.stale = true;
+        reshade_depth_fresh = false;
+    }
+}
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
     begin_pass();
@@ -7349,6 +7356,10 @@ static VkImageView reshade_depth(uint32_t w, uint32_t h) {
     }
     if (!mot_cap.depth) {
         if (said < 2) { said = 2; fprintf(stderr, "[vk] ReShade: the world draw had no depth texture\n"); }
+        return VK_NULL_HANDLE;
+    }
+    if (mot_cap.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+        if (said < 2) { said = 2; fprintf(stderr, "[vk] ReShade: the world depth is not a single-sample depth texture\n"); }
         return VK_NULL_HANDLE;
     }
     if (mot_cap.depth->width != w || mot_cap.depth->height != h) {
