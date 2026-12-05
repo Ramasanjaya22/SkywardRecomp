@@ -292,4 +292,6 @@ void framegen_sched_note_present(bool recorded);
 bool framegen_sched_wants_wait_present(int display_hz);
 // The maker in use ("AMD FSR 3.1"), or "" when none can run. For the log and the menu row (todo 13).
 const char *framegen_sched_maker(void);
+// True once the maker probe has run, so the menu can tell "cannot run" from "not asked yet".
+bool framegen_sched_probed(void);
 #endif

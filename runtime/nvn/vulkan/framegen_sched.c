@@ -291,4 +291,6 @@ bool framegen_sched_wants_wait_present(int display_hz) {
     return p.active;  // (the mode asks for made frames on this display: FIFO, never MAILBOX dropping them)
 }
 
+bool framegen_sched_probed(void) { return fg.maker_tried; }
+
 const char *framegen_sched_maker(void) { return fg.maker ? fg.maker->name : ""; }

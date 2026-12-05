@@ -599,7 +599,12 @@ static void tab_display(void) {
         const char *maker = framegen_sched_maker();
         int mode = framegen_menu_mode(g_settings.framegen);
         char d[512];
-        if (maker && *maker) {
+        if (!framegen_sched_probed()) {
+            // Nothing has asked the device yet: leave the row usable and let the engine report on the next
+            // frame, instead of locking it on a state we have not measured.
+            snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones. The maker is picked "
+                     "when it starts; the log says why if none can run on this device.");
+        } else if (maker && *maker) {
             snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones (%s). Auto follows the "
                      "display's refresh; Fixed asks for a set number, which the maker may cap.", maker);
             // Camera motion is captured only for a temporal upscaler, so with bilinear/FSR 1 there is nothing to
