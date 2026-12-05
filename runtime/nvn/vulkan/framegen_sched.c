@@ -152,7 +152,14 @@ static void fg_init(void) {
     if (fg_should_probe()) fg_select_maker();
 }
 
-void framegen_sched_init(void) { fg_init(); }
+void framegen_sched_init(void)
+{
+    fg_init();
+    // The Video row has to know whether a maker can run BEFORE the player turns frame generation on, and the
+    // menu disables itself when none can. Probing here is nearly free: frameinterp_init only records the
+    // device, its buffers are made on the first record.
+    fg_select_maker();
+}
 
 FrameGenFrame framegen_sched_begin_frame(const FrameGenFrameIn *in) {
     fg_init();
