@@ -467,7 +467,11 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
         return nullptr;
     }
     auto res = std::make_unique<Resource>();
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    // Every resource may be cleared, blitted into its shadow copy or mip-generated, so it always carries the transfer
+    // bits: a clear needs TRANSFER_DST and a shadow blit needs TRANSFER_SRC on the source, and those commands run on
+    // the first recorded frame (a single-level render target used to miss both).
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (source) {
         if (tex.render_target || format != sdr_format) {
             error = "PNG sources require a read-only RGBA8 texture";
@@ -485,7 +489,6 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
         usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     } else if (tex.render_target) {
         usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        if (tex.levels > 1) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     } else {
         // A texture no enabled pass writes (a pyramid level whose pass is commented out): ReShade samples it empty.
         usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;  // (the one-time clear in render())
@@ -970,7 +973,8 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
     update_sources(p);
     if (!p.initialized) {
         std::vector<VkImageMemoryBarrier2> barriers;
-        auto transition = [&](VkImage handle) {
+        // Every mip level: generate_mips blits into levels 1+, which must already be GENERAL, not UNDEFINED.
+        auto transition = [&](VkImage handle, uint32_t levels) {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -978,11 +982,14 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
             barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
             barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.image = handle;
-            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
             barriers.push_back(barrier);
         };
-        for (const auto& ping : p.scene_ping) transition(ping.image);
-        for (const auto& resource : p.resources) transition(resource->image.image);
+        for (const auto& ping : p.scene_ping) transition(ping.image, 1);
+        for (const auto& resource : p.resources) {
+            transition(resource->image.image, resource->image.levels);
+            if (resource->shadow) transition(resource->shadow->image, 1);
+        }
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
         dependency.pImageMemoryBarriers = barriers.data();
