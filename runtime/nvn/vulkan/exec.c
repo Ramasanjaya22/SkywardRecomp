@@ -22,6 +22,7 @@
 #include "record.h"
 #include "../renderer.h"
 #include "../pace.h"
+#include "../fg_account.h"
 #include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
@@ -60,6 +61,7 @@ static int prof = -1;
 static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre, prof_key, prof_dyn, prof_tex, prof_up, prof_gpu;
 static VkQueryPool prof_qp;  // the GPU timer's timestamps (3 per ring slot: start, end, window image acquired)
 static uint64_t prof_win, prof_span, prof_wframes;  // (profiling) the window image's submissions: GPU ns, frame spans, count
+static uint64_t prof_fg;  // (profiling) the frame maker's submissions: GPU ns (its own share, never the game's)
 static uint64_t cum_exec, cum_wait, cum_draws, cum_submits;  // (profiling) never reset: hitch log
 static uint32_t prof_end_line[4096];  // passes ended, by the exec.c line that ended them (0: submit / present)
 uint64_t prof_views_created;  // textures.c vk_image_view cache misses
@@ -83,6 +85,7 @@ typedef struct {
     bool main_begun, upload_begun, ts;  // ts: GPU timestamps written (the GPU timer)
     bool ts_skip;                       // (waits on the window image: not counted, see vk_gpu_total_ns)
     bool ts_win;                        // the window image's submission: a 3rd timestamp after its acquire wait
+    bool ts_fg;                         // the frame maker's submission (vk_framegen_cmd): its ns is not the game's (fg_account.h)
     uint64_t seq;
     // (its descriptor pools: record.c, per slot)
 } Sub;
@@ -286,11 +289,13 @@ static void cq_resolve_done(uint64_t done) {  // every slot whose submission is 
 // LARECOMP_DYNRES_COUNT_PRESENT=0. Also per frame: the span from the GPU starting the frame's first game submission
 // to the end of its window submission; span - game - window = the GPU idle / doing work no timestamp covers
 // (uploads ahead of a submission's main command buffer, waiting for the window image).
+// A frame maker's submission (vk_framegen_cmd) goes into the game total too (the backends' figures are raw) and into
+// the maker's own share (fg_account.h): the pacer and dynamic resolution take that share back out (plan todo 14).
 static uint64_t gpu_total_ns, gpu_last_end;  // ns counted; (ticks) the latest submission end seen
 static uint64_t gpu_win_ns, gpu_span_ns, gpu_frames, span_from;  // window submissions: ns, frame spans' ns, count; (ticks)
 static bool gpu_timer_on;
 
-static void gpu_timer_add(const uint64_t *t, bool skip, bool win) {
+static void gpu_timer_add(const uint64_t *t, bool skip, bool win, bool fg) {
     double per = g_vk.props.limits.timestampPeriod;
     uint64_t t0 = t[0], t1 = t[1], tw = win ? t[2] : 0;
     if (g_vk.ts_bits < 64) { uint64_t m = (1ull << g_vk.ts_bits) - 1; t0 &= m, t1 &= m, tw &= m; }
@@ -300,6 +305,17 @@ static void gpu_timer_add(const uint64_t *t, bool skip, bool win) {
     uint64_t prev_end = gpu_last_end;
     uint64_t from = t0 > gpu_last_end ? t0 : gpu_last_end;
     if (t1 > gpu_last_end) gpu_last_end = t1;
+    if (fg) {  // a frame maker's submission (vk_framegen_cmd): its ns is frame generation's share (fg_account.h). The total
+              // keeps it - the backends' figures are raw, the pacer and dynamic resolution take the share out - but it is
+              // neither the game's own nor the window step's, and never a frame's span or its first game work.
+        if (t1 > from) {
+            uint64_t ns = (uint64_t)((double)(t1 - from) * per);
+            __atomic_add_fetch(&gpu_total_ns, ns, __ATOMIC_RELAXED);
+            fg_gpu_note(ns);
+            if (prof) prof_fg += ns;
+        }
+        return;
+    }
     if (win) {  // from after the image was acquired (and the work before it ended), to the end
         if (tw >= t0 && tw <= t1) {
             uint64_t wf = tw > prev_end ? tw : prev_end;
@@ -337,7 +353,9 @@ bool vk_gpu_split_ns(uint64_t out[4]) {
     out[3] = __atomic_load_n(&gpu_frames, __ATOMIC_RELAXED);
     return true;
 }
-// Frame pacing (pace.c): GPU time so far, the game's submissions and the window image's; -1: no GPU timer.
+// Frame pacing (pace.c): GPU time so far, the game's submissions, the window image's and the frame maker's; -1: no
+// GPU timer. The maker's share is in this figure and taken back out by the pacer itself (fg_account.h): the budget is
+// the game's + the window step's.
 int64_t pace_gpu_ns(void) {
     uint64_t t[4];
     return vk_gpu_split_ns(t) ? (int64_t)(t[0] + t[1]) : -1;
@@ -356,8 +374,8 @@ static Sub *sub(void) {
             uint64_t t[3];
             uint32_t nq = s->ts_win ? 3 : 2;
             if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)cur_sub * 3, nq, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-                gpu_timer_add(t, s->ts_skip, s->ts_win);
-            s->ts = s->ts_skip = s->ts_win = false;
+                gpu_timer_add(t, s->ts_skip, s->ts_win, s->ts_fg);
+            s->ts = s->ts_skip = s->ts_win = s->ts_fg = false;
         }
         rec_reset_pools(cur_sub);  // (its sets went with the submission; the recorder resets in order)
         pthread_mutex_lock(&seq_lock);
@@ -412,6 +430,19 @@ void vk_gpu_timer_window_start(void) {
     if (!s->ts || s->ts_win) return;
     rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, prof_qp, (uint32_t)cur_sub * 3 + 2);
     s->ts_win = true;
+}
+
+// A command buffer for a frame maker's GPU work (plan todo 14): the submission it becomes is marked as frame
+// generation's, so the GPU timer counts its ns to the maker's share (fg_account.h) - not the game's own and not the
+// window step's. The game's work in flight is closed into a submission of its own first: a submission's timestamps
+// cover it whole, so the maker's dispatches (frameinterp_generate, an NGX feature) cannot share one with the game's.
+// Close it with vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE). Work a maker submits outside the
+// recorder (the presenter's window-image copies) writes no timestamps: it is uncounted, and so excluded the same way.
+VkCommandBuffer vk_framegen_cmd(void) {
+    vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    Sub *s = sub();  // (may retire the slot taken up: its flags were read and cleared there)
+    s->ts_fg = true;
+    return vk_cmd();
 }
 
 VkCommandBuffer vk_upload_cmd(void) {
@@ -1217,11 +1248,12 @@ const char *renderer_stats(void) {
             double nf = prof_wframes ? (double)prof_wframes : 1, np = dw[3] ? (double)dw[3] : 1;
             double gap = ((double)prof_span - (double)prof_gpu - (double)prof_win) / nf / 1e6;
             n = strlen(stats_text);
-            snprintf(stats_text + n, sizeof stats_text - n, " | gpu/frame game %.1f window %.1f span %.1f gap %.1f ms (%llu frames)"
+            snprintf(stats_text + n, sizeof stats_text - n, " | gpu/frame game %.1f window %.1f fg %.1f ms (%u made), span %.1f gap %.1f ms (%llu frames)"
                      " | cpu wait/frame slot %.1f acquire %.1f present %.1f ms",
-                     prof_gpu / nf / 1e6, prof_win / nf / 1e6, prof_span / nf / 1e6, prof_wframes ? gap : 0.0,
+                     prof_gpu / nf / 1e6, prof_win / nf / 1e6, prof_fg / nf / 1e6, fg_frame_made(), prof_span / nf / 1e6,
+                     prof_wframes ? gap : 0.0,
                      (unsigned long long)prof_wframes, dw[0] / np / 1e6, dw[1] / np / 1e6, dw[2] / np / 1e6);
-            prof_win = prof_span = prof_wframes = 0;
+            prof_win = prof_span = prof_wframes = prof_fg = 0;
         }
         pthread_mutex_lock(&wait_tab_lock);
         for (int i = 0; i < 12 && wait_tab[i].why; i++) {

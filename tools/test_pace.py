@@ -12,8 +12,8 @@ verbose = '-v' in sys.argv
 with tempfile.TemporaryDirectory() as directory:
     exe = Path(directory) / ('pace-test.exe' if os.name == 'nt' else 'pace-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
-                   ['-std=gnu11', '-O1', '-DPACE_TEST', '-Iruntime', 'runtime/nvn/pace.c', 'tools/test_pace.c', '-lm',
-                    '-o', str(exe)], cwd=ROOT, check=True)
+                   ['-std=gnu11', '-O1', '-DPACE_TEST', '-Iruntime', 'runtime/nvn/pace.c', 'runtime/nvn/fg_account.c',
+                    'tools/test_pace.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     n = int(subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout)
     failed = 0
     for i in range(n):

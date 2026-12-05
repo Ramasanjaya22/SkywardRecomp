@@ -20,6 +20,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "gpu_caps.h"
+#include "fg_account.h"
 #include "output_scale.h"
 
 #define MAX_TEX 16384.0
@@ -59,6 +60,8 @@
 // time that fails or is undone within 30 s), and starts over when W changes (another upscaler / anti-aliasing / window
 // size). Frames that don't wait (mailbox: a frame every G + W) keep going down to the floor: there every step down is
 // a faster frame. tools/test_dynres.py: the controller against a simulated GPU (the UHD 770 cases).
+// Frame generation's GPU work (the maker's submissions, in the backend's game figure) is taken out before any of this:
+// it is not the game's cost, and no budget here was raised for it (plan todo 14; fg_account.h).
 #define DYN_N 30            // frames per decision (~half a second)
 #define DYN_FLOOR_LINES 540.0     // the floor: at least this many render lines...
 #define DYN_FLOOR_SHARE (1.0 / 3)  // ... and at least this share of the Match display's
@@ -154,12 +157,17 @@ static void dyn_window_changed(double now, double from, double to) {
 
 static DynSplit g_split;  // sums since the last decision
 static int g_split_n;
+static double g_fg_sum;  // (with it) the frame maker's GPU ms: in the backend's game figure, shown apart
 void output_scale_note_split(const DynSplit *d) {
-    if (g_split_n >= 600) { memset(&g_split, 0, sizeof g_split); g_split_n = 0; }  // (not deciding: Dynamic is off)
+    if (g_split_n >= 600) { memset(&g_split, 0, sizeof g_split); g_split_n = 0, g_fg_sum = 0; }  // (not deciding: Dynamic is off)
     g_split.game += d->game; g_split.win += d->win; g_split.span += d->span; g_split.frames += d->frames;
     g_split.w_slot += d->w_slot; g_split.w_acquire += d->w_acquire; g_split.w_present += d->w_present; g_split.w_other += d->w_other;
     g_split.win_counted = d->win_counted;
     g_split_n++;
+    static uint64_t last_fg;  // (fg_account.h: the maker's share of the game figure d->game carries)
+    uint64_t fg_now = fg_gpu_ns();
+    g_fg_sum += fg_now > last_fg ? (fg_now - last_fg) / 1e6 : 0;
+    last_fg = fg_now;
 }
 
 static double g_sum_ms;  // (Metal) spans summed since the last decision
@@ -176,9 +184,17 @@ static int cmp_double(const void *a, const void *b) {
 
 // game_ms: the game's GPU time of the last frame (< 0: unknown); win_ms: the window step's (< 0: unknown / not counted)
 static void dyn_update(double now, double game_ms, double win_ms, double lines) {
+    // Frame generation's share (fg_account.h) is in the backend's game figure; it is not the game's cost (plan todo 14:
+    // the maker's work and the made frames it shows run in the display's headroom), so it is taken out before anything
+    // measures G. The two counts are read a moment apart: a skew frame can dip under zero, and the average settles it.
+    static uint64_t last_fg;
+    uint64_t fg_now = fg_gpu_ns();
+    double fg_ms = fg_now > last_fg ? (fg_now - last_fg) / 1e6 : 0;
+    last_fg = fg_now;
     static int no_gpu = -1;
     if (no_gpu < 0) no_gpu = getenv("LARECOMP_DYN_NO_GPU") && atoi(getenv("LARECOMP_DYN_NO_GPU"));
     if (no_gpu) game_ms = -1;
+    if (game_ms >= 0) game_ms = game_ms > fg_ms ? game_ms - fg_ms : 0;
     static double prev_lines;
     if (prev_lines > 0 && fabs(lines - prev_lines) > 0.5) dyn_window_changed(now, prev_lines, lines);
     prev_lines = lines;
@@ -390,12 +406,13 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         g_floor_g *= G / g_ref_g, g_ref_pending = true;
     if (g_dyn != prev || log) {
         if (g_dyn != prev) g_dyn_cool_until = now + 1.0;
-        char split[320] = "";
+        char split[352] = "";
         if (g_split_n) {  // (Vulkan) per frame: GPU by part, and where the CPU waited
             double n = g_split_n, nf = g_split.frames > 0 ? g_split.frames : n;
-            snprintf(split, sizeof split, "; per frame: gpu game %.1f + window %.1f%s, span %.1f, gap %.1f ms; cpu waits slot %.1f acquire %.1f "
-                     "present %.1f other %.1f ms", g_split.game / n, g_split.win / n, g_split.win_counted ? "" : " (not counted)",
-                     g_split.span / nf, g_split.span / nf - (g_split.game + g_split.win) / n, g_split.w_slot / n, g_split.w_acquire / n,
+            snprintf(split, sizeof split, "; per frame: gpu game %.1f + window %.1f%s, fg %.1f, span %.1f, gap %.1f ms; cpu waits slot %.1f acquire %.1f "
+                     "present %.1f other %.1f ms", fmax(0.0, (g_split.game - g_fg_sum) / n), g_split.win / n,
+                     g_split.win_counted ? "" : " (not counted)", g_fg_sum / n, g_split.span / nf,
+                     g_split.span / nf - (g_split.game + g_split.win) / n, g_split.w_slot / n, g_split.w_acquire / n,
                      g_split.w_present / n, g_split.w_other / n);
         }
         if (sum_ms >= 0) snprintf(split, sizeof split, "; spans summed %.1f ms", sum_ms);
@@ -406,7 +423,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
             budget, hold, fmax(0, g_dyn_raise_at - now), split);
     }
     memset(&g_split, 0, sizeof g_split);
-    g_split_n = 0;
+    g_split_n = 0, g_fg_sum = 0;
 }
 
 double output_scale_dynamic_factor(void) { return g_dyn; }

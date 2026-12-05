@@ -11,6 +11,7 @@
 
 #include "../runtime/settings.h"
 #include "../runtime/nvn/output_scale.h"
+#include "../runtime/nvn/fg_account.h"
 
 Settings g_settings = {.res_mode = RES_DYNAMIC};
 bool g_gpu_integrated = true;
@@ -33,6 +34,7 @@ typedef struct {
     double clock_slow;  // > 0: the GPU clocks down while mostly idle (an iGPU): its times x up to this, at under 60% busy
     double resize_at, lines2;  // > 0: the window's height becomes lines2 then (fullscreen <-> windowed): G's scaling part
                                // and W follow the window's area
+    double fg;                 // frame generation's GPU ms a frame (noted apart, fg_account.h: plan todo 14 - never G)
 } Case;
 
 typedef struct {
@@ -66,7 +68,9 @@ static Result run(const Case *c) {
         double lines0 = c->lines > 0 ? c->lines : 2160;
         bool resized = c->resize_at > 0 && now > c->resize_at;
         double lines = resized ? c->lines2 : lines0, area = (lines / lines0) * (lines / lines0);
-        output_scale(lines * 16 / 9, lines, false, now, g_prev, w_prev, &o);
+        if (c->fg > 0) fg_gpu_note((uint64_t)(c->fg * 1e6));  // (the maker's share, taken back out by output_scale.c)
+        // (the backend's game figure counts the maker's submissions too: plan todo 14, fg_account.h)
+        output_scale(lines * 16 / 9, lines, false, now, g_prev < 0 ? -1 : g_prev + c->fg, w_prev, &o);
         f = output_scale_dynamic_factor();
         if (resized && f_after < 0 && now > c->resize_at + 1.5) f_after = f;
         if (f != last_f) {
@@ -186,6 +190,11 @@ int main(int argc, char **argv) {
         // 4K fullscreen at the floor (case 0) to a 1440-line window: the factor goes up to the same render height at
         // once (before: it stayed at 0.33 there for the raise wait, 720 lines of a 1440 window)
         {"4K at the floor to a 1440-line window at 90 s (fifo)", 4.1, 48.8, 0.9, 1, 0, 180, 0, 0, 0, 0, 0, 2160, 0, 90, 1440},
+        // plan todo 14: frame generation's GPU cost is not the game's. The fast GPU of case 7 at 4K with a maker adding
+        // 4 ms a frame - the backend's game figure reads 15 and the maker's share is taken out (fg_account.h): the factor
+        // stays at 1.00. The next case: the same 4 ms in the game's own share (G 15 + W 1), and it steps down.
+        {"fast GPU, 4K, frame generation +4 ms (G 11 + W 1 + fg 4, fifo)", 2, 9, 1, 1, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4},
+        {"fast GPU, 4K, the same 4 ms in the game's share (G 15 + W 1, fifo)", 6, 9, 1, 1, 0, 60},
     };
     int n = sizeof cases / sizeof *cases;
     if (argc < 2) { printf("%d\n", n); return 0; }
@@ -223,6 +232,8 @@ int main(int argc, char **argv) {
     case 21: check(r.f_after <= 0.4 && r.slow_after <= 3 && r.fps_end > 58 && r.downs_after == 0,
                    "1080p window to 4K: the same render height, still 60"); break;
     case 22: check(r.f_after >= 0.5 && r.fps_end > 58, "4K floor to a 1440 window: the same render height at once"); break;
+    case 23: check(r.f_end == 1.0 && r.fps_end > 58 && r.changes_last60 == 0, "frame generation's cost excluded: full resolution"); break;
+    case 24: check(r.f_end < 0.95 && r.fps_end > 58 && r.changes_last60 <= 2, "the same cost in the game's share: steps down"); break;
     }
     // a hold is real: the frames come at least at the rate it says
     if (r.hold_end > 0) check(r.fps_end >= 0.95 * r.hold_end, "the held frame rate is met");
