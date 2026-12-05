@@ -604,8 +604,7 @@ static void tab_display(void) {
                      "display's refresh; Fixed asks for a set number, which the maker may cap.", maker);
             // Camera motion is captured only for a temporal upscaler, so with bilinear/FSR 1 there is nothing to
             // interpolate and the row would look broken. Say so instead of silently doing nothing.
-            int up = g_settings.upscaler;
-            if (!(up == UPSCALE_FSR || up == UPSCALE_DLSS || up == UPSCALE_DLAA || up == UPSCALE_FSR_AA)) {
+            if (!gpu_caps_selected_temporal()) {
                 size_t l = strlen(d);
                 snprintf(d + l, sizeof d - l, " Needs a temporal upscaler (FSR 3.1, DLSS, DLAA or FSR Native AA) "
                          "for the motion it works from.");
