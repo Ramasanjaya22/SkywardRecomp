@@ -70,6 +70,22 @@ jobs:
         run: DEPS="/opt/sdl3" python3 tools/test_save_backup.py
       - name: Dynamic resolution controller (simulated GPU)
         run: python3 tools/test_dynres.py
+      - name: Graphics capability table (pure C)
+        run: python3 tools/test_gpu_caps.py
+      - name: Present slot scheduler (pure C)
+        run: python3 tools/test_present_slots.py
+      - name: Frame presenter measure path (pure C)
+        run: python3 tools/test_present_measure.py
+      - name: FSR 3.1 frame interpolation pass wiring (pure C)
+        run: python3 tools/test_frameinterp.py
+      - name: Frame generation scheduler (pure C)
+        run: python3 tools/test_framegen_sched.py
+      - name: HUD draw census classifier (pure C)
+        run: python3 tools/test_hud_census.py
+      - name: Actor motion census classifier (pure C)
+        run: python3 tools/test_actor_census.py
+      - name: Documented hooks have code
+        run: python3 tools/test_docs_hooks.py
       - name: Window crop at the present (the game's own dynamic resolution)
         run: python3 tools/test_window_crop.py
       - name: Frame pacing (simulated frames, hitches and slow machines)
@@ -211,6 +227,22 @@ jobs:
         run: python3 tools/test_save_backup.py
       - name: Dynamic resolution controller (simulated GPU)
         run: python3 tools/test_dynres.py
+      - name: Graphics capability table (pure C)
+        run: python3 tools/test_gpu_caps.py
+      - name: Present slot scheduler (pure C)
+        run: python3 tools/test_present_slots.py
+      - name: Frame presenter measure path (pure C)
+        run: python3 tools/test_present_measure.py
+      - name: FSR 3.1 frame interpolation pass wiring (pure C)
+        run: python3 tools/test_frameinterp.py
+      - name: Frame generation scheduler (pure C)
+        run: python3 tools/test_framegen_sched.py
+      - name: HUD draw census classifier (pure C)
+        run: python3 tools/test_hud_census.py
+      - name: Actor motion census classifier (pure C)
+        run: python3 tools/test_actor_census.py
+      - name: Documented hooks have code
+        run: python3 tools/test_docs_hooks.py
       - name: Window crop at the present (the game's own dynamic resolution)
         run: python3 tools/test_window_crop.py
       - name: Frame pacing (simulated frames, hitches and slow machines)
