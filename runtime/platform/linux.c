@@ -218,6 +218,12 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) {
     if (mmap((void *)(uintptr_t)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED,
              -1, 0) != (void *)(uintptr_t)lo)
         return false;
+    if (g_soft_state && lo < g_soft_hi && hi > g_soft_lo) {
+        uint64_t a = lo < g_soft_lo ? g_soft_lo : lo, b = hi > g_soft_hi ? g_soft_hi : hi;
+        uint64_t first = (a - g_soft_lo) / SOFT_PAGE, count = (b - a) / SOFT_PAGE;
+        memset((void *)(g_soft_state + first), 0, count);
+        memset((void *)(g_soft_written + first), 0, count);
+    }
     if (g_uffd >= 0 && !wt_register(lo, hi)) wt_off("register after reset");
     return true;
 }
