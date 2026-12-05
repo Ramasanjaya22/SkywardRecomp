@@ -162,3 +162,4 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
+uint64_t vk_device_local_budget(void);  // device.c: three quarters of the device-local budget, 0 if unknown

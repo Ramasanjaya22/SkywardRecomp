@@ -80,6 +80,24 @@ static bool whole_import_fits(bool budget_ext, bool *probe) {
     return false;
 }
 
+// reshade budget: begin
+// What ReShade's preset picture may allocate (reshade/fx_runtime.cpp): three quarters of the device-local heaps'
+// driver budget (VK_EXT_memory_budget) or size - the game and its own transient data live in the same heap.
+uint64_t vk_device_local_budget(void) {
+    static uint64_t cached;
+    if (cached) return cached;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT bp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bp};
+    vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &mp2);
+    const VkPhysicalDeviceMemoryProperties *mp = &mp2.memoryProperties;
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++)
+        if (mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            total += bp.heapBudget[i] && bp.heapBudget[i] < mp->memoryHeaps[i].size ? bp.heapBudget[i] : mp->memoryHeaps[i].size;
+    return cached = total - total / 4;
+}
+// reshade budget: end
+
 // Whether the guest heap will be imported chunk by chunk (exec.c gmem_lazy): on a GPU whose storage buffers can't
 // span the heap (maxStorageBufferRange < HEAP_MAX: Intel, 1 GB); where the system memory heap or its budget can't hold
 // one import of the whole heap (whole_import_fits: 8 GB laptops, issue #205); and on RADV when the dma-buf heap

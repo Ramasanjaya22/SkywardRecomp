@@ -460,9 +460,16 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
     const reshadefx::annotation* source = nullptr;
     for (const auto& annotation : tex.annotations)
         if (annotation.name == "source") source = &annotation;
-    const auto bytes = size_t(tex.width) * tex.height *
-                       (format == hdr_format ? 8 : format == VK_FORMAT_R16G16_SFLOAT ? 4 : format == VK_FORMAT_R16_SFLOAT ? 2 : 4);
-    if (p.resources.size() >= 64 || p.resource_bytes + bytes > 6144ull * 1024 * 1024) {
+    const size_t bpp = format == hdr_format ? 8 : format == VK_FORMAT_R16G16_SFLOAT ? 4 : format == VK_FORMAT_R16_SFLOAT ? 2 : 4;
+    size_t bytes = 0;
+    for (uint32_t level = 0; level < tex.levels; level++)  // the resource holds every level
+        bytes += size_t(std::max(tex.width >> level, 1u)) * std::max(tex.height >> level, 1u) * bpp;
+    // The picture shares the device-local heap with the game: three quarters of it, or 6144 MB if the query failed.
+    static const uint64_t budget = [] {
+        const uint64_t b = vk_device_local_budget();
+        return b ? b : 6144ull << 20;
+    }();
+    if (p.resources.size() >= 64 || p.resource_bytes + bytes > budget) {
         error = "ReShade resources exceed the preset limit";
         return nullptr;
     }
