@@ -29,6 +29,7 @@
 #include "fsr.h"
 #include "dlss.h"
 #include "hud_census.h"
+#include "actor_census.h"
 #include "reshade/fx_c.h"
 #include "../../settings.h"
 
@@ -2016,6 +2017,129 @@ static void hud_census_present(void) {
     hud_ndraws = 0;
     hud_capture_draw = false;
     hud_pre_copied = false;
+}
+
+// ================================================================== dynamic-object draw census (Experiment C)
+// LARECOMP_ACTOR_CENSUS=1: every depth-tested world draw into the presented image (the draws motion_capture sees, the
+// last of which captures this frame's camera) is recorded with its pipeline family, the vertex-stage guest buffers the
+// shader reads and a digest of their first bytes. After 60 presented frames the pure classifier (actor_census.h) says
+// whether a stable family carries per-object data a motion pass could read (Longshot's dlss_actor: a skinned draw's
+// pose, this frame's and the frame before's) or whether only the camera's motion (motion_capture) is reachable. Off:
+// one cached int test per draw and nothing else; no rendering changes.
+static int actor_on = -1;
+static ActorCensusHistory *actor_hist;
+static ActorDraw *actor_ring, *actor_tail;  // (malloc'd with the history: 768 draws a frame, the last kept)
+static int actor_ndraws, actor_logged;
+static bool actor_closed;
+static int attr_kind(uint32_t fmt);  // (vertex formats, below: the skinned-draw attribute hint)
+static bool actor_census_on(void) {
+    if (actor_on < 0) {
+        const char *e = getenv("LARECOMP_ACTOR_CENSUS");
+        actor_on = e && atoi(e) != 0;
+        if (actor_on) {
+            actor_hist = calloc(1, sizeof *actor_hist);
+            actor_ring = calloc(ACTOR_CENSUS_MAX_DRAWS, sizeof *actor_ring);
+            actor_tail = calloc(ACTOR_CENSUS_MAX_DRAWS, sizeof *actor_tail);
+            LOG("[actor] census on: %d frames of depth-tested world draws are classified; the verdict is logged and written "
+                "to build/actor_census.txt\n", ACTOR_CENSUS_FRAMES);
+        }
+    }
+    return actor_on;
+}
+
+// The family table and the verdict: logged and written to build/actor_census.txt.
+static void actor_census_report(void) {
+    char name[ACTOR_CENSUS_NAME];
+    ActorFamily fam[8];
+    int nf = actor_census_families(actor_hist, fam, 8);
+    FILE *out = fopen("build/actor_census.txt", "w");
+    LOG("[actor] families: %d pipeline signatures in the last of %d frames (listing up to 8)\n", nf, actor_hist->frames);
+    if (out)
+        fprintf(out, "SkywardRecomp dynamic-object draw census: %d frames, the last frame's pipeline signatures\n",
+                actor_hist->frames);
+    for (int i = 0; i < nf; i++) {
+        actor_census_family_name(name, sizeof name, fam[i].vs, fam[i].fs);
+        LOG("[actor] family %d: %s cbuf %05x sbuf %04x ints %04x: %d/%d frames, %d draws in the last, %d total\n", i + 1,
+            name, fam[i].slot_mask, fam[i].ssbo_mask, fam[i].attr_ints, fam[i].frames_present, actor_hist->frames,
+            fam[i].draws_last, fam[i].draws_total);
+        if (out)
+            fprintf(out, "family %d: %s cbuf %05x sbuf %04x ints %04x: %d/%d frames, %d draws in the last, %d total\n",
+                    i + 1, name, fam[i].slot_mask, fam[i].ssbo_mask, fam[i].attr_ints, fam[i].frames_present,
+                    actor_hist->frames, fam[i].draws_last, fam[i].draws_total);
+    }
+    ActorCensusVerdict v = actor_census_classify(actor_hist);
+    LOG("[actor] verdict: %s (%s)\n", v.feasible ? "FEASIBLE" : "CAMERA-ONLY", v.why);
+    if (out) {
+        fprintf(out, "verdict: %s (%s)\n", v.feasible ? "FEASIBLE" : "CAMERA-ONLY", v.why);
+        fclose(out);
+        LOG("[actor] verdict written to build/actor_census.txt\n");
+    } else {
+        LOG("[actor] build/actor_census.txt could not be written (build/ missing?)\n");
+    }
+}
+
+// A draw that passed motion_capture's world predicate: its family and the buffers its vertex stage reads.
+static void actor_census_draw(const Prog *pr) {
+    int idx = actor_ndraws++;
+    ActorDraw *d = &actor_ring[idx % ACTOR_CENSUS_MAX_DRAWS];
+    memset(d, 0, sizeof *d);
+    d->vs = pr->code[0] ? pr->code[0] : pr->prep_vh;
+    d->fs = pr->code[1] ? pr->code[1] : pr->prep_fh;
+    d->slot_mask = pr->vi->cbuf_mask & ~7u;  // (guest uniform buffers: hardware cbuf 3..17)
+    d->ssbo_mask = pr->vi->ssbo_read;
+    for (int i = 0; i < st.nattrib && i < 16; i++)
+        if (attr_kind(st.attrib[i] & 0xFF)) d->attr_ints |= 1u << i;
+    for (int k = 3; k <= 17 && d->nslots < ACTOR_CENSUS_MAX_SLOTS; k++) {
+        if (!((pr->vi->cbuf_mask >> k) & 1)) continue;
+        Range r = st.ubuf[0][k - 3];
+        if (!r.addr || !r.size) continue;
+        ActorSlot *s = &d->slots[d->nslots++];
+        s->kind = ACTOR_SLOT_CBUF; s->index = k; s->size = r.size;
+        s->rows = actor_census_matrix_rows((const void *)(uintptr_t)r.addr, r.size);
+        s->digest = actor_census_slot_digest((const void *)(uintptr_t)r.addr, r.size);
+    }
+    for (int i = 0; i < 16 && d->nslots < ACTOR_CENSUS_MAX_SLOTS; i++) {
+        if (!((pr->vi->ssbo_read >> i) & 1)) continue;
+        Range r = st.sbuf[0][i];
+        if (!r.addr || !r.size) continue;
+        ActorSlot *s = &d->slots[d->nslots++];
+        s->kind = ACTOR_SLOT_SBUF; s->index = i; s->size = r.size;
+        s->rows = actor_census_matrix_rows((const void *)(uintptr_t)r.addr, r.size);
+        s->digest = actor_census_slot_digest((const void *)(uintptr_t)r.addr, r.size);
+    }
+    if (actor_logged < 96) {
+        extern uint64_t renderer_exec_frame(void);
+        LOG("[actor] frame %llu draw %d vs %llx fs %llx cbuf %05x sbuf %04x ints %04x",
+            (unsigned long long)(renderer_exec_frame() + 1), idx, (unsigned long long)d->vs, (unsigned long long)d->fs,
+            d->slot_mask, d->ssbo_mask, d->attr_ints);
+        for (int i = 0; i < d->nslots; i++)
+            LOG(" %s%d:%u/%ur/%016llx", d->slots[i].kind == ACTOR_SLOT_SBUF ? "sb" : "cb", d->slots[i].index,
+                d->slots[i].size, d->slots[i].rows, (unsigned long long)d->slots[i].digest);
+        LOG("\n");
+        if (++actor_logged == 96) LOG("[actor] per-draw logging stops at 96 draws this frame (recording continues)\n");
+    }
+    if (idx == ACTOR_CENSUS_MAX_DRAWS)
+        LOG("[actor] more than %d world draws this frame: the last %d are kept for the verdict\n", ACTOR_CENSUS_MAX_DRAWS,
+            ACTOR_CENSUS_MAX_DRAWS);
+}
+
+// Per present: close the frame's census and, at 60 frames, log and write the run's verdict.
+static void actor_census_present(void) {
+    if (!actor_census_on() || !actor_hist) return;
+    if (actor_ndraws > 0 && actor_hist->frames < ACTOR_CENSUS_FRAMES) {
+        int m = actor_ndraws < ACTOR_CENSUS_MAX_DRAWS ? actor_ndraws : ACTOR_CENSUS_MAX_DRAWS;
+        for (int i = 0; i < m; i++) actor_tail[i] = actor_ring[(actor_ndraws - m + i) % ACTOR_CENSUS_MAX_DRAWS];
+        actor_census_history_add(actor_hist, actor_tail, actor_ndraws);
+        if (actor_hist->frames == 1 || actor_hist->frames % 10 == 0)
+            LOG("[actor] census: %d/%d frames, this frame %d world draws\n", actor_hist->frames, ACTOR_CENSUS_FRAMES,
+                actor_ndraws);
+        if (!actor_closed && actor_hist->frames >= ACTOR_CENSUS_FRAMES) {
+            actor_closed = true;
+            actor_census_report();
+        }
+    }
+    actor_ndraws = 0;
+    actor_logged = 0;
 }
 
 // (render thread) a draw or dispatch skipped for a program that did not translate
@@ -6332,10 +6456,12 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         set_viewport(vx, vy, vw, vh, zn, zf);
         // motion: a depth-tested, depth-writing draw into the presented image (the world's), with the scene camera
-        if ((motion_on() || hud_census_on()) && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
-            st.rt.color[0]->backend && renderer_texture_presented(st.rt.color[0]) && st.ubuf[0][5].addr && st.ubuf[0][5].size >= 320)
+        if ((motion_on() || hud_census_on() || actor_census_on()) && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
+            st.rt.color[0]->backend && renderer_texture_presented(st.rt.color[0]) && st.ubuf[0][5].addr && st.ubuf[0][5].size >= 320) {
             motion_capture((const float *)(uintptr_t)st.ubuf[0][5].addr, vx, vy, vw, vh, zn, zf, st.rt.color[0]->backend,
                            st.rt.depth->backend);
+            if (actor_census_on()) actor_census_draw(pr);
+        }
         if (g_debug_frame) {
             VkRect2D sr = scissor_rect();
             LOG("[draw]   vp %.2f %.2f %.2f %.2f (stretch %.3f, fs hash %016llx) scissor %d %d %u %u | guest sc %d %d %d %d | pass %ux%u s %.4f %.4f\n",
@@ -7697,6 +7823,7 @@ static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
     hud_census_present();
+    actor_census_present();
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     // Dynamic: the image occupies the top-left part of the texture; FSR maps that part to its whole output, otherwise
     // the present samples the part
