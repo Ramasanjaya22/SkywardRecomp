@@ -937,9 +937,12 @@ void generate_mips(VkCommandBuffer cmd, Image& image) {
 // stay mapped and are rewritten here before the passes are recorded.
 void update_sources(Program& p) {
     static uint64_t frame;
-    static const auto start = std::chrono::steady_clock::now();
+    static auto last = std::chrono::steady_clock::now();
     static std::mt19937 rng;
-    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    // ReShade's "frametime" is the last frame's duration in milliseconds (REFERENCE.md), not time since start.
+    const auto now = std::chrono::steady_clock::now();
+    const auto frame_ms = std::chrono::duration<double, std::milli>(now - last).count();
+    last = now;
     ++frame;
     for (auto& block : p.uniform_blocks) {
         if (block.sources.empty()) continue;
@@ -948,8 +951,8 @@ void update_sources(Program& p) {
             auto write = [&](auto value) { std::memcpy(bytes + source.offset, &value, 4); };
             switch (source.kind) {
             case SourceKind::frametime:
-                if (source.is_float) write(static_cast<float>(seconds));
-                else write(static_cast<int32_t>(seconds));
+                if (source.is_float) write(static_cast<float>(frame_ms));
+                else write(static_cast<int32_t>(frame_ms));
                 break;
             case SourceKind::framecount:
                 if (source.is_float) write(static_cast<float>(frame));
