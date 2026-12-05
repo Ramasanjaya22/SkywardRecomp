@@ -150,7 +150,7 @@ void settings_resolve_defaults(bool integrated) {
     if (g_settings.upscaler_auto) g_settings.upscaler = g_default_upscaler;
     if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
     LOG("[settings] %s GPU: upscaler %s (%s), resolution %s (%s), anti-aliasing %s\n", integrated ? "integrated" : "discrete / other",
-        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" : "metalfx",
+        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" : g_settings.upscaler == UPSCALE_FSR_AA ? "fsr_aa" : g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" : "metalfx",
         g_settings.upscaler_auto ? "default" : "chosen", res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
@@ -275,7 +275,8 @@ void settings_load(void) {
             g_settings.upscaler_auto = !strcmp(val, "auto");
             if (!g_settings.upscaler_auto) g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR
                 : !strcmp(val, "fsr") ? UPSCALE_FSR : !strcmp(val, "fsr1") ? UPSCALE_FSR1
-                : !strcmp(val, "dlss") ? UPSCALE_DLSS : !strcmp(val, "dlaa") ? UPSCALE_DLAA : UPSCALE_SHARP;
+                : !strcmp(val, "dlss") ? UPSCALE_DLSS : !strcmp(val, "dlaa") ? UPSCALE_DLAA
+                : !strcmp(val, "fsr_aa") ? UPSCALE_FSR_AA : UPSCALE_SHARP;
             else g_settings.upscaler = g_default_upscaler;
         }
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
@@ -438,7 +439,8 @@ void settings_save(void) {
     fprintf(f, "lod_bias = %.2f\n", g_settings.lod_bias);
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
                                    g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" :
-                                   g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" : "bilinear");
+                                   g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" :
+                                   g_settings.upscaler == UPSCALE_FSR_AA ? "fsr_aa" : "bilinear");
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpen = %d\n", g_settings.sharpen);
     fprintf(f, "shadows = %s\n", g_settings.shadow_quality == SHADOW_HIGH ? "high" : "default");

@@ -469,7 +469,7 @@ static void tab_display(void) {
     }
     // (Free camera and ZR sword rows live on the Controls tab: rows are grouped by topic, SKY-13)
 
-    opt_section("Resolution and upscaling");
+    opt_section("Upscaling");
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (1x-2x only: 3x/4x render targets are not optimised yet - 4x ran out of GPU memory and broke the picture for players; 0.8.5 hides them)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-2x; user 2026-10-11)
@@ -477,6 +477,8 @@ static void tab_display(void) {
     static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, 2};
     enum { RES_MATCH_AT = 3 };
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
+    bool native_aa = g_settings.upscaler == UPSCALE_DLAA || g_settings.upscaler == UPSCALE_FSR_AA;
+    if (native_aa) opt_disable_next("Renders at the display's size while Native AA is on.");
     {
         int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
         for (int i = 0; i < NRES; i++) {
@@ -503,8 +505,7 @@ static void tab_display(void) {
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
         static const char *ups[] = {"Bilinear", "AMD FSR 1"};
-        bool temporal = g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_DLSS ||
-                        g_settings.upscaler == UPSCALE_DLAA;
+        bool temporal = native_aa || g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_DLSS;
         const char *ud = temporal
             ? "How the image is scaled up to the window when it renders at a lower resolution. A temporal upscaler is on "
               "below; turn it off to choose this one."
@@ -552,8 +553,26 @@ static void tab_display(void) {
             g_settings.upscaler = on ? UPSCALE_DLSS : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
-        on = up == UPSCALE_DLAA;
-        snprintf(d, sizeof d, "DLSS's anti-aliasing at full size, without scaling the image.");
+    }
+#endif
+    {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader
+        static const char *sh[] = {"Off", "On"};
+        int v = g_settings.sharpen ? 1 : 0;
+        if (opt_choice("Sharpening", &v, sh, 2, 0, "Contrast-adaptive sharpening of the final image (RCAS)."))
+            g_settings.sharpen = v != 0;
+    }
+    opt_section("Anti-aliasing");
+    static const char *aa[] = {"Off", "SMAA"};
+    opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
+               "Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
+               "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
+#ifndef __APPLE__
+    {   // Native AA: the temporal engines at the display's size (the Internal resolution row is locked while one is on)
+        int up = g_settings.upscaler;
+        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
+        char d[512];
+        bool on = up == UPSCALE_DLAA;
+        snprintf(d, sizeof d, "NVIDIA's DLSS at the display's size: its anti-aliasing without scaling the image.");
         if (!dlss_ok) {
             size_t l = strlen(d);
             snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
@@ -563,19 +582,21 @@ static void tab_display(void) {
             g_settings.upscaler = on ? UPSCALE_DLAA : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
+        on = up == UPSCALE_FSR_AA;
+        snprintf(d, sizeof d, "AMD's FSR at the display's size: its temporal anti-aliasing without scaling the image.");
+        if (!fsr_ok) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", fsr_why_text(fsr_why()));
+            opt_disable_next();
+        }
+        if (opt_toggle("AMD FSR Native AA", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_FSR_AA : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
     }
 #endif
-    {   // RCAS is already FSR 1's sharpening pass: expose it without adding a second sharpen shader
-        static const char *sh[] = {"Off", "On"};
-        int v = g_settings.sharpen ? 1 : 0;
-        if (opt_choice("Sharpening", &v, sh, 2, 0, "Contrast-adaptive sharpening of the final image (RCAS)."))
-            g_settings.sharpen = v != 0;
-    }
-    static const char *aa[] = {"Off", "SMAA"};
+
     opt_section("Image quality");
-    opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
-               "Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
-               "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
     static const char *shadows[] = {"Default", "High"};
     opt_choice("Shadows", &g_settings.shadow_quality, shadows, 2, SHADOW_DEFAULT,
                "The shadows that objects and characters cast. High draws them at twice the Switch's resolution, so their "

@@ -471,6 +471,9 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
     int mode = g_settings.res_mode;
+    // Native AA runs at the display's size, as Longshot's full_scale engines do: the saved resolution is kept for when it
+    // is turned off, and the menu locks the row while it is on.
+    if (g_settings.upscaler == UPSCALE_FSR_AA || g_settings.upscaler == UPSCALE_DLAA) mode = RES_MATCH;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
     static int p_mode = -1, p_ups, p_aa;

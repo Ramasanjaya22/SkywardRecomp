@@ -1730,7 +1730,7 @@ static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *colo
 // DEPTH still grades then. The present does not consume it: a re-present of the same picture grades it again.
 static bool reshade_depth_fresh;
 static uint64_t reshade_depth_seq;  // the submission that captured it (reshade_depth_in_window: one frame of latency)
-static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
+static bool fsr_wanted(void) { return (g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_FSR_AA) && fsr_available(); }
 // Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
 // (Vulkan: motion_capture and cbuf_info).
 static bool temporal_wanted(void) {
@@ -7197,13 +7197,16 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
                      mot_cap.depth->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                      mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
                     !mot_cap.minus_one;
-    bool temporal_ok = g_settings.upscaler == UPSCALE_FSR && upscale && fsr_available() && depth_ok;
+    // FSR's Native AA (UPSCALE_FSR_AA) runs the same engine at the display's size, as DLAA does.
+    bool fsr_native_aa = g_settings.upscaler == UPSCALE_FSR_AA;
+    bool temporal_ok = (g_settings.upscaler == UPSCALE_FSR || fsr_native_aa) && (upscale || fsr_native_aa) &&
+                       fsr_available() && depth_ok;
     // DLSS / DLAA: NVIDIA's chain over the same inputs (DLAA runs at the output size, so no upscale is needed).
     bool dlss_want = (g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available() &&
                      depth_ok && (upscale || g_settings.upscaler == UPSCALE_DLAA);
     bool temporal_fsr = temporal_ok || dlss_want;
     bool fsr = upscale && (g_settings.upscaler == UPSCALE_FSR1 ||
-                           (g_settings.upscaler == UPSCALE_FSR && !temporal_ok));
+                           ((g_settings.upscaler == UPSCALE_FSR || fsr_native_aa) && !temporal_ok));
     bool sharp = g_settings.sharpen && !fsr && !temporal_fsr;  // FSR 1 already sharpened its own output
     bool mot = motion_on();  // (the motion pass runs after the suspend, below)
     bool frame_has_jitter = mot_cap.has_jitter;

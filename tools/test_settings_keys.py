@@ -43,7 +43,7 @@ FROZEN_KEYS = (
 FROZEN_VALUES = {
     "aspect": ("original", "unlocked"),
     "fps": ("unlocked", "auto"),
-    "upscaler": ("auto", "metalfx", "fsr1", "bilinear"),
+    "upscaler": ("auto", "metalfx", "fsr1", "bilinear", "fsr_aa"),
     "antialias": ("smaa", "off"),
     "shadows": ("high", "default"),
     "ambient_occlusion": ("high", "off", "switch"),
