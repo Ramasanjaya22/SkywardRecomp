@@ -18,7 +18,10 @@
         { "name": "NSP", "size": 7595031292, "crc32": "0d5d486c" }
       ]
     },
-    { "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp/.xci", "role": "key", "shared": "switch.prod-keys" }
+    {
+      "id": "keys", "label": "Your Switch's prod.keys, to open the .nsp/.xci", "role": "key",
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
+    }
   ],
   "prepare": {
     "program": ["skywardrecomp.exe", "SkywardRecomp.AppImage"],
