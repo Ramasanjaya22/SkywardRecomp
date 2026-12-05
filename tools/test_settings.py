@@ -233,4 +233,29 @@ with tempfile.TemporaryDirectory() as directory:
             assert line + '\n' in saved, (lines, saved)
         count += 1
 
+    # Frame generation (Off / Auto / 2..8 fixed multiplier) and the latency axis migrated from the old anti_lag
+    # bool (1 = Anti-Lag 2, 0 = Off). >8 clamps to 8; a non-number reads as Off; a legacy file keeps its meaning.
+    for lines, framegen, latency, saved in [
+        (['framegen = 3', 'anti_lag = 1'], '3', '1',
+         ('framegen = 3', 'latency = anti_lag', 'anti_lag = 1')),
+        (['framegen = 9'], '8', '1', ('framegen = 8', 'latency = anti_lag')),
+        (['framegen = banana'], '0', '1', ('framegen = off', 'latency = anti_lag')),
+        (['framegen = 1'], '1', '1', ('framegen = auto',)),
+        (['framegen = auto'], '1', '1', ('framegen = auto',)),
+        (['framegen = 3x'], '3', '1', ('framegen = 3',)),
+        (['anti_lag = 1'], '0', '1', ('framegen = off', 'latency = anti_lag', 'anti_lag = 1')),
+        (['anti_lag = 0'], '0', '0', ('latency = off', 'anti_lag = 0')),
+        (['latency = reflex'], '0', '2', ('latency = reflex', 'anti_lag = 0')),
+        (['latency = anti_lag'], '0', '1', ('latency = anti_lag', 'anti_lag = 1')),
+        ([], '0', '1', ('framegen = off', 'latency = anti_lag', 'anti_lag = 1')),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'framegen', framegen, latency], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)),
+                       check=True, capture_output=True)
+        saved_text = ini.read_text()
+        for line in saved:
+            assert line + '\n' in saved_text, (lines, saved_text)
+        count += 1
+
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

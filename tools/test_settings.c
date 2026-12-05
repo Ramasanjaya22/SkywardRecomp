@@ -156,6 +156,13 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "framegen")) {  // the frame-generation axis and the migrated latency axis
+        settings_load();
+        assert(g_settings.framegen == atoi(argv[2]));
+        assert(g_settings.latency == atoi(argv[3]));
+        settings_save();  // rewrite for the Python check
+        return 0;
+    }
     assert(argc == 2);
     settings_load();
     assert(!g_settings.upscaler_auto);

@@ -18,6 +18,10 @@ enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /
 #define UPSCALE_SHARP UPSCALE_FSR1
 #endif
 enum { AA_OFF = 0, AA_SMAA = 1 };
+// The frame-generation axis: Off, Auto (a maker picks), or 2..8 made frames per real frame (one stored value)
+enum { FRAMEGEN_OFF = 0, FRAMEGEN_AUTO = 1, FRAMEGEN_MAX = 8 };
+// The latency axis: one stored value for whichever vendor engine the machine can run
+enum { LATENCY_OFF = 0, LATENCY_ANTI_LAG = 1, LATENCY_REFLEX = 2 };
 // the frame rate: the game's own 60 / 30 (Auto), or a target the game's timestep follows (runtime/hle/framepace.c)
 enum { FPS_AUTO = 0, FPS_30 = 30, FPS_60 = 60, FPS_90 = 90, FPS_120 = 120, FPS_UNLOCKED = -1 };
 enum { SHADOW_DEFAULT = 0, SHADOW_HIGH = 1 };  // the game's shadow map: the Switch's size or twice it (output_scale_shadow)
@@ -54,7 +58,9 @@ typedef struct {
     bool show_fps;
     bool vsync;              // Vulkan: FIFO present (waits for the display). Off: mailbox/immediate (SDL menu row, next launch)
     int fullscreen_monitor;  // 0 Auto: the window's current display; else the 1-based SDL display order
-    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch)
+    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch); the legacy key of the latency axis below
+    int latency;             // LATENCY_*: 0 Off, 1 AMD Anti-Lag 2, 2 NVIDIA Reflex (settings.c migrates anti_lag)
+    int framegen;            // FRAMEGEN_*: 0 Off, 1 Auto, 2..8 a fixed made-frames multiplier
     bool texpack;            // Vulkan: a pack in <data root>/textures replaces matching game textures (LARECOMP_TEXPACK=0/1, next launch)
     int texpack_max;         // its PNG size cap: 0 = full, 1024 or 2048 (LARECOMP_TEXPACK_MAX)
     int fps_target;      // FPS_*: the frame rate (Auto: the game's own choice)
