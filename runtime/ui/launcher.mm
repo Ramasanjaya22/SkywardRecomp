@@ -198,6 +198,12 @@ static void start_update_check() {
     }
 }
 
+// Started by RecompLauncher (RECOMPLAUNCHER=1): it installs and switches the game's versions itself, so no check, no row.
+static bool in_recomplauncher() {
+    const char *v = getenv("RECOMPLAUNCHER");
+    return v && !strcmp(v, "1");
+}
+
 // ------------------------------------------------------------------ game files
 static std::string g_root;  // extracted game: <root>/exefs, <root>/romfs
 static std::string g_setup_status;  // check_game_files(), shown on Home and the Game Files page
@@ -2558,13 +2564,15 @@ static void draw_status_checklist(const std::string &status, bool busy, float x0
                      : changed ? CHANGED_HINT : nullptr;
 
     const float lh = ImGui::GetTextLineHeightWithSpacing();
-    float h = 5 * lh;
+    const bool no_update_row = in_recomplauncher();  // (RecompLauncher handles updates: "Not checked" would read as a fault)
+    float h = (no_update_row ? 4 : 5) * lh;
     if (hint)
         h += ImGui::CalcTextSize(hint, nullptr, false, wrap_w).y + 2;
     ImGui::SetCursorPos(ImVec2(x0, bottom - h));
     ImGui::TextColored(status_check_color(head_level), "%s", headline);
 
     for (int i = 0; i < 4; ++i) {
+        if (i == 2 && no_update_row) continue;
         ImGui::SetCursorPosX(x0);
         const StatusCheckRow &row = rows[i];
         if (row.level == StatusCheckLevel::Ok) {
@@ -3223,7 +3231,7 @@ extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
     static bool update_checked;  // (once per launch, not again after a "Title screen" reboot)
-    if (!update_checked && !getenv("LARECOMP_NO_UPDATE_CHECK")) {
+    if (!update_checked && !getenv("LARECOMP_NO_UPDATE_CHECK") && !in_recomplauncher()) {
         update_checked = true;
         start_update_check();
     }
@@ -3630,7 +3638,7 @@ extern "C" void launcher_run(const char *root) {
                     page = SETTINGS;
                 }
                 if (link("Mods", true)) menu_tabs_focus_tab(11), page = SETTINGS;
-                {
+                if (!in_recomplauncher()) {
                     pthread_mutex_lock(&g_update_lock);
                     std::string upd = g_update_tag;
                     int us = g_update_state;
