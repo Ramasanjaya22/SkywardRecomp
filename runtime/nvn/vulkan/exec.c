@@ -26,6 +26,7 @@
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../temporal.h"
+#include "../gpu_caps.h"
 #include "fsr.h"
 #include "dlss.h"
 #include "hud_census.h"
@@ -1253,6 +1254,32 @@ static void st_defaults(void) {
     for (int i = 0; i < 8; i++) { st.blend[i][1] = 2; st.blend[i][2] = 1; st.blend[i][3] = 2; st.blend[i][4] = 1; st.blend[i][5] = 1; st.blend[i][6] = 1; }
 }
 
+// The probes answer in their own vendor words (fsr_why / dlss_why); the table and the menu speak one vocabulary.
+static GpuWhy gpu_why_of_fsr(FsrWhy why) {
+    switch (why) {
+    case FSR_OK: return GPU_WHY_OK;
+    case FSR_SWITCH_OFF: return GPU_WHY_SWITCH_OFF;
+    case FSR_NO_DLL: return GPU_WHY_NO_RUNTIME;
+    case FSR_NO_ENTRYPOINTS: return GPU_WHY_BAD_RUNTIME;
+    case FSR_NO_EXTENSION: return GPU_WHY_NO_EXTENSION;
+    case FSR_UNSUPPORTED_GPU: return GPU_WHY_NEEDS_GPU;
+    case FSR_NO_DEPTH: return GPU_WHY_NO_EXTENSION;  // (no build reports it at init; fsr_set_frame checks the depth)
+    default: return GPU_WHY_NOT_CHECKED;
+    }
+}
+
+static GpuWhy gpu_why_of_dlss(DlssWhy why) {
+    switch (why) {
+    case DLSS_OK: return GPU_WHY_OK;
+    case DLSS_SWITCH_OFF: return GPU_WHY_SWITCH_OFF;
+    case DLSS_NO_SDK: return GPU_WHY_NOT_BUILT;
+    case DLSS_NO_RUNTIME: return GPU_WHY_NO_RUNTIME;
+    case DLSS_NEEDS_RTX:
+    case DLSS_NEEDS_DRIVER: return GPU_WHY_NEEDS_GPU;
+    default: return GPU_WHY_NOT_CHECKED;
+    }
+}
+
 static VkPipeline pipe_resolve(void *obj, bool wait);
 void vk_exec_init(void) {
     prof = getenv("LARECOMP_VK_PROF") != NULL;
@@ -1283,6 +1310,22 @@ void vk_exec_init(void) {
     rec_init(prof != 0);
     fsr_init(g_vk.dev, g_vk.phys);  // optional AMD DLLs: probe once, before the menu opens
     dlss_init(g_vk.inst, g_vk.dev, g_vk.phys);  // optional NVIDIA DLSS (NGX SDK build + runtime + RTX)
+    // Publish the probes into the capability table: the selector, the menu and the kept-value log read one answer per
+    // engine. Native AA runs the same engine as its base row, so the two share the device's answer.
+    FsrWhy fsr_state = fsr_why();
+    DlssWhy dlss_state = dlss_why();
+    gpu_caps_set_available(GPU_ENGINE_FSR, fsr_state == FSR_OK, gpu_why_of_fsr(fsr_state));
+    gpu_caps_set_available(GPU_ENGINE_FSR_AA, fsr_state == FSR_OK, gpu_why_of_fsr(fsr_state));
+    gpu_caps_set_available(GPU_ENGINE_DLSS, dlss_state == DLSS_OK, gpu_why_of_dlss(dlss_state));
+    gpu_caps_set_available(GPU_ENGINE_DLAA, dlss_state == DLSS_OK, gpu_why_of_dlss(dlss_state));
+    // A saved engine this device cannot run keeps its stored value (the menu shows it with the reason, the renderer
+    // falls back to the plain path): say it once, so a missing runtime is diagnosable from the log, not only the menu.
+    static bool kept_logged;
+    GpuEngine selected = gpu_caps_selected();
+    if (!kept_logged && !gpu_caps_available(selected)) {
+        kept_logged = true;
+        LOG("[settings] upscaler %s kept: %s\n", gpu_caps_key(selected), gpu_caps_reason_text(gpu_caps_why(selected)));
+    }
 }
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
@@ -1759,12 +1802,12 @@ static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *colo
 // DEPTH still grades then. The present does not consume it: a re-present of the same picture grades it again.
 static bool reshade_depth_fresh;
 static uint64_t reshade_depth_seq;  // the submission that captured it (reshade_depth_in_window: one frame of latency)
-static bool fsr_wanted(void) { return (g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_FSR_AA) && fsr_available(); }
+// The stored AMD temporal engine (FSR 3.1 / 4 or FSR Native AA) when this device can run it: gpu_caps owns that
+// question, so an unavailable value is kept in the ini but does not run (no silent swap to FSR 1).
+static bool fsr_wanted(void) { return gpu_caps_selected_path() == GPU_PATH_AMD_TEMPORAL; }
 // Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
 // (Vulkan: motion_capture and cbuf_info).
-static bool temporal_wanted(void) {
-    return fsr_wanted() || ((g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available());
-}
+static bool temporal_wanted(void) { return gpu_caps_selected_temporal(); }
 static bool motion_on(void) {
     if (mot_on < 0) { const char *e = getenv("LARECOMP_VK_MOTION"); mot_on = e && atoi(e) != 0; }
     return mot_on || temporal_wanted();  // temporal engines need the camera motion too
@@ -7502,22 +7545,25 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     if (cw > b->width) cw = b->width;
     if (ch > b->height) ch = b->height;
     bool upscale = ow > cw + 1 || oh > ch + 1;
-    // Temporal upscalers need the game's camera motion and a 32-bit float depth. Anything else falls back to FSR 1.
+    // Temporal upscalers need the game's camera motion and a 32-bit float depth, and an engine this device can run.
+    // When the stored one cannot run here (gpu_caps_selected_path() is GPU_PATH_NONE) the setting stays as saved and
+    // the image takes the plain path: no silent swap to FSR 1.
     bool depth_ok = mot_cap.valid && !mot_cap.stale && mot_cap.color == b && mot_cap.depth &&
                     (mot_cap.depth->format == VK_FORMAT_D32_SFLOAT ||
                      mot_cap.depth->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                      mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
                     !mot_cap.minus_one;
-    // FSR's Native AA (UPSCALE_FSR_AA) runs the same engine at the display's size, as DLAA does.
-    bool fsr_native_aa = g_settings.upscaler == UPSCALE_FSR_AA;
-    bool temporal_ok = (g_settings.upscaler == UPSCALE_FSR || fsr_native_aa) && (upscale || fsr_native_aa) &&
-                       fsr_available() && depth_ok;
+    GpuPath sel_path = gpu_caps_selected_path();
+    // FSR's Native AA / DLAA run the same engines at the display's size.
+    bool fsr_native_aa = gpu_caps_selected_is(GPU_ENGINE_FSR_AA);
+    bool dlaa = gpu_caps_selected_is(GPU_ENGINE_DLAA);
+    bool temporal_ok = sel_path == GPU_PATH_AMD_TEMPORAL && (upscale || fsr_native_aa) && depth_ok;
     // DLSS / DLAA: NVIDIA's chain over the same inputs (DLAA runs at the output size, so no upscale is needed).
-    bool dlss_want = (g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available() &&
-                     depth_ok && (upscale || g_settings.upscaler == UPSCALE_DLAA);
+    bool dlss_want = sel_path == GPU_PATH_NVIDIA_TEMPORAL && depth_ok && (upscale || dlaa);
     bool temporal_fsr = temporal_ok || dlss_want;
-    bool fsr = upscale && (g_settings.upscaler == UPSCALE_FSR1 ||
-                           ((g_settings.upscaler == UPSCALE_FSR || fsr_native_aa) && !temporal_ok));
+    // FSR 1: the base upscaler, or the running AMD temporal engine's fallback on a frame whose inputs are missing.
+    bool fsr = upscale && (gpu_caps_selected_is(GPU_ENGINE_FSR1) ||
+                           (sel_path == GPU_PATH_AMD_TEMPORAL && !temporal_ok));
     bool sharp = g_settings.sharpen && !fsr && !temporal_fsr;  // FSR 1 already sharpened its own output
     bool mot = motion_on();  // (the motion pass runs after the suspend, below)
     bool frame_has_jitter = mot_cap.has_jitter;
@@ -7552,8 +7598,7 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     }
     if (temporal_fsr) {
         static TemporalChain chain;
-        const TemporalEngine *eng = dlss_want ? (g_settings.upscaler == UPSCALE_DLAA ? dlaa_engine() : dlss_engine())
-                                              : fsr_engine();
+        const TemporalEngine *eng = dlss_want ? (dlaa ? dlaa_engine() : dlss_engine()) : fsr_engine();
         if (eng && chain.engine != eng) {
             if (chain.engine) temporal_chain_release(&chain);
             temporal_chain_init(&chain, eng);

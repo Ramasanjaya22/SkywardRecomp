@@ -12,8 +12,8 @@ verbose = '-v' in sys.argv
 with tempfile.TemporaryDirectory() as directory:
     exe = Path(directory) / ('dynres-test.exe' if os.name == 'nt' else 'dynres-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
-                   ['-std=gnu11', '-O1', '-Iruntime', 'runtime/nvn/output_scale.c', 'tools/test_dynres.c', '-lm',
-                    '-o', str(exe)], cwd=ROOT, check=True)
+                   ['-std=gnu11', '-O1', '-Iruntime', 'runtime/nvn/output_scale.c', 'runtime/nvn/gpu_caps.c',
+                    'tools/test_dynres.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     n = int(subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout)
     failed = 0
     for i in range(n):

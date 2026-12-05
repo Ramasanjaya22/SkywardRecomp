@@ -35,10 +35,7 @@ extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
-#ifndef __APPLE__
-#include "nvn/vulkan/fsr.h"  // fsr_available(): the row is only offered when AMD's DLLs can run here
-#include "nvn/vulkan/dlss.h"  // dlss_available(): likewise for NVIDIA's runtime on an RTX GPU
-#endif
+#include "nvn/gpu_caps.h"  // engine availability, reason and the one selector: every upscaler row reads the table
 #include "menu.h"
 extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: this is the event loop's)
 void input_reset(void);
@@ -477,7 +474,7 @@ static void tab_display(void) {
     static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, 2};
     enum { RES_MATCH_AT = 3 };
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
-    bool native_aa = g_settings.upscaler == UPSCALE_DLAA || g_settings.upscaler == UPSCALE_FSR_AA;
+    bool native_aa = gpu_caps_selected_native_aa();  // the stored Native AA while this device can run it
     if (native_aa) opt_disable_next("Renders at the display's size while Native AA is on.");
     {
         int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
@@ -505,14 +502,14 @@ static void tab_display(void) {
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
         static const char *ups[] = {"Bilinear", "AMD FSR 1"};
-        bool temporal = native_aa || g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_DLSS;
+        bool temporal = gpu_caps_selected_temporal();
         const char *ud = temporal
             ? "How the image is scaled up to the window when it renders at a lower resolution. A temporal upscaler is on "
               "below; turn it off to choose this one."
             : "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: edge-aware "
               "upscaling and sharpening, sharper. Bilinear: plain and soft.";
 #endif
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
+        int ui = gpu_caps_selected_is(GPU_ENGINE_BILINEAR) ? 0 : 1;
 #ifndef __APPLE__
         if (temporal) opt_disable_next();
 #endif
@@ -522,31 +519,29 @@ static void tab_display(void) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == (int)gpu_caps_sharp_base() ? 1 : 0, ud))
             g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : UPSCALE_SHARP, g_settings.upscaler_auto = false;
     }
 #ifndef __APPLE__
     {   // the temporal engines: one switch each (the stored value is one enum, so turning one on turns the others off)
-        int up = g_settings.upscaler;
-        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
         char d[512];
-        bool on = up == UPSCALE_FSR;
+        bool on = gpu_caps_selected_is(GPU_ENGINE_FSR);
         snprintf(d, sizeof d, "Temporal upscaling with AMD's FSR 3.1 / 4 engine, on top of the game's own image.");
-        if (!fsr_ok) {
+        if (!gpu_caps_available(GPU_ENGINE_FSR)) {
             size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", fsr_why_text(fsr_why()));
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_FSR)));
             opt_disable_next();
         }
         if (opt_toggle("AMD FSR 3.1 / 4", &on, false, d)) {
             g_settings.upscaler = on ? UPSCALE_FSR : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
-        on = up == UPSCALE_DLSS;
+        on = gpu_caps_selected_is(GPU_ENGINE_DLSS);
         snprintf(d, sizeof d, "NVIDIA's temporal upscaler (needs an RTX GPU). Reconstructs the image from the game's own "
                  "lower resolution.");
-        if (!dlss_ok) {
+        if (!gpu_caps_available(GPU_ENGINE_DLSS)) {
             size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_DLSS)));
             opt_disable_next();
         }
         if (opt_toggle("NVIDIA DLSS", &on, false, d)) {
@@ -568,25 +563,23 @@ static void tab_display(void) {
                "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
 #ifndef __APPLE__
     {   // Native AA: the temporal engines at the display's size (the Internal resolution row is locked while one is on)
-        int up = g_settings.upscaler;
-        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
         char d[512];
-        bool on = up == UPSCALE_DLAA;
+        bool on = gpu_caps_selected_is(GPU_ENGINE_DLAA);
         snprintf(d, sizeof d, "NVIDIA's DLSS at the display's size: its anti-aliasing without scaling the image.");
-        if (!dlss_ok) {
+        if (!gpu_caps_available(GPU_ENGINE_DLAA)) {
             size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_DLAA)));
             opt_disable_next();
         }
         if (opt_toggle("NVIDIA DLAA", &on, false, d)) {
             g_settings.upscaler = on ? UPSCALE_DLAA : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
-        on = up == UPSCALE_FSR_AA;
+        on = gpu_caps_selected_is(GPU_ENGINE_FSR_AA);
         snprintf(d, sizeof d, "AMD's FSR at the display's size: its temporal anti-aliasing without scaling the image.");
-        if (!fsr_ok) {
+        if (!gpu_caps_available(GPU_ENGINE_FSR_AA)) {
             size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", fsr_why_text(fsr_why()));
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_FSR_AA)));
             opt_disable_next();
         }
         if (opt_toggle("AMD FSR Native AA", &on, false, d)) {
