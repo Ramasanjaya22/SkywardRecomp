@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// gpu_caps.c reads the stored selector value (gpu_caps_selected: g_settings.upscaler); settings.c owns the real one,
+// so the harness provides it here for the link.
+Settings g_settings;
+
 static int fails;
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); fails++; } } while (0)
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
@@ -71,6 +75,7 @@ int main(void) {
         CHECK(gpu_caps_available(r->id) == r->available);
         CHECK(gpu_caps_why(r->id) == r->why);
         CHECK(gpu_caps_name(r->id) == r->name);
+        CHECK(gpu_caps_key(r->id) == r->key && r->key && *r->key);
         // (b) An unavailable engine has a non-empty reason text.
         if (!r->available) CHECK(gpu_caps_reason_text(r->why) && *gpu_caps_reason_text(r->why));
     }
@@ -83,6 +88,7 @@ int main(void) {
     CHECK(!gpu_caps_available((GpuEngine)999));
     CHECK(gpu_caps_why((GpuEngine)999) == GPU_WHY_COUNT);
     CHECK(!*gpu_caps_name((GpuEngine)999));
+    CHECK(!*gpu_caps_key((GpuEngine)999));
     CHECK(!gpu_caps_set_available((GpuEngine)999, true, GPU_WHY_OK));
 
     // (c) The per-OS gate: Vulkan-only ids clamp to the macOS fallback, everything else stays.
@@ -106,6 +112,40 @@ int main(void) {
     CHECK(!gpu_caps_available(E(UPSCALE_DLSS)));
     CHECK(gpu_caps_why(E(UPSCALE_DLSS)) == GPU_WHY_NOT_CHECKED);
     CHECK(gpu_caps_set_available(E(UPSCALE_DLSS), false, before));
+
+    // The selector: the stored value is what the menu keeps showing, while the path / native-AA answers require this
+    // device to run it. A saved engine that cannot run keeps its id and answers GPU_PATH_NONE: nothing runs, nothing
+    // is rewritten (the renderer takes the plain path and the log says the value was kept).
+    memset(&g_settings, 0, sizeof g_settings);
+    static const char *const keys[] = {"bilinear", "metalfx", "fsr1", "fsr", "dlss", "dlaa", "fsr_aa"};
+    for (int e = UPSCALE_BILINEAR; e <= UPSCALE_FSR_AA; e++) CHECK(!strcmp(gpu_caps_key(E(e)), keys[e]));
+    g_settings.upscaler = E(UPSCALE_BILINEAR);
+    CHECK(gpu_caps_selected_is(GPU_ENGINE_BILINEAR));
+    CHECK(gpu_caps_selected_path() == GPU_PATH_NONE);
+    CHECK(!gpu_caps_selected_native_aa());
+    CHECK(gpu_caps_sharp_base() == E(UPSCALE_SHARP));
+#ifdef __APPLE__
+    g_settings.upscaler = E(UPSCALE_DLSS);
+    CHECK(gpu_caps_selected_is(GPU_ENGINE_METALFX));  // gated: a Vulkan-only value is never asked of this OS
+    CHECK(gpu_caps_selected_path() == GPU_PATH_NONE);
+#else
+    GpuWhy dlss_before = gpu_caps_why(E(UPSCALE_DLSS));
+    GpuWhy dlaa_before = gpu_caps_why(E(UPSCALE_DLAA));
+    g_settings.upscaler = E(UPSCALE_DLSS);
+    CHECK(gpu_caps_selected_is(E(UPSCALE_DLSS)));       // the menu shows the stored value, available or not
+    CHECK(gpu_caps_selected_path() == GPU_PATH_NONE);   // not probed yet: nothing runs and nothing is rewritten
+    CHECK(!gpu_caps_selected_temporal());
+    CHECK(gpu_caps_set_available(GPU_ENGINE_DLSS, true, GPU_WHY_OK));
+    CHECK(gpu_caps_set_available(GPU_ENGINE_DLAA, true, GPU_WHY_OK));  // device init probes both rows together
+    CHECK(gpu_caps_selected_path() == GPU_PATH_NVIDIA_TEMPORAL);
+    CHECK(gpu_caps_selected_temporal());
+    g_settings.upscaler = E(UPSCALE_DLAA);
+    CHECK(gpu_caps_selected_native_aa());
+    CHECK(gpu_caps_set_available(GPU_ENGINE_DLAA, false, dlaa_before));
+    CHECK(gpu_caps_set_available(GPU_ENGINE_DLSS, false, dlss_before));  // back to the table's own state
+    CHECK(!gpu_caps_selected_native_aa());               // DLAA stays stored, but does not run or lock the resolution
+#endif
+    memset(&g_settings, 0, sizeof g_settings);
 
     // A copy of the real table. The negative cases first: the validator must reject a duplicated row and a missing one
     // (a check that never fails is not a check).

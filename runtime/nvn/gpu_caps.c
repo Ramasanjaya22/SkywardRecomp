@@ -21,18 +21,20 @@
 #define METALFX_WHY GPU_WHY_OTHER_OS
 #endif
 
+// The keys mirror the names settings.c saves (tools/test_settings_keys.py freezes them), so the kept-value log names the
+// same value the ini holds.
 static GpuCapsRow g_rows[] = {
-    { GPU_ENGINE_BILINEAR, "Bilinear", false, true, GPU_WHY_OK },
-    { GPU_ENGINE_METALFX, "MetalFX", false, METALFX_AVAILABLE, METALFX_WHY },
-    { GPU_ENGINE_FSR1, "AMD FSR 1", true, VK_FSR1_AVAILABLE, VK_FSR1_WHY },
-    { GPU_ENGINE_FSR, "AMD FSR 3.1 / 4", true, false, VK_PROBE_WHY },
-    { GPU_ENGINE_DLSS, "NVIDIA DLSS", true, false, VK_PROBE_WHY },
-    { GPU_ENGINE_DLAA, "NVIDIA DLAA", true, false, VK_PROBE_WHY },
-    { GPU_ENGINE_FSR_AA, "AMD FSR Native AA", true, false, VK_PROBE_WHY },
-    { GPU_ENGINE_FSR_FI, "AMD FSR Frame Interpolation", true, false, GPU_WHY_NOT_IMPLEMENTED },
-    { GPU_ENGINE_DLSS_G, "NVIDIA DLSS Frame Generation", true, false, GPU_WHY_NOT_IMPLEMENTED },
-    { GPU_ENGINE_ANTI_LAG2, "AMD Radeon Anti-Lag 2", true, false, GPU_WHY_NOT_IMPLEMENTED },
-    { GPU_ENGINE_REFLEX, "NVIDIA Reflex", true, false, GPU_WHY_NOT_IMPLEMENTED },
+    { GPU_ENGINE_BILINEAR, "bilinear", "Bilinear", GPU_PATH_NONE, false, false, true, GPU_WHY_OK },
+    { GPU_ENGINE_METALFX, "metalfx", "MetalFX", GPU_PATH_NONE, false, false, METALFX_AVAILABLE, METALFX_WHY },
+    { GPU_ENGINE_FSR1, "fsr1", "AMD FSR 1", GPU_PATH_FSR1, false, true, VK_FSR1_AVAILABLE, VK_FSR1_WHY },
+    { GPU_ENGINE_FSR, "fsr", "AMD FSR 3.1 / 4", GPU_PATH_AMD_TEMPORAL, false, true, false, VK_PROBE_WHY },
+    { GPU_ENGINE_DLSS, "dlss", "NVIDIA DLSS", GPU_PATH_NVIDIA_TEMPORAL, false, true, false, VK_PROBE_WHY },
+    { GPU_ENGINE_DLAA, "dlaa", "NVIDIA DLAA", GPU_PATH_NVIDIA_TEMPORAL, true, true, false, VK_PROBE_WHY },
+    { GPU_ENGINE_FSR_AA, "fsr_aa", "AMD FSR Native AA", GPU_PATH_AMD_TEMPORAL, true, true, false, VK_PROBE_WHY },
+    { GPU_ENGINE_FSR_FI, "fsr_fi", "AMD FSR Frame Interpolation", GPU_PATH_NONE, false, true, false, GPU_WHY_NOT_IMPLEMENTED },
+    { GPU_ENGINE_DLSS_G, "dlss_g", "NVIDIA DLSS Frame Generation", GPU_PATH_NONE, false, true, false, GPU_WHY_NOT_IMPLEMENTED },
+    { GPU_ENGINE_ANTI_LAG2, "anti_lag2", "AMD Radeon Anti-Lag 2", GPU_PATH_NONE, false, true, false, GPU_WHY_NOT_IMPLEMENTED },
+    { GPU_ENGINE_REFLEX, "reflex", "NVIDIA Reflex", GPU_PATH_NONE, false, true, false, GPU_WHY_NOT_IMPLEMENTED },
 };
 
 #undef VK_FSR1_AVAILABLE
@@ -78,6 +80,11 @@ const char *gpu_caps_name(GpuEngine id) {
     return r ? r->name : "";
 }
 
+const char *gpu_caps_key(GpuEngine id) {
+    const GpuCapsRow *r = gpu_caps_row(id);
+    return r ? r->key : "";
+}
+
 const char *gpu_caps_reason_text(GpuWhy why) {
     switch (why) {
     case GPU_WHY_OK:              return "available";
@@ -89,6 +96,7 @@ const char *gpu_caps_reason_text(GpuWhy why) {
     case GPU_WHY_OTHER_OS:        return "not available on this OS";
     case GPU_WHY_NOT_IMPLEMENTED: return "planned: not in this build yet";
     case GPU_WHY_NOT_CHECKED:     return "not checked yet (device init sets this)";
+    case GPU_WHY_BAD_RUNTIME:     return "the engine's runtime files do not match this build";
     default:                      return "unknown";
     }
 }
@@ -100,3 +108,37 @@ GpuEngine gpu_caps_gate(GpuEngine id) {
 #endif
     return id;
 }
+
+GpuPath gpu_caps_path(GpuEngine id) {
+    const GpuCapsRow *r = gpu_caps_row(id);
+    return r ? r->path : GPU_PATH_NONE;
+}
+
+bool gpu_caps_native_aa(GpuEngine id) {
+    const GpuCapsRow *r = gpu_caps_row(id);
+    return r && r->native_aa;
+}
+
+// The selector reads the one stored value and gates it for this OS. Availability is not applied here: the menu keeps
+// showing the stored value (with the row's reason) while the renderer must not run it, which is what
+// gpu_caps_selected_path() answers.
+GpuEngine gpu_caps_selected(void) { return gpu_caps_gate((GpuEngine)g_settings.upscaler); }
+
+bool gpu_caps_selected_is(GpuEngine id) { return gpu_caps_selected() == id; }
+
+GpuPath gpu_caps_selected_path(void) {
+    GpuEngine id = gpu_caps_selected();
+    return gpu_caps_available(id) ? gpu_caps_path(id) : GPU_PATH_NONE;
+}
+
+bool gpu_caps_selected_native_aa(void) {
+    GpuEngine id = gpu_caps_selected();
+    return gpu_caps_available(id) && gpu_caps_native_aa(id);
+}
+
+bool gpu_caps_selected_temporal(void) {
+    GpuPath path = gpu_caps_selected_path();
+    return path == GPU_PATH_AMD_TEMPORAL || path == GPU_PATH_NVIDIA_TEMPORAL;
+}
+
+GpuEngine gpu_caps_sharp_base(void) { return (GpuEngine)UPSCALE_SHARP; }

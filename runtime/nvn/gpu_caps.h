@@ -2,7 +2,7 @@
 #define SKYWARD_GPU_CAPS_H
 
 #include <stdbool.h>
-#include "../settings.h"
+#include "../settings.h"  // UPSCALE_* (the row ids) and g_settings (the selector's stored value)
 
 // The graphics engines the renderer can offer, one row each: identity, menu name, whether this device can run it and,
 // when it can't, why. Pure data and lookups: no Vulkan, no Metal, no OS types, so every OS builds and tests it
@@ -39,12 +39,25 @@ typedef enum {
     GPU_WHY_OTHER_OS,         // the engine exists only on another OS (Vulkan-only rows on macOS, MetalFX elsewhere)
     GPU_WHY_NOT_IMPLEMENTED,  // the row is planned; its adapter is not in this build yet
     GPU_WHY_NOT_CHECKED,      // device init has not probed the engine yet
+    GPU_WHY_BAD_RUNTIME,      // the runtime is there but does not expose the engine's API
     GPU_WHY_COUNT
 } GpuWhy;
 
+// Which renderer path an engine runs on. Vendor names differ; the code path does not, so the renderer branches on this
+// instead of re-deriving "is this FSR? is this DLSS?" from the stored value.
+typedef enum {
+    GPU_PATH_NONE = 0,        // the backend's own upscale (bilinear, MetalFX) or no adapter in this build
+    GPU_PATH_FSR1,            // exec.c's spatial FSR 1 passes
+    GPU_PATH_AMD_TEMPORAL,    // fsr.c's engine: FSR 3.1 / 4 and FSR Native AA
+    GPU_PATH_NVIDIA_TEMPORAL, // dlss.c's NGX engine: DLSS and DLAA
+} GpuPath;
+
 typedef struct {
     GpuEngine id;
+    const char *key;   // the ini value name ("fsr", "dlss", ...), the same names settings.c saves
     const char *name;  // the menu / log name ("AMD FSR 1", "NVIDIA DLSS", ...)
+    GpuPath path;      // the renderer that runs it; GPU_PATH_NONE: the backend's own upscale
+    bool native_aa;    // renders at the display's size (DLAA, FSR Native AA)
     bool vulkan_only;  // no backend outside Vulkan: gpu_caps_gate() clamps it to the macOS fallback
     bool available;    // built-ins start with their compile-time answer; device init sets the probed ones
     GpuWhy why;        // GPU_WHY_OK while available, else why not
@@ -61,11 +74,29 @@ GpuWhy gpu_caps_why(GpuEngine id);      // GPU_WHY_COUNT for an engine without a
 bool gpu_caps_set_available(GpuEngine id, bool available, GpuWhy why);
 
 const char *gpu_caps_name(GpuEngine id);       // the row's display name, or "" without a row
+const char *gpu_caps_key(GpuEngine id);        // the row's ini value name, or "" without a row
 const char *gpu_caps_reason_text(GpuWhy why);  // never NULL or empty
 
 // The value to use on this OS: on macOS a Vulkan-only id (FSR 1 / 3.1, DLSS, DLAA, the planned engines) becomes
 // GPU_ENGINE_METALFX, the OS's own non-bilinear upscaler; every other OS keeps the id. A value saved on another OS
 // therefore never asks a backend for an engine it does not have.
 GpuEngine gpu_caps_gate(GpuEngine id);
+
+GpuPath gpu_caps_path(GpuEngine id);      // GPU_PATH_NONE without a row
+bool gpu_caps_native_aa(GpuEngine id);    // false without a row
+
+// The one selector: the upscaler the ini stored, gated for this OS. The renderer and the menu ask these instead of
+// comparing the stored value, so a new engine is one row and no site can half-know it.
+GpuEngine gpu_caps_selected(void);
+bool gpu_caps_selected_is(GpuEngine id);  // the menu's toggle state (the stored value, even while unavailable)
+// The path the selected engine runs on, or GPU_PATH_NONE when this device cannot run it: what the renderer may run.
+// The stored value is never changed.
+GpuPath gpu_caps_selected_path(void);
+// The selected engine renders at the display's size and can run: the resolution lock and the menu's Native AA state.
+bool gpu_caps_selected_native_aa(void);
+// A temporal upscaler is selected and can run: it owns the image and the base upscaler row.
+bool gpu_caps_selected_temporal(void);
+// The OS's non-bilinear base upscaler, what turning a temporal engine off selects (MetalFX on macOS, FSR 1 elsewhere).
+GpuEngine gpu_caps_sharp_base(void);
 
 #endif

@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as d:
     src, exe = Path(d) / 't.c', Path(d) / ('t.exe' if os.name == 'nt' else 't')
     src.write_text(test_c)
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Iruntime', str(src),
-                   'runtime/nvn/output_scale.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+                   'runtime/nvn/output_scale.c', 'runtime/nvn/gpu_caps.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     got = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split('\n')[:-1]
     assert got == want, (got, want)
 print('PASS: window crop: whole image, unset, 1600x900 part, inside a 16:9 box, offset part')
