@@ -18,6 +18,8 @@
 #include "fsr.h"
 #include "interp_measure.h"
 #include "presenter.h"
+#include "framegen_sched.h"
+#include "../fg_account.h"
 #include "record.h"
 #include "reshade/fx_c.h"
 #include "../output_scale.h"
@@ -376,6 +378,17 @@ static void create_device(void) {
     g_fault_ext = fault;
     bool budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (real per-heap budgets: vk_log_memory)
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    // VK_KHR_push_descriptor: the FSR 3.1 frame-interpolation passes push every descriptor through it (frameinterp.c);
+    // without it frame generation stays off with a reason, nothing else changes.
+    if (has_ext(ep, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+        VkPhysicalDevicePushDescriptorPropertiesKHR pd = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+        VkPhysicalDeviceProperties2 pp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &pp);
+        ext[n_ext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+        framegen_push_descriptor = true;
+        framegen_max_push_descriptors = pd.maxPushDescriptors;
+    }
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
     // Tear-free presents above the display's refresh where MAILBOX is missing (Windows AMD lists none): the surface
     // offers FIFO_LATEST_READY, which shows only the latest ready image at each vblank. 0: no extension, 1: KHR, 2: EXT.
@@ -633,6 +646,15 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
+    if (framegen_push_descriptor) {
+        framegen_push_descriptor_set =
+            (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
+        if (!framegen_push_descriptor_set) {
+            LOG("[vk] VK_KHR_push_descriptor present but no vkCmdPushDescriptorSetKHR; frame generation stays off\n");
+            framegen_push_descriptor = false;
+        } else
+            LOG("[vk] push descriptors: %u max, for the frame-interpolation passes\n", framegen_max_push_descriptors);
+    }
 #ifdef VK_AMD_anti_lag
     if (g_vk.antilag) {
         g_vk.antilag_update = (PFN_vkAntiLagUpdateAMD)vkGetDeviceProcAddr(g_vk.dev, "vkAntiLagUpdateAMD");
@@ -713,12 +735,30 @@ void vk_pipeline_cache_save(void) {
 }
 
 // ================================================================== swapchain
+// The display's refresh (LARECOMP_INTERP_HZ overrides it, for a run at a fixed cadence): the measure threshold and
+// the frame-generation headroom both come from it.
+static int interp_display_hz(void) {
+    const char *hz_e = getenv("LARECOMP_INTERP_HZ");
+    if (hz_e && atoi(hz_e) > 0) return atoi(hz_e);
+    const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    return dm ? (int)(dm->refresh_rate + 0.5f) : 0;
+}
+
 // the frame rate setting runs faster than the display (pace_fast): no FIFO, whose vsync wait would hold the frames at
 // the refresh rate and slow the game (its timestep is the target's); the swapchain's choice, to recreate on a change
 static bool sc_fast;
+// the frame-generation state the swapchain was made with: a maker runs (FIFO) or not; a change recreates it
+static bool sc_wait;
 static bool frames_fast(void) {
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     return pace_fast(dm ? (int)(dm->refresh_rate + 0.5f) : 0);
+}
+
+// the frame-generation state the swapchain was made with: a maker runs (FIFO) or not; a change recreates it.
+// LARECOMP_VK_PRESENT wins (a diagnostic run presents as asked), and then no swapchain is recreated for the maker.
+static bool fg_wait_present_now(void) {
+    if (getenv("LARECOMP_VK_PRESENT")) return false;
+    return framegen_sched_wants_wait_present(interp_display_hz());
 }
 
 static VkPresentModeKHR present_mode(void) {
@@ -727,19 +767,29 @@ static VkPresentModeKHR present_mode(void) {
     // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
     // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox|fifo-latest to choose.
     const char *e = getenv("LARECOMP_VK_PRESENT");
-    VkPresentModeKHR want = e ? (!strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
+    VkPresentModeKHR want;
+    if (e) {
+        // (an explicit override wins, for a diagnostic run; frame generation then presents as asked)
+        want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+             : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
-                           : !strcmp(e, "fifo-latest") ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR
+             : !strcmp(e, "fifo-latest") ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR
 #endif
-                           : VK_PRESENT_MODE_FIFO_KHR)
-                             : g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+             : VK_PRESENT_MODE_FIFO_KHR;
+    } else if (fg_wait_present_now()) {
+        // A frame maker runs: the display shows every queued image in order, one refresh each - MAILBOX would drop the
+        // made frames the maker exists to show (plan todo 10's present rule).
+        want = VK_PRESENT_MODE_FIFO_KHR;
+    } else {
+        want = g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+    }
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
     sc_fast = frames_fast();
+    sc_wait = fg_wait_present_now();
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
     // No MAILBOX and frames above the refresh (Unlocked at 3x/4x): FIFO_LATEST_READY keeps the picture whole, and its
@@ -848,31 +898,36 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 // image; ui_drawn: the menu recorded into the presenter's UI image this frame (composed on the first present)
 typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, presenter, ui_drawn; uint64_t id; } Frame;
 static Frame cur_frame;
+static uint64_t frames;  // (the fps line's counter: game frames since the last line; made presents add from fg_account.h)
 
-// ---- LARECOMP_INTERP=measure (plan experiment A): the seam frame generation will need. One presenter acquires and
-// presents N window images per game frame; in "measure" mode every image after the first is the real picture again
-// (no interpolation), so the one-second [interp] line says whether presents can be decoupled from game frames at the
-// game's frame rate. Off, the present path below is unchanged.
-static int interp_measure = -1;  // -1: env not read; 0: off; N > 0: window images one game frame presents
-static int interp_measure_hz;    // the refresh the count and the stall threshold came from
+// ---- LARECOMP_INTERP (plan todos 5 and 10): measure is the present-seam diagnostic; on/off override the saved
+// frame-generation setting, which the scheduler (framegen_sched.c) turns into a maker, a multiplier and a present
+// count. Measure presents the real picture again for every window image after the first (no interpolation); on
+// presents the real frame and then the maker's made frames. Off, the direct path below is unchanged.
+static int interp_env = -1;      // FRAMEGEN_ENV_*; -1: not read yet
+static int interp_measure;       // 0: not the measure mode; N > 0: window images one game frame presents
+static int interp_measure_hz;    // the refresh the measure count and the stall threshold came from
+static FrameGenFrame fg_frame;   // this frame's scheduler answer (framegen_sched_begin_frame)
+static uint32_t fg_presents;     // window images this game frame presented (fg_account.h: the FPS counter's share)
+static const char *fg_last_why;  // the scheduler's last logged reason
 static __thread bool im_in_present;  // (backend_present_now's frames own their presents; the launcher's keep the wait)
 static bool im_recreate;             // (this thread's present answered OUT_OF_DATE / SUBOPTIMAL)
 static uint64_t im_presents, im_frames, im_t0, im_prev_frame_ns, im_gap_ns;
 static const char *interp_measure_why;
 
-static bool interp_measure_on(void) { return interp_measure > 0; }
+static bool interp_measure_on(void) { return interp_env == FRAMEGEN_ENV_MEASURE && interp_measure > 0; }
 
-static void interp_measure_init(void) {
+static void interp_init(void) {
+    if (interp_env >= 0) return;
     const char *e = getenv("LARECOMP_INTERP");
+    interp_env = framegen_env_of(e);
     interp_measure = 0;
-    if (!e || strcmp(e, "measure")) return;
-    int hz = 0;
-    const char *hz_e = getenv("LARECOMP_INTERP_HZ");
-    if (hz_e && atoi(hz_e) > 0) hz = atoi(hz_e);
-    else {
-        const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
-        if (dm) hz = (int)(dm->refresh_rate + 0.5f);
+    if (interp_env == FRAMEGEN_ENV_BAD) {
+        LOG("[interp] LARECOMP_INTERP=%s: not on/off/measure; the saved frame generation setting is used\n", e ? e : "");
+        interp_env = FRAMEGEN_ENV_SETTING;
     }
+    if (interp_env != FRAMEGEN_ENV_MEASURE) return;
+    int hz = interp_display_hz();
     interp_measure_hz = hz;
     interp_measure = interp_measure_presents(hz, &interp_measure_why);
     if (interp_measure_why) LOG("[interp] measure: %d present per game frame: %s\n", interp_measure, interp_measure_why);
@@ -882,7 +937,7 @@ static void interp_measure_init(void) {
 // The presenter's frame: the game's picture into an owned display-size image. Off (no maker, the launcher, a maker
 // failure): the direct path below, which draws into the acquired window image exactly as before.
 static Presenter *presenter;
-static bool presenter_active(void) { return interp_measure_on() && im_in_present; }
+static bool presenter_active(void) { return im_in_present && (interp_measure_on() || fg_frame.presenter); }
 // The image this frame's rendering is open on: the presenter's picture, or the acquired window image.
 static VkImageView frame_view(void) {
     return cur_frame.presenter ? presenter_picture_view(presenter) : g_vk.sc_views[cur_frame.image];
@@ -907,7 +962,8 @@ bool vk_frame_begin(const float clear[4]) {
     bool owned = presenter_active();
     if (!owned) WAITING(rec_wait_presents(rec_presents_queued()));
     bool recreated = false;
-    if (im_recreate || rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast)) {
+    if (im_recreate || rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast) ||
+        (g_vk.swapchain && sc_wait != fg_wait_present_now())) {
         im_recreate = false;
         recreate_swapchain();
         recreated = true;
@@ -918,6 +974,7 @@ bool vk_frame_begin(const float clear[4]) {
     }
     if (!g_vk.swapchain) return false;
     if (recreated && presenter) presenter_swapchain_recreated(presenter);  // (the device was idle: stale slots are gone)
+    if (recreated) framegen_sched_reset("the swapchain was recreated");   // (the maker's history belongs to the old one)
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
     if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u, %s)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height,
@@ -1160,17 +1217,57 @@ void vk_frame_end(const char *shot_path) {
         VkSpan shot = {0};
         if (shot_path) shot = vk_readback((uint64_t)w * h * 4);
         uint64_t seq = vk_pending_seq();
-        // The picture's work goes into the recorder's order; then this thread takes the queue for the presents: an
-        // acquire and a present need the swapchain externally synchronised, and the seam keeps them off the game frame.
+        // Frame generation: the maker's passes record into a submission of their own (vk_framegen_cmd: its GPU time is
+        // frame generation's, never the game's or the window step's - fg_account.h / plan todo 14), which follows the
+        // picture's submission. The picture is taken to GENERAL in it, the layout the passes copy and sample it in;
+        // every present then waits for the maker's submission, so the real frame and the made ones are both complete.
+        int nmade = 0;
+        const VkImage *made = NULL;
+        bool fg_submitted = false;
+        if (fg_frame.make && !interp_measure_on()) {
+            VkCommandBuffer fgcb = vk_framegen_cmd();  // (closes the picture's work into its own submission)
+            VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                       .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                       .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                                       .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                       .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                       .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                       .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = presenter_picture(presenter),
+                                       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+                                       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED};
+            VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                                   .pImageMemoryBarriers = &b};
+            rec_CmdPipelineBarrier2(fgcb, &di);  // (in the recorder's order: after the buffer's begin)
+            presenter_picture_layout(presenter, VK_IMAGE_LAYOUT_GENERAL);
+            rec_drain();  // the recorder caught up: frameinterp's raw vkCmd* calls append to the buffer
+            nmade = (int)framegen_sched_record(fgcb, presenter_picture(presenter), presenter_picture_view(presenter),
+                                               g_vk.sc_format, w, h, &made);
+            fg_submitted = true;
+        }
+        // The picture's work (and the maker's, after it) goes into the recorder's order; then this thread takes the
+        // queue for the presents: an acquire and a present need the swapchain externally synchronised, and the seam
+        // keeps them off the game frame.
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        if (fg_submitted) seq = vk_pending_seq() - 1;  // (the last submission: the one the presents must wait for)
         rec_drain();
-        int want = interp_measure > 1 ? interp_measure : 1;
-        PresentOutcome o = presenter_present(presenter, seq, cur_frame.ui_drawn, want, shot_path != NULL, shot.buf, shot.off);
+        PresentOutcome o;
+        if (interp_measure_on()) {
+            int want = interp_measure > 1 ? interp_measure : 1;
+            o = presenter_present(presenter, seq, cur_frame.ui_drawn, want, shot_path != NULL, shot.buf, shot.off);
+        } else {
+            // the real frame first, then the made frames, one window image each, in order (presenter.c)
+            o = presenter_present_frames(presenter, seq, cur_frame.ui_drawn, made, nmade, shot_path != NULL, shot.buf,
+                                         shot.off);
+        }
+        // (fg_account.h: the game frame's presents, its real frame included; the made ones are the FPS counter's share)
+        fg_presents = (uint32_t)o.presents;
         if (o.recreate) im_recreate = true;
         if (im_in_present) im_presents += (uint64_t)o.presents;
-        if (o.presents < want) {
+        if (o.presents < 1 + nmade) {
             static int n;
-            if (n++ < 20) LOG("[interp] presenter: %d of %d presents: %s\n", o.presents, want, o.why ? o.why : "?");
+            if (n++ < 20) LOG("[interp] presenter: %d of %d presents: %s\n", o.presents, 1 + nmade,
+                              o.why ? o.why : "?");
         }
         cur_frame.ok = false;
         if (shot_path) {
@@ -1207,8 +1304,10 @@ void vk_frame_end(const char *shot_path) {
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) im_recreate = true;
         else if (r != VK_SUCCESS) { static int n; if (n++ < 10) LOG("[vk] measure present failed: %d\n", r); }
         im_presents++;
+        fg_presents = 1;
     } else {
         rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img);
+        fg_presents = 1;
     }
     cur_frame.ok = false;
     if (shot_path) {
@@ -1234,12 +1333,12 @@ void renderer_set_scale(float sx, float sy);
 uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
-static uint64_t frames, total_frames, g_frame_counter;
+static uint64_t total_frames;
 uint64_t renderer_present_count(void) { return total_frames; }  // (the game thread's frame: the HLE hooks')
 // The frame whose work is being translated (rqueue.h rq_frame): "once per frame" state of the translation. Without the
 // render thread, total_frames.
 uint64_t renderer_exec_frame(void) { return rq_current_item() ? rq_frame() : total_frames; }
-uint64_t vk_frame_counter(void) { return renderer_exec_frame(); }  // (the translation's: g_frame_counter == total_frames)
+uint64_t vk_frame_counter(void) { return renderer_exec_frame(); }  // (the translation's: total_frames)
 
 // One [interp] line a second: the presents the seam made against the game frames, the average game frame time and the
 // worst gap (two refresh intervals or more is a stall: the presenter or the recorder held this thread). A hang shows
@@ -1307,7 +1406,31 @@ static const char *pp_text(void) {
 // The GPU side of a present (the render thread when it's on, rqueue.c): the present pass, the overlay, shots.
 // frame: the number of this present (the game thread's frame when it was queued).
 void backend_present_now(NvnTexture *t, uint64_t frame) {
-    if (interp_measure < 0) interp_measure_init();
+    interp_init();
+    // Frame generation (plan todo 10): the mode and pacing decision before the picture is begun, from this frame's
+    // events - a re-present (the menu's loop, a loading screen: the same picture again), the menu being open, the
+    // dynamic-resolution factor having stepped - and the display's refresh. The events that repeat (the menu) only
+    // reset the maker's history; the frame shows the real picture, never a made one.
+    static const NvnTexture *fg_last_tex;
+    static uint64_t fg_last_frame = UINT64_MAX;
+    static double fg_last_dyn = -1;
+    bool represent = t == fg_last_tex && frame == fg_last_frame;
+    bool menu = menu_is_open();
+    double dyn = output_scale_dynamic_factor();  // (the factor output_scale() left at the last present)
+    if (represent) framegen_sched_reset("a re-present shows the real frame");
+    if (menu) framegen_sched_reset("the menu is open");
+    if (fg_last_dyn >= 0 && dyn != fg_last_dyn) framegen_sched_reset("the dynamic resolution stepped");
+    fg_last_tex = t, fg_last_frame = frame, fg_last_dyn = dyn;
+    int game_hz = rt_fps_target();
+    if (game_hz < 24) game_hz = 60;  // (FPS_AUTO / Unlocked: the game's own 60 Hz cadence)
+    FrameGenFrameIn fgi = {.setting = g_settings.framegen, .display_hz = interp_display_hz(), .game_hz = game_hz,
+                           .blocked = represent || menu, .scene_reset = false};
+    fg_frame = framegen_sched_begin_frame(&fgi);
+    if (fg_frame.why && fg_frame.why != fg_last_why) {
+        LOG("[framegen] %s\n", fg_frame.why);
+        fg_last_why = fg_frame.why;
+    }
+    fg_presents = 0;
     im_in_present = true;
     if (pp_on < 0) pp_on = getenv("LARECOMP_VK_PROF") != NULL;
     if (pp_on) pp_t = SDL_GetTicksNS();
@@ -1448,10 +1571,13 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     prev_present = now;
     pp_mark(PP_REST);  // (the fps line itself is not counted)
     if (now - last_fps_time >= fps_iv) {
+        // (fg_account.h: the made frames since the last line are the FPS counter's share only; the pacer and dynamic
+        // resolution never see them - plan todo 14. A measure duplicate is not a made frame.)
+        uint64_t made = fg_made_presents_take();
         extern const char *game_level_name(void);
         if (last_fps_time > 0)
             LOG("[vk] t=%.1f frame %llu %.1f fps max %.0fms level %s (%s%s)\n", now, (unsigned long long)frame,
-                frames / (now - last_fps_time), max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
+                (frames + made) / (now - last_fps_time), max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
         max_gap = 0;
         frames = 0;
         last_fps_time = now;
@@ -1462,13 +1588,15 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (mem_iv < 0) { const char *e = getenv("LARECOMP_VK_MEMLOG"); mem_iv = e && atof(e) >= 1 ? atof(e) : 600.0; if (mem_iv < 600.0) mem_at = mem_iv; }
     if (now >= mem_at) { vk_log_memory("playing"); mem_at = now + mem_iv; }
     if (interp_measure_on()) interp_measure_note_frame(SDL_GetTicksNS());
+    // (fg_account.h, once a game frame: its presents, the real one included; the idle release counts made frames)
+    fg_present_note(interp_measure_on() && fg_presents > 0 ? 1 : fg_presents);
+    framegen_sched_note_present(fg_presents > 1 && !interp_measure_on());
     im_in_present = false;
 }
 
 // The game thread's side of a present: the frame counters and the per-frame hooks (input, pacing, test hooks).
 static void present_hooks(void) {
     total_frames++;
-    g_frame_counter++;
     pace_frame();  // (pace.c: the game's 30 fps mode when frames don't fit 60)
     extern void input_frame(uint64_t frame);
     input_frame(total_frames);
@@ -1613,6 +1741,7 @@ void ui_window_init(void) {
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     pick_device();
     create_device();
+    framegen_sched_init();  // (after the device: the maker probes and LARECOMP_INTERP, before the first swapchain)
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();

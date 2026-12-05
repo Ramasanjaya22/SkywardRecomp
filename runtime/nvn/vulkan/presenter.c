@@ -141,6 +141,7 @@ VkImageView presenter_ui_view(const Presenter *p) { return p ? p->ui_view : VK_N
 bool presenter_ui_needs_layout(const Presenter *p) { return p && p->ui_needs_layout; }
 void presenter_ui_layout_done(Presenter *p) { if (p) p->ui_needs_layout = false; }
 void presenter_picture_layout_rendering(Presenter *p) { if (p) p->pic_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
+void presenter_picture_layout(Presenter *p, VkImageLayout layout) { if (p) p->pic_layout = layout; }
 const char *presenter_why(const Presenter *p) { return p && p->why ? p->why : "the presenter is not ready"; }
 
 void presenter_swapchain_recreated(Presenter *p) {
@@ -192,16 +193,22 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-// One window image of the picture: copy it, compose the UI image over it when this is the first present of the frame,
-// then PRESENT_SRC. A window image is acquired with layout UNDEFINED (the presentation engine owned it before).
-static void record_present(VkCommandBuffer cb, Presenter *p, uint32_t image, bool ui, VkBuffer shot, uint64_t shot_off) {
+// One window image: `src` copied into it, the UI image composed over it when this is the first present of the frame,
+// then PRESENT_SRC. A window image is acquired with layout UNDEFINED (the presentation engine owned it before). A
+// made frame (back_to_general) goes back to GENERAL, the layout the maker writes it in next frame.
+static void record_present(VkCommandBuffer cb, Presenter *p, uint32_t image, VkImage src, VkImageLayout *src_layout,
+                           bool back_to_general, bool ui, VkBuffer shot, uint64_t shot_off) {
     VkImage sc = g_vk.sc_images[image];
     barrier(cb, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    barrier(cb, p->pic, p->pic_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    p->pic_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier(cb, src, *src_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    *src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     VkImageCopy c = {l, {0, 0, 0}, l, {0, 0, 0}, {p->w, p->h, 1}};
-    vkCmdCopyImage(cb, p->pic, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    vkCmdCopyImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    if (back_to_general) {
+        barrier(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        *src_layout = VK_IMAGE_LAYOUT_GENERAL;
+    }
     if (ui) {
         barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         vk_overlay_compose(cb, g_vk.sc_views[image], p->ui_view, g_vk.sc_extent, p->fmt, p->sets);
@@ -217,10 +224,11 @@ static void record_present(VkCommandBuffer cb, Presenter *p, uint32_t image, boo
 }
 
 // The frame's presents. `after`: the picture's submission (a timeline value) completes first; the caller drained the
-// recorder. `want` counts the real frame. `shot`: copy the first window image into `shot` (shot_off in it) for a
-// screenshot of the real picture. The last copy's fence guards the picture against being overwritten next frame.
-PresentOutcome presenter_present(Presenter *p, uint64_t after, bool ui, int want, bool shot, VkBuffer shot_buf,
-                                 uint64_t shot_off) {
+// recorder. `want` counts the real frame. `made` (may be NULL) holds want-1 made frames, shown after the picture.
+// `shot`: copy the first window image into `shot` (shot_off in it) for a screenshot of the real picture. The last
+// copy's fence guards the picture against being overwritten next frame.
+static PresentOutcome present_run(Presenter *p, uint64_t after, bool ui, int want, const VkImage *made, bool shot,
+                                  VkBuffer shot_buf, uint64_t shot_off) {
     PresentOutcome o = {0};
     if (!p || !p->pic) {
         o.why = p ? presenter_why(p) : "no presenter";
@@ -309,7 +317,11 @@ PresentOutcome presenter_present(Presenter *p, uint64_t after, bool ui, int want
         VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         VK_CHECK(vkBeginCommandBuffer(s->cb, &bi));
-        record_present(s->cb, p, image, ui && k == 0, shot && k == 0 ? shot_buf : VK_NULL_HANDLE, shot_off);
+        VkImage src = k == 0 || !made ? p->pic : made[k - 1];  // (no made frames: a measure duplicate of the picture)
+        VkImageLayout src_layout = k == 0 ? p->pic_layout : VK_IMAGE_LAYOUT_GENERAL;
+        record_present(s->cb, p, image, src, &src_layout, made != NULL && k != 0, ui && k == 0,
+                       shot && k == 0 ? shot_buf : VK_NULL_HANDLE, shot_off);
+        if (k == 0) p->pic_layout = src_layout;
         VK_CHECK(vkEndCommandBuffer(s->cb));
         VK_CHECK(vkResetFences(g_vk.dev, 1, &s->fence));
         VkSemaphoreSubmitInfo waits[2] = {
@@ -364,4 +376,18 @@ PresentOutcome presenter_present(Presenter *p, uint64_t after, bool ui, int want
     if (o.presents < want && !o.why) o.why = plan.why ? plan.why : "the presenter stopped early";
     p->why = o.why;
     return o;
+}
+
+PresentOutcome presenter_present(Presenter *p, uint64_t after, bool ui, int want, bool shot, VkBuffer shot_buf,
+                                 uint64_t shot_off) {
+    return present_run(p, after, ui, want, NULL, shot, shot_buf, shot_off);  // (every present is the picture)
+}
+
+PresentOutcome presenter_present_frames(Presenter *p, uint64_t after, bool ui, const VkImage *made, int nmade,
+                                        bool shot, VkBuffer shot_buf, uint64_t shot_off) {
+    if (!p) return (PresentOutcome){.why = "no presenter"};
+    if (nmade < 0) nmade = 0;
+    if (nmade > PRESENT_SLOTS_MAX - 1) nmade = PRESENT_SLOTS_MAX - 1;  // (the real frame keeps its slot)
+    if (!made) nmade = 0;
+    return present_run(p, after, ui, 1 + nmade, made, shot, shot_buf, shot_off);
 }

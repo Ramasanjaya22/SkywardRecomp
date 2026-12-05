@@ -32,6 +32,7 @@
 #include "dlss.h"
 #include "hud_census.h"
 #include "actor_census.h"
+#include "framegen_sched.h"
 #include "reshade/fx_c.h"
 #include "../../settings.h"
 
@@ -7635,6 +7636,8 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     if (cw > b->width) cw = b->width;
     if (ch > b->height) ch = b->height;
     bool upscale = ow > cw + 1 || oh > ch + 1;
+    TexBackend *fg_motion = NULL;   // set by the temporal block, read by the scene handoff below
+    float fg_frame_ms = 0.0f;
     // Temporal upscalers need the game's camera motion and a 32-bit float depth, and an engine this device can run.
     // When the stored one cannot run here (gpu_caps_selected_path() is GPU_PATH_NONE) the setting stays as saved and
     // the image takes the plain path: no silent swap to FSR 1.
@@ -7700,6 +7703,8 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
             last_ns = now;
             if (!(ms > 0.0f) || ms > 1000.0f) ms = 1000.0f / 60.0f;
             TexBackend *mv = post_image(5, b->width, b->height);
+        fg_motion = mv;
+        fg_frame_ms = ms;
             if (!mot_ok) {  // motion_run reset: clear mv to zero so FSR never samples undefined motion vectors
                 VkClearColorValue zero = {{0}};
                 VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -7787,6 +7792,29 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     }
     vk_full_barrier(cb);
     vk_frame_resume();
+
+    // Frame generation interpolates between this frame and the last one the maker saw, so hand over the
+    // scene it needs while the game's own draws are still the newest thing in the frame. No maker
+    // running: wants_scene() is false and this costs one comparison.
+    if (framegen_sched_wants_scene() && mot_cap.depth && fg_motion) {
+        VkComponentMapping idm = {0};
+        FrameGenScene fgs;
+        memset(&fgs, 0, sizeof fgs);
+        fgs.depth = vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, idm,
+                                  VK_IMAGE_ASPECT_DEPTH_BIT);
+        fgs.motion = vk_image_view(fg_motion, VK_IMAGE_VIEW_TYPE_2D, fg_motion->format, 0, 1, 0, 1, idm,
+                                   VK_IMAGE_ASPECT_COLOR_BIT);
+        fgs.render_width = cw;
+        fgs.render_height = ch;
+        memcpy(fgs.projection, mot_cap.view, sizeof fgs.projection);
+        fgs.jitter[0] = frame_jx;
+        fgs.jitter[1] = frame_jy;
+        fgs.motion_scale[0] = 1.0f;   // motion_capture writes render pixels already
+        fgs.motion_scale[1] = 1.0f;
+        fgs.frame_time_ms = fg_frame_ms;
+        fgs.reset = !mot_ok;          // no world draw this frame: the maker starts over
+        framegen_sched_scene(&fgs);
+    }
     {
         static uint32_t piw, pih, pow_, poh;
         static int psm = -1, pfs = -1;

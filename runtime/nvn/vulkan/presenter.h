@@ -33,6 +33,9 @@ bool presenter_ui_needs_layout(const Presenter *p);
 void presenter_ui_layout_done(Presenter *p);
 // device.c began a rendering into the picture: its layout is COLOR_ATTACHMENT_OPTIMAL again.
 void presenter_picture_layout_rendering(Presenter *p);
+// The picture's layout moved elsewhere (the frame maker samples it in GENERAL): the presenter's next copy starts
+// there. The picture is re-rendered from UNDEFINED each frame, so this only matters within one frame.
+void presenter_picture_layout(Presenter *p, VkImageLayout layout);
 const char *presenter_why(const Presenter *p);
 
 // Present `want` window images of the picture. `after`: the timeline value of the picture's submission, which every
@@ -41,3 +44,10 @@ const char *presenter_why(const Presenter *p);
 // presenter acquires and presents on this thread.
 PresentOutcome presenter_present(Presenter *p, uint64_t after, bool ui, int want, bool shot, VkBuffer shot_buf,
                                  uint64_t shot_off);
+
+// The frame-generation form (plan todo 10): the real picture first (UI composed over it), then `nmade` made frames,
+// one window image each, in order. Never a made frame without its real frame: the real present is first, and a failure
+// before it presents nothing. `nmade` is cut to the presenter's slots. The made images must be in GENERAL (the frame
+// maker leaves them there) and complete with the picture's submission (`after`).
+PresentOutcome presenter_present_frames(Presenter *p, uint64_t after, bool ui, const VkImage *made, int nmade,
+                                        bool shot, VkBuffer shot_buf, uint64_t shot_off);
