@@ -1,0 +1,143 @@
+// Static checks for the graphics engine capability table (no game files, no GPU). tools/test_gpu_caps.py compiles and
+// runs it once for this host and once with -D__APPLE__, so the macOS gate is checked on any machine.
+#include "nvn/gpu_caps.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int fails;
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); fails++; } } while (0)
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+// The stored UPSCALE_* values come from settings.h's unnamed enum: cast at the few call sites so -Wenum-conversion
+// stays quiet on the harness while the table keeps its typed id.
+#define E(id) ((GpuEngine)(id))
+
+// Every engine the table must hold, in order: the stored UPSCALE_* values, then the planned ones. XeSS is deferred.
+static const GpuEngine g_want[] = {
+    GPU_ENGINE_BILINEAR, GPU_ENGINE_METALFX, GPU_ENGINE_FSR1, GPU_ENGINE_FSR, GPU_ENGINE_DLSS,
+    GPU_ENGINE_DLAA, GPU_ENGINE_FSR_AA, GPU_ENGINE_FSR_FI, GPU_ENGINE_DLSS_G, GPU_ENGINE_ANTI_LAG2,
+    GPU_ENGINE_REFLEX,
+};
+
+// The whole-table check, taking the rows explicitly: the QA switch below hands in a broken copy of the real table, so
+// the checks themselves are seen to fail.
+static int validate(const GpuCapsRow *rows, int n, bool report) {
+    int bad = 0;
+#define BAD(...) do { if (report) printf(__VA_ARGS__); bad++; } while (0)
+    if (n != COUNT(g_want)) BAD("FAIL: %d rows, expected %d\n", n, COUNT(g_want));
+    for (int i = 0; i < COUNT(g_want); i++) {
+        int hits = 0;
+        for (int j = 0; j < n; j++) if (rows[j].id == g_want[i]) hits++;
+        if (hits != 1) BAD("FAIL: engine %d has %d rows, expected 1\n", (int)g_want[i], hits);
+    }
+    for (int j = 0; j < n; j++) {
+        const GpuCapsRow *r = &rows[j];
+        bool known = false;
+        for (int i = 0; i < COUNT(g_want); i++) if (r->id == g_want[i]) known = true;
+        if (!known) BAD("FAIL: row %d has unknown engine %d\n", j, (int)r->id);
+        if (!r->name || !*r->name) BAD("FAIL: engine %d has no name\n", (int)r->id);
+        const char *text = gpu_caps_reason_text(r->why);
+        if (!r->available) {
+            if (r->why == GPU_WHY_OK) BAD("FAIL: engine %d is unavailable with GPU_WHY_OK\n", (int)r->id);
+            if (!text || !*text) BAD("FAIL: engine %d has no reason text\n", (int)r->id);
+        } else if (r->why != GPU_WHY_OK) {
+            BAD("FAIL: engine %d is available but says %d\n", (int)r->id, (int)r->why);
+        }
+#ifdef __APPLE__
+        GpuEngine want = r->vulkan_only ? GPU_ENGINE_METALFX : r->id;
+#else
+        GpuEngine want = r->id;
+#endif
+        if (gpu_caps_gate(r->id) != want)
+            BAD("FAIL: engine %d gates to %d, expected %d\n", (int)r->id, (int)gpu_caps_gate(r->id), (int)want);
+    }
+#undef BAD
+    return bad;
+}
+
+int main(void) {
+    // (a) Every stored UPSCALE_* value has exactly one row: a missing or duplicated one would answer a saved setting
+    // with the wrong engine.
+    for (int e = UPSCALE_BILINEAR; e <= UPSCALE_FSR_AA; e++) {
+        int hits = 0;
+        for (int i = 0; i < gpu_caps_count(); i++) if (gpu_caps_at(i)->id == E(e)) hits++;
+        CHECK(hits == 1);
+    }
+    // The lookups agree with the rows.
+    for (int i = 0; i < gpu_caps_count(); i++) {
+        const GpuCapsRow *r = gpu_caps_at(i);
+        CHECK(r && gpu_caps_row(r->id) == r);
+        CHECK(gpu_caps_available(r->id) == r->available);
+        CHECK(gpu_caps_why(r->id) == r->why);
+        CHECK(gpu_caps_name(r->id) == r->name);
+        // (b) An unavailable engine has a non-empty reason text.
+        if (!r->available) CHECK(gpu_caps_reason_text(r->why) && *gpu_caps_reason_text(r->why));
+    }
+    // Every reason has text; unknown ids are answered without a row.
+    for (int w = 0; w < GPU_WHY_COUNT; w++) {
+        const char *t = gpu_caps_reason_text((GpuWhy)w);
+        CHECK(t && *t);
+    }
+    CHECK(!gpu_caps_row((GpuEngine)999));
+    CHECK(!gpu_caps_available((GpuEngine)999));
+    CHECK(gpu_caps_why((GpuEngine)999) == GPU_WHY_COUNT);
+    CHECK(!*gpu_caps_name((GpuEngine)999));
+    CHECK(!gpu_caps_set_available((GpuEngine)999, true, GPU_WHY_OK));
+
+    // (c) The per-OS gate: Vulkan-only ids clamp to the macOS fallback, everything else stays.
+#ifdef __APPLE__
+    CHECK(gpu_caps_gate(E(UPSCALE_DLSS)) == GPU_ENGINE_METALFX);
+    CHECK(gpu_caps_gate(E(UPSCALE_FSR1)) == GPU_ENGINE_METALFX);
+    CHECK(gpu_caps_gate(GPU_ENGINE_REFLEX) == GPU_ENGINE_METALFX);
+    CHECK(gpu_caps_gate(E(UPSCALE_BILINEAR)) == E(UPSCALE_BILINEAR));
+    CHECK(gpu_caps_gate(E(UPSCALE_METALFX)) == E(UPSCALE_METALFX));
+#else
+    CHECK(gpu_caps_gate(E(UPSCALE_DLSS)) == E(UPSCALE_DLSS));
+    CHECK(gpu_caps_gate(E(UPSCALE_METALFX)) == E(UPSCALE_METALFX));
+#endif
+
+    // The runtime bit: device init promotes a probed engine, and an available engine never keeps a stale reason.
+    GpuWhy before = gpu_caps_why(E(UPSCALE_DLSS));
+    CHECK(gpu_caps_set_available(E(UPSCALE_DLSS), true, GPU_WHY_OK));
+    CHECK(gpu_caps_available(E(UPSCALE_DLSS)));
+    CHECK(gpu_caps_why(E(UPSCALE_DLSS)) == GPU_WHY_OK);
+    CHECK(gpu_caps_set_available(E(UPSCALE_DLSS), false, GPU_WHY_OK));  // normalized: never a blank reason
+    CHECK(!gpu_caps_available(E(UPSCALE_DLSS)));
+    CHECK(gpu_caps_why(E(UPSCALE_DLSS)) == GPU_WHY_NOT_CHECKED);
+    CHECK(gpu_caps_set_available(E(UPSCALE_DLSS), false, before));
+
+    // A copy of the real table. The negative cases first: the validator must reject a duplicated row and a missing one
+    // (a check that never fails is not a check).
+    int n = gpu_caps_count(), nc = n < GPU_ENGINE_COUNT ? n : GPU_ENGINE_COUNT;
+    CHECK(n == COUNT(g_want));
+    GpuCapsRow real[GPU_ENGINE_COUNT] = {0};
+    for (int i = 0; i < nc; i++) real[i] = *gpu_caps_at(i);
+    GpuCapsRow dup[GPU_ENGINE_COUNT] = {0};
+    memcpy(dup, real, sizeof dup);
+    if (nc > 0) dup[nc - 1] = dup[0];
+    CHECK(validate(dup, nc, false) > 0);
+    CHECK(validate(real, nc - 1, false) > 0);
+
+    // Manual QA switch: run the real checks over a deliberately broken copy, so the harness must fail (evidence
+    // .omo/evidence/skyrecomp-graphics-vendor-parity/task-2-gpu-caps.txt). Unset: the real table is validated.
+    const char *qa = getenv("LARECOMP_TEST_GPU_CAPS");
+    if (qa && !strcmp(qa, "duplicate")) {
+        printf("QA: validating a copy of the table with a duplicated row (must fail)\n");
+        fails += validate(dup, nc, true);
+    } else if (qa && !strcmp(qa, "missing")) {
+        printf("QA: validating a copy of the table with a missing row (must fail)\n");
+        fails += validate(real, nc - 1, true);
+    } else {
+        fails += validate(real, nc, true);
+    }
+
+    printf("gpu_caps: %d checks failed, %d engines%s\n", fails, n,
+#ifdef __APPLE__
+           " (macOS gate build)"
+#else
+           " (host build)"
+#endif
+    );
+    return fails != 0;
+}

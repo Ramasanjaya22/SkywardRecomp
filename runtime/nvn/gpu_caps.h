@@ -1,0 +1,71 @@
+#ifndef SKYWARD_GPU_CAPS_H
+#define SKYWARD_GPU_CAPS_H
+
+#include <stdbool.h>
+#include "../settings.h"
+
+// The graphics engines the renderer can offer, one row each: identity, menu name, whether this device can run it and,
+// when it can't, why. Pure data and lookups: no Vulkan, no Metal, no OS types, so every OS builds and tests it
+// (tools/test_gpu_caps.py). The renderer, the menu and the log read the table instead of re-deriving "is this FSR? is
+// this DLSS?" at each site.
+//
+// The first seven ids are the stored UPSCALE_* values, so a saved Settings.upscaler is a GpuEngine and the table
+// answers for every value in the ini. The rest are the engines later waves add (frame interpolation / generation,
+// latency); XeSS is deferred and deliberately has no row.
+typedef enum {
+    GPU_ENGINE_BILINEAR = UPSCALE_BILINEAR,
+    GPU_ENGINE_METALFX = UPSCALE_METALFX,  // macOS only
+    GPU_ENGINE_FSR1 = UPSCALE_FSR1,
+    GPU_ENGINE_FSR = UPSCALE_FSR,
+    GPU_ENGINE_DLSS = UPSCALE_DLSS,
+    GPU_ENGINE_DLAA = UPSCALE_DLAA,
+    GPU_ENGINE_FSR_AA = UPSCALE_FSR_AA,
+    GPU_ENGINE_FSR_FI = 7,     // planned: FSR 3.1 frame interpolation (Longshot's port)
+    GPU_ENGINE_DLSS_G = 8,     // planned: DLSS frame generation / MFG
+    GPU_ENGINE_ANTI_LAG2 = 9,  // planned: AMD Radeon Anti-Lag 2
+    GPU_ENGINE_REFLEX = 10,    // planned: NVIDIA Reflex
+    GPU_ENGINE_COUNT = 11
+} GpuEngine;
+
+// Why an engine cannot run, mirroring fsr_why / dlss_why: one enum, one switch of short player-facing texts. GPU_WHY_OK
+// is only for an available engine; every other reason has a non-empty text (the menu appends it after "Unavailable:").
+typedef enum {
+    GPU_WHY_OK = 0,
+    GPU_WHY_SWITCH_OFF,       // LARECOMP_VK_*=0
+    GPU_WHY_NO_RUNTIME,       // the engine's DLL / runtime files are not beside the exe
+    GPU_WHY_NOT_BUILT,        // this build leaves the engine out (its SDK was not available at build time)
+    GPU_WHY_NEEDS_GPU,        // the GPU or its driver cannot run the engine
+    GPU_WHY_NO_EXTENSION,     // the GPU / driver lacks a Vulkan feature the engine's shaders need
+    GPU_WHY_OTHER_OS,         // the engine exists only on another OS (Vulkan-only rows on macOS, MetalFX elsewhere)
+    GPU_WHY_NOT_IMPLEMENTED,  // the row is planned; its adapter is not in this build yet
+    GPU_WHY_NOT_CHECKED,      // device init has not probed the engine yet
+    GPU_WHY_COUNT
+} GpuWhy;
+
+typedef struct {
+    GpuEngine id;
+    const char *name;  // the menu / log name ("AMD FSR 1", "NVIDIA DLSS", ...)
+    bool vulkan_only;  // no backend outside Vulkan: gpu_caps_gate() clamps it to the macOS fallback
+    bool available;    // built-ins start with their compile-time answer; device init sets the probed ones
+    GpuWhy why;        // GPU_WHY_OK while available, else why not
+} GpuCapsRow;
+
+int gpu_caps_count(void);
+const GpuCapsRow *gpu_caps_at(int i);          // NULL past the end (the test walks the table by index)
+const GpuCapsRow *gpu_caps_row(GpuEngine id);  // NULL when no row has that id
+
+bool gpu_caps_available(GpuEngine id);  // false for an engine without a row
+GpuWhy gpu_caps_why(GpuEngine id);      // GPU_WHY_COUNT for an engine without a row
+// Device init reports what it found (the vendor DLL / SDK probe, the GPU check). False when the id has no row. An
+// available engine is normalized to GPU_WHY_OK, so its reason never contradicts its bit.
+bool gpu_caps_set_available(GpuEngine id, bool available, GpuWhy why);
+
+const char *gpu_caps_name(GpuEngine id);       // the row's display name, or "" without a row
+const char *gpu_caps_reason_text(GpuWhy why);  // never NULL or empty
+
+// The value to use on this OS: on macOS a Vulkan-only id (FSR 1 / 3.1, DLSS, DLAA, the planned engines) becomes
+// GPU_ENGINE_METALFX, the OS's own non-bilinear upscaler; every other OS keeps the id. A value saved on another OS
+// therefore never asks a backend for an engine it does not have.
+GpuEngine gpu_caps_gate(GpuEngine id);
+
+#endif
