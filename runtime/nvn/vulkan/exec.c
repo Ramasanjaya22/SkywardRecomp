@@ -7813,6 +7813,11 @@ static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         fgs.motion_scale[1] = 1.0f;
         fgs.frame_time_ms = fg_frame_ms;
         fgs.reset = !mot_ok;          // no world draw this frame: the maker starts over
+        static bool told_scene;
+        if (!told_scene) {
+            told_scene = true;
+            LOG("[framegen] scene handed to the maker: %ux%u reset %d\n", cw, ch, (int)fgs.reset);
+        }
         framegen_sched_scene(&fgs);
     }
     {
