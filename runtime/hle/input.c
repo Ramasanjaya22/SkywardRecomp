@@ -16,6 +16,7 @@
 #include "../settings.h"
 #include "../stick.h"
 #include "../motion.h"
+#include "sixaxis_motion.h"
 #include "../input_bind.h"
 #include "zr_tap.h"
 #include "mouse_sword.h"
@@ -536,6 +537,62 @@ static bool pad_at_rest(void) {
     int32_t lx = pad_lx, ly = pad_ly, rx = pad_rx, ry = pad_ry;
     return !pad_buttons && abs(lx) < 8000 && abs(ly) < 8000 && abs(rx) < 8000 && abs(ry) < 8000;
 }
+// SixAxis sensor state (gyro aiming for bow, slingshot, beetle, etc.): written by SDL_EVENT_GAMEPAD_SENSOR_UPDATE on
+// the main thread, read by nn::hid::GetSixAxisSensorState(s) on the game's.
+static pthread_mutex_t sixaxis_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { bool on; float acc[3], vel[3], angle[3], q[4]; uint64_t t; } sixaxis = {.q = {0, 0, 0, 1}};
+
+static void sixaxis_reset(bool on) {
+    pthread_mutex_lock(&sixaxis_lock);
+    memset(&sixaxis, 0, sizeof sixaxis);
+    sixaxis.q[3] = 1;
+    sixaxis.on = on;
+    pthread_mutex_unlock(&sixaxis_lock);
+}
+
+static const SixAxisMap *sixaxis_axes(void) {
+    static SixAxisMap m;
+    static bool done;
+    if (!done) {
+        done = true;
+        const char *e = getenv("LARECOMP_GYRO_MAP");
+        if (!e || !sixaxis_parse_map(e, &m)) {
+            if (e) LOG("[input] LARECOMP_GYRO_MAP=%s: not like \"x,-z,y\", ignored\n", e);
+            sixaxis_parse_map("x,-z,y", &m);
+        }
+    }
+    return &m;
+}
+
+static void sixaxis_sample(const SDL_GamepadSensorEvent *s) {
+    float raw[3] = {s->data[0], s->data[1], s->data[2]};
+    if (s->sensor == SDL_SENSOR_GYRO) {
+        for (int i = 0; i < 3; i++) raw[i] -= g_settings.motion_bias[i];
+    }
+    float v[3];
+    sixaxis_map(sixaxis_axes(), raw, v);
+    bool menu = menu_input_captured() || !g_settings.gyro_aim;
+    uint64_t t = s->sensor_timestamp ? s->sensor_timestamp : s->timestamp;
+    pthread_mutex_lock(&sixaxis_lock);
+    if (s->sensor == SDL_SENSOR_ACCEL) {
+        for (int i = 0; i < 3; i++) sixaxis.acc[i] = -v[i] / SDL_STANDARD_GRAVITY;
+    } else if (s->sensor == SDL_SENSOR_GYRO) {
+        float dt = sixaxis.t && t > sixaxis.t ? (float)((double)(t - sixaxis.t) * 1e-9) : 0;
+        if (dt > 0.1f) dt = 0;
+        sixaxis.t = t;
+        for (int i = 0; i < 3; i++) sixaxis.vel[i] = menu ? 0 : v[i] / (2 * (float)M_PI) * g_settings.gyro_sens;
+        for (int i = 0; i < 3; i++) sixaxis.angle[i] += sixaxis.vel[i] * dt;
+        sixaxis_integrate(sixaxis.q, sixaxis.vel, dt);
+    }
+    pthread_mutex_unlock(&sixaxis_lock);
+}
+
+static void pad_enable_sixaxis(SDL_Gamepad *g) {
+    bool has_gyro = g && SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_GYRO, true);
+    if (has_gyro && SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL)) SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_ACCEL, true);
+    sixaxis_reset(has_gyro);
+}
+
 static void use_pad(SDL_JoystickID id, const char *why) {
     SDL_Gamepad *g = SDL_GetGamepadFromID(id);
     if (!g || g == pad) return;
@@ -546,6 +603,7 @@ static void use_pad(SDL_JoystickID id, const char *why) {
     }
     pad = g;
     LOG("[input] gamepad: %s%s\n", SDL_GetGamepadName(pad), why);
+    pad_enable_sixaxis(pad);
     note_family();
     recompute_pad();
 }
@@ -596,11 +654,15 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_ADDED:
         open_pad(e->gdevice.which);
         break;
+    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+        if (pad && e->gsensor.which == SDL_GetGamepadID(pad)) sixaxis_sample(&e->gsensor);
+        break;
     case SDL_EVENT_GAMEPAD_REMOVED: {
         SDL_Gamepad *g = SDL_GetGamepadFromID(e->gdevice.which);
         if (g && g == pad) {
             SDL_RumbleGamepad(pad, 0, 0, 0);
             pad = NULL;
+            sixaxis_reset(false);
             led_forget();  // (gone: it shows its own colour when it comes back)
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
         }
@@ -1095,4 +1157,63 @@ HLE_FUNC("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21
     info[0] = 1;        // VibrationDeviceType_LinearResonantActuator
     int side = rumble_side(h);
     info[1] = side < 0 ? 0 : (uint32_t)side + 1;  // None=0, Left=1, Right=2
+}
+
+// SixAxisSensor HLE (Pro Controller / FullKey has 1 handle)
+static void sixaxis_fill_state(uint8_t *s) {
+    static int64_t sixaxis_samp;
+    int fps = g_settings.fps_target > 0 ? g_settings.fps_target : 60;
+    memset(s, 0, 0x60);
+    *(int64_t *)(s + 0x00) = 1000000000LL / fps;  // deltaTimeNanoSeconds
+    *(int64_t *)(s + 0x08) = ++sixaxis_samp;        // samplingNumber
+    pthread_mutex_lock(&sixaxis_lock);
+    if (sixaxis.on && g_settings.gyro_aim) {
+        memcpy(s + 0x10, sixaxis.acc, 12);    // acceleration
+        memcpy(s + 0x1C, sixaxis.vel, 12);    // angularVelocity
+        memcpy(s + 0x28, sixaxis.angle, 12);  // angle
+        sixaxis_dir_from_q(sixaxis.q, (float *)(s + 0x34));  // direction
+    } else {
+        *(float *)(s + 0x14) = -1.0f;  // acceleration.y = -1g
+        *(float *)(s + 0x34) = 1.0f;   // direction[0][0]
+        *(float *)(s + 0x44) = 1.0f;   // direction[1][1]
+        *(float *)(s + 0x54) = 1.0f;   // direction[2][2]
+    }
+    pthread_mutex_unlock(&sixaxis_lock);
+    *(uint32_t *)(s + 0x58) = 1;  // attributes = IsConnected
+}
+
+HLE_FUNC("_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", hid_sixaxis_handles) {
+    uint32_t *out = (uint32_t *)(uintptr_t)c->x[0];
+    int count = (int)c->x[1];
+    uint32_t id = *(uint32_t *)(uintptr_t)c->x[2];
+    if (id == 0 && count >= 1 && out) {
+        out[0] = 1;
+        c->x[0] = 1;
+    } else {
+        c->x[0] = 0;
+    }
+}
+HLE_FUNC("_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", hid_start_sixaxis) { c->x[0] = 0; }
+HLE_FUNC("_ZN2nn3hid17StopSixAxisSensorERKNS0_19SixAxisSensorHandleE", hid_stop_sixaxis) { c->x[0] = 0; }
+HLE_FUNC("_ZN2nn3hid25EnableSixAxisSensorFusionERKNS0_19SixAxisSensorHandleEb", hid_enable_sixaxis_fusion) { c->x[0] = 0; }
+HLE_FUNC("_ZN2nn3hid32SetSixAxisSensorFusionParametersERKNS0_19SixAxisSensorHandleEff", hid_set_sixaxis_fusion) { c->x[0] = 0; }
+HLE_FUNC("_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE", hid_set_gyro_drift) { c->x[0] = 0; }
+HLE_FUNC("_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE", hid_get_sixaxis_state) {
+    sixaxis_fill_state((uint8_t *)(uintptr_t)c->x[0]);
+    c->x[0] = 0;
+}
+HLE_FUNC("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE", hid_get_sixaxis_states) {
+    uint8_t *out = (uint8_t *)(uintptr_t)c->x[0];
+    int count = (int)c->x[1];
+    if (count >= 1 && out) {
+        sixaxis_fill_state(out);
+        c->x[0] = 1;
+    } else {
+        c->x[0] = 0;
+    }
+}
+HLE_FUNC("_ZNK2nn3hid18SixAxisSensorState13GetQuaternionEPNS_4util4neon12Vector4fTypeE", hid_sixaxis_quat) {
+    float *q = (float *)(uintptr_t)c->x[1];
+    if (q) sixaxis_q_from_dir((const float *)(uintptr_t)(c->x[0] + 0x34), q);
+    c->x[0] = 0;
 }
