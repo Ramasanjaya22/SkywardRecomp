@@ -205,6 +205,17 @@ static inline bool framegen_idle_release_due(const FrameGenIdle *i) {
 }
 
 // ---- the Vulkan side (framegen_sched.c) ----
+// ---- menu's three-way choice <-> the stored value (0 Off, 1 Auto, 2..8 fixed) ----
+// Lives here, beside the caps the row reads, so the mapping has one home and a test can call it.
+static inline int framegen_menu_mode(int value)
+{
+    return value <= 0 ? 0 : value == 1 ? 1 : 2;
+}
+static inline int framegen_menu_value(int mode, int prev)
+{
+    return mode <= 0 ? 0 : mode == 1 ? 1 : (prev > 1 ? prev : 2);
+}
+
 #ifndef FRAMEGEN_SCHED_PURE_ONLY
 #include "vk.h"
 

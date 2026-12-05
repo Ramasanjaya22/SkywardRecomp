@@ -35,7 +35,10 @@ extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
-#include "nvn/gpu_caps.h"  // engine availability, reason and the one selector: every upscaler row reads the table
+#include "nvn/gpu_caps.h"
+#ifndef __APPLE__
+#include "nvn/vulkan/framegen_sched.h"   // the maker that would fill this row, and its cap
+#endif  // engine availability, reason and the one selector: every upscaler row reads the table
 #include "menu.h"
 extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: this is the event loop's)
 void input_reset(void);
@@ -585,6 +588,35 @@ static void tab_display(void) {
         if (opt_toggle("AMD FSR Native AA", &on, false, d)) {
             g_settings.upscaler = on ? UPSCALE_FSR_AA : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
+        }
+    }
+#endif
+
+#ifndef __APPLE__
+    opt_section("Frame generation");
+    {
+        static const char *fg_modes[] = {"Off", "Auto", "Fixed"};
+        const char *maker = framegen_sched_maker();
+        int mode = framegen_menu_mode(g_settings.framegen);
+        char d[512];
+        if (maker && *maker) {
+            snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones (%s). Auto follows the "
+                     "display's refresh; Fixed asks for a set number, which the maker may cap.", maker);
+        } else {
+            snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones. Not available here: "
+                     "no frame generator could start on this device (the log says why).");
+            opt_disable_next();
+        }
+        if (opt_choice("Frame generation", &mode, fg_modes, 3, 0, d))
+            g_settings.framegen = framegen_menu_value(mode, g_settings.framegen);
+        if (mode == 2) {
+            static const char *mult[] = {"2x", "3x", "4x", "5x", "6x", "7x", "8x"};
+            int mi = g_settings.framegen > 1 ? g_settings.framegen - 2 : 0;
+            if (mi > 6) mi = 6;
+            if (opt_choice("Made frames", &mi, mult, 7, 0,
+                           "How many made frames follow each of the game's own: more is smoother and costs more. A "
+                           "maker that caps lower than this uses its own maximum."))
+                g_settings.framegen = mi + 2;
         }
     }
 #endif

@@ -231,10 +231,18 @@ int main(void) {
         CHECK(seen[3] >= 7, "the steady state is 3 made frames (%d of 8)", seen[3]);
     }
 
+    CASE("menu mapping");
+    CHECK(framegen_menu_mode(0) == 0 && framegen_menu_mode(1) == 1 && framegen_menu_mode(3) == 2 &&
+          framegen_menu_mode(8) == 2, "mode of 0/1/3/8");
+    CHECK(framegen_menu_value(0, 5) == 0, "Off clears the stored value");
+    CHECK(framegen_menu_value(1, 5) == 1, "Auto stores 1");
+    CHECK(framegen_menu_value(2, 5) == 5, "Fixed restores the last multiplier");
+    CHECK(framegen_menu_value(2, 0) == 2 && framegen_menu_value(2, 1) == 2, "Fixed with no memory asks for 2x");
+
     if (failures) {
         printf("test_framegen_sched: %d failure(s)\n", failures);
         return 1;
     }
-    printf("test_framegen_sched: OK (off, fixed, caps, auto, idle, real-first, transitions, env)\n");
+    printf("test_framegen_sched: OK (off, fixed, caps, auto, idle, real-first, transitions, env, menu)\n");
     return 0;
 }
