@@ -413,8 +413,10 @@ dist:
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	# NVIDIA DLSS and Frame Generation (tools/fetch_ngx.sh): their runtimes next to the exe, where dlss.c looks, with
-	# NVIDIA's license
-	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(NGX_SDK)/nvngx_dlssg.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
+	# NVIDIA's license. Without LARECOMP_NGX_SDK the zip has no DLSS at all: say so, not only when a player misses it.
+	@$(if $(filter-out aarch64,$(ARCH)),$(if $(NGX_SDK),,echo "WARNING: LARECOMP_NGX_SDK is not set: this build ships no NVIDIA DLSS / DLSS Frame Generation (run tools/fetch_ngx.sh build/ngx-sdk, then make dist LARECOMP_NGX_SDK=$$PWD/build/ngx-sdk)"))
+	$(if $(NGX_SDK),[ -f "$(NGX_SDK)/nvngx_dlssg.dll" ] || { echo "LARECOMP_NGX_SDK=$(NGX_SDK) has no nvngx_dlssg.dll (DLSS Frame Generation): re-run tools/fetch_ngx.sh $(NGX_SDK)"; exit 1; }; \
+	    cp "$(NGX_SDK)/nvngx_dlss.dll" "$(NGX_SDK)/nvngx_dlssg.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
 	# AMD FSR 3.1 / 4 (tools/fetch_fsr.sh; AMD ships x64 DLLs only): its signed DLLs next to the exe, where fsr.c looks
 	$(if $(filter aarch64,$(ARCH)),,$(if $(wildcard build/amd_fidelityfx_loader_vk.dll),cp build/amd_fidelityfx_loader_vk.dll build/amd_fidelityfx_upscaler_vk.dll build/AMD-FidelityFX-LICENSE.md "$(DIST)/"))
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
