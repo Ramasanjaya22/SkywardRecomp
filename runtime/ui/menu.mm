@@ -616,7 +616,7 @@ static void tab_display(void) {
         }
         if (opt_choice("Frame generation", &mode, fg_modes, 3, 0, d))
             g_settings.framegen = framegen_menu_value(mode, g_settings.framegen);
-        if (mode == 2) {
+        if (mode == 2 && maker && *maker) {   // no maker: the multiplier row would be a dead control
             static const char *mult[] = {"2x", "3x", "4x", "5x", "6x", "7x", "8x"};
             int mi = g_settings.framegen > 1 ? g_settings.framegen - 2 : 0;
             if (mi > 6) mi = 6;
