@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "../runtime/nvn/pace.h"
+#include "../runtime/nvn/fg_account.h"
 
 // ---- what pace.c reads
 #define VSYNC_NS 16666667ull
@@ -38,8 +39,9 @@ int rt_fps_target(void) { return fps_target; }
 
 // ---- cases
 // cpu: the game thread's CPU time; wait: its waits that count as busy (for the render thread, the GPU's previous
-// frame: the play log's machine was ~13 ms busy a frame with 3-6 ms of CPU); stall: a one-off busy stall (ms)
-typedef struct { double cpu, gpu, stall, wait; } Frame;
+// frame: the play log's machine was ~13 ms busy a frame with 3-6 ms of CPU); stall: a one-off busy stall (ms);
+// fg: a frame maker's GPU ms a frame (plan todo 14: noted apart, fg_account.h - the maker's share, not the game's)
+typedef struct { double cpu, gpu, stall, wait, fg; } Frame;
 typedef struct {
     const char *name;
     double secs;
@@ -127,6 +129,21 @@ static void dynres_steps(double t, int n, Frame *f) {
 // Fits 60 with no hitches: never held.
 static void steady(double t, int n, Frame *f) { f->cpu = 5 + noise(1), f->gpu = 11 + noise(1.5), f->stall = 0, f->wait = 8; }
 
+// Plan todo 14: a frame maker's GPU cost is not the game's. Held by a heavy stretch first (the game's GPU 20 ms), then
+// the game's own GPU fits 60 again (11 ms) with a maker adding 8 ms a frame - 19 ms the timer counts, 8 of them the
+// maker's share (fg_account.h): back to 60 anyway. fg_share_game: the same 8 ms in the game's own share, and the hold
+// stays - only the split makes the difference.
+static void fg_release(double t, int n, Frame *f) {
+    f->cpu = 4.5 + noise(1), f->stall = 0, f->wait = 8;
+    f->gpu = (t < 4 ? 20 : 11) + noise(1), f->fg = t < 4 ? 0 : 8 + noise(1);
+    zone = t < 4 ? 1 : 2;
+}
+static void fg_share_game(double t, int n, Frame *f) {
+    f->cpu = 4.5 + noise(1), f->stall = 0, f->wait = 8;
+    f->gpu = (t < 4 ? 20 : 19) + noise(1);
+    zone = t < 4 ? 1 : 2;
+}
+
 static int never_held(int holds, int backs, double held_s, double lc, bool end, double secs) { return holds == 0; }
 static int held_after(int holds, int backs, double held_s, double lc, bool end, double secs) {
     return holds == 1 && backs == 0 && end && held_s > secs - 5;  // (held within a few seconds and for the rest)
@@ -158,6 +175,13 @@ static const Case cases[] = {
      res_released},
     {"Dynamic's own steps: held backing off, scale steps at GPU 16-18 ms, then GPU 11.5 ms (backoff kept)", 45,
      dynres_steps, backoff_kept},
+    // plan todo 14: frame generation's GPU cost is not the game's. Held by a heavy stretch first (GPU 20 ms), then the
+    // game's own GPU fits 60 again (11 ms) with a maker adding 8 ms a frame (19 ms the timer counts): back to 60
+    // anyway - the maker's share is taken out (fg_account.h). fg_share_game: the same 8 ms in the game's own share, and
+    // it stays held - only the split makes the difference.
+    {"frame generation: held, then the game's GPU 11 ms + the maker's 8 ms a frame (excluded: back to 60)", 30, fg_release,
+     released},
+    {"the same 8 ms in the game's share: GPU 19 ms, held for good", 30, fg_share_game, held_after},
 };
 
 static int run(const Case *c) {
@@ -183,7 +207,8 @@ static int run(const Case *c) {
         if (!held && !game30) cpu += f.wait;  // (at 30 the GPU's last frame is long done: logged held, 3-6 ms busy)
         t_ns += (uint64_t)(cpu * 1e6);
         uint64_t ready = t0 + (uint64_t)((f.gpu > cpu ? f.gpu : cpu) * 1e6);
-        gpu_total_ns += (uint64_t)(f.gpu * 1e6);
+        gpu_total_ns += (uint64_t)((f.gpu + f.fg) * 1e6);  // (the backend's timer counts every submission, the maker's too)
+        fg_gpu_note((uint64_t)(f.fg * 1e6));               // (the maker's share, taken back out by pace.c: fg_account.h)
         uint64_t shown = (ready / VSYNC_NS + 1) * VSYNC_NS;  // (the next vsync: waited for idle)
         g_blocked_ns += shown - t_ns;
         game30 = shown - last_shown > VSYNC_NS + VSYNC_NS / 2;

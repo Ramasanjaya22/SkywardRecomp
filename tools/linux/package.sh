@@ -30,9 +30,9 @@ else
     MAKEARGS=(ARCH="$ARCH")
 fi
 
-# NVIDIA DLSS / DLAA (x86-64 only: NVIDIA ships no aarch64 build): the pinned SDK, sha256-checked (tools/fetch_ngx.sh);
-# its runtime goes next to the exe, where dlss.c looks, with NVIDIA's license (redistribution allowed by the owner's
-# agreement)
+# NVIDIA DLSS / DLAA and Frame Generation (x86-64 only: NVIDIA ships no aarch64 build): the pinned SDK, sha256-checked
+# (tools/fetch_ngx.sh); its runtimes go next to the exe, where dlss.c looks, with NVIDIA's license (redistribution
+# allowed by the owner's agreement)
 NGX=
 if [ "$ARCH" = x86_64 ]; then
     tools/fetch_ngx.sh build/ngx-sdk-linux linux
@@ -58,7 +58,7 @@ cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-B
 cp third_party/fonts/DejaVu/LICENSE "$APPDIR/usr/bin/DejaVu-LICENSE.txt"
 cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
 if [ -n "$NGX" ]; then
-    cp "$NGX"/libnvidia-ngx-dlss.so.* "$APPDIR/usr/bin/"
+    cp "$NGX"/libnvidia-ngx-dlss.so.* "$NGX"/libnvidia-ngx-dlssg.so.* "$APPDIR/usr/bin/"
     cp "$NGX/LICENSE.txt" "$APPDIR/usr/bin/NVIDIA-DLSS-LICENSE.txt"
 fi
 [ -d "$L/helper/skywardextract" ] || { echo "no .nsp extractor helper: tools/linux/rando_helper.sh $ARCH first"; exit 1; }
