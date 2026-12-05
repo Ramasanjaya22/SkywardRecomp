@@ -8,6 +8,8 @@ Windows app with a Vulkan renderer. Derived from [LAS Recomp](https://github.com
 <a href="https://ko-fi.com/ramaas8"><img alt="Support on Ko-fi" src="https://ko-fi.com/img/githubbutton_sm.svg" height="32"></a>
 <a href="https://github.com/sponsors/Ramasanjaya22"><img alt="Sponsor on GitHub" src="https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white&style=for-the-badge" height="32"></a>
 
+Listed on [Recompedia](https://recompedia.com), an index of Switch recompilation projects — see the
+[Skyward Sword HD entry](https://recompedia.com/recomp/skyward-sword-hd).
 > **Unofficial fan project, not affiliated with or endorsed by Nintendo.** "The Legend of Zelda" and "Skyward Sword"
 > are trademarks of Nintendo. This repository contains **no** game code, assets, fonts, keys or game files.
 > You must supply your own legally obtained copy of the game; the build generates C code locally from your files,
