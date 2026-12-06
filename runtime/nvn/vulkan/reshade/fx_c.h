@@ -23,6 +23,7 @@ void las_reshade_status(char *out, size_t n);  // the launcher's line ("" = off)
 bool las_reshade_ready(TexBackend *picture);  // would record grade it now (starts the preparation)
 bool las_reshade_record(VkCommandBuffer cb, TexBackend *picture);  // grades `picture` in place; false: left as it was
 void las_reshade_set_depth_provider(VkImageView (*provider)(uint32_t width, uint32_t height));
+void las_reshade_set_depth_orientation(int reversed);  // 1 reversed, 0 standard, -1 unknown (exec.c latches it)
 
 #ifdef __cplusplus
 }

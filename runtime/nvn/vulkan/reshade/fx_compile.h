@@ -16,6 +16,7 @@ struct FxCompileOptions {
     unsigned width, height;
     unsigned reshade_version;
     unsigned color_space, color_format, color_bit_depth;  // ReShade buffer macro values
+    bool depth_reversed = false;  // the game's depth direction (RESHADE_DEPTH_INPUT_IS_REVERSED)
 };
 
 struct FxShader {

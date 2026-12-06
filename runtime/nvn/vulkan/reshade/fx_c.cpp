@@ -31,5 +31,6 @@ void las_reshade_tick(void) {
 bool las_reshade_ready(TexBackend *picture) { return rt::reshade::ready(picture, false); }
 bool las_reshade_record(VkCommandBuffer cb, TexBackend *picture) { return rt::reshade::record(cb, picture, 0, false); }
 void las_reshade_set_depth_provider(VkImageView (*provider)(uint32_t, uint32_t)) { rt::reshade::set_depth_provider(provider); }
+void las_reshade_set_depth_orientation(int reversed) { rt::reshade::set_depth_orientation(reversed); }
 
 }

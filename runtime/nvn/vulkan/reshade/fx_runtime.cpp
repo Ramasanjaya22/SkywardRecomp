@@ -52,13 +52,16 @@ constexpr VkShaderStageFlags graphics = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_S
 constexpr VkImageSubresourceLayers color_layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 static std::atomic<bool> preview_bypassed{false};
 static DepthProvider depth_provider = nullptr;
+static std::atomic<int> depth_orientation{-1};  // 1 reversed, 0 standard, -1 not known yet
 
 struct Scene {
     uint32_t width, height;
     VkFormat format;
     bool hdr;
+    bool depth_reversed = false;
     bool operator==(const Scene& other) const {
-        return width == other.width && height == other.height && format == other.format && hdr == other.hdr;
+        return width == other.width && height == other.height && format == other.format && hdr == other.hdr &&
+               depth_reversed == other.depth_reversed;
     }
     bool operator!=(const Scene& other) const { return !(*this == other); }
 };
@@ -176,6 +179,7 @@ struct Pass {
     VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_CLEAR;
     std::array<Image*, 4> targets{};  // named render targets; target_count == 0: the ping-pong scene buffer
     uint32_t target_count = 0;
+    size_t technique = 0;  // the index of the technique's first pass: passes of one technique share it
 
     ~Pass() {
         if (pipeline) vkDestroyPipeline(g_vk.dev, pipeline, nullptr);
@@ -212,6 +216,8 @@ struct Program {
     Image scene_ping[2];
     bool initialized = false;
     bool depth = false;
+    bool depth_skip_logged = false;
+    std::vector<std::string> skipped;  // techniques left out at prepare: a pass the Vulkan path cannot draw
     uint64_t uploaded_at = 0;
     size_t resource_bytes = 0;
     uint64_t budget = 0;  // what the preset may add, taken once at its first resource (before any of its own)
@@ -793,7 +799,7 @@ Prepared prepare(Request request, Scene scene) {
             return result;
         }
         const FxCompileOptions options{scene.width, scene.height, 60000, scene.hdr ? 2u : 1u,
-                                       scene.hdr ? 10u : 28u, scene.hdr ? 16u : 8u};
+                                       scene.hdr ? 10u : 28u, scene.hdr ? 16u : 8u, scene.depth_reversed};
         struct Compiled {
             FxEffect effect;
             VkBuffer uniform_buffer;
@@ -836,40 +842,31 @@ Prepared prepare(Request request, Scene scene) {
                 result.message = "Missing technique " + id.name + " in " + id.shader;
                 return result;
             }
-            size_t pass_index = 0;
-            for (const auto& source : tech->passes) {
-                if (!graphics_pass(source, scene) || program->passes.size() >= 64) {
-                    result.message = "Unsupported pass in " + id.name + " (requires a fullscreen graphics pass)";
-                    return result;
-                }
-                if (scene.hdr && source.render_target_names[0].empty() && source.srgb_write_enable) {
-                    result.message = "Linear HDR output cannot use SRGBWriteEnable";
-                    return result;
-                }
+            // Build one pass; returns why it cannot be built, or "" when it is in program->passes.
+            auto build_pass = [&](const reshadefx::pass& source, size_t index) -> std::string {
+                const std::string where = id.name + " pass " + std::to_string(index) + ": ";
+                if (scene.hdr && source.render_target_names[0].empty() && source.srgb_write_enable)
+                    return "Linear HDR output cannot use SRGBWriteEnable";
                 auto pass = std::make_unique<Pass>();
                 pass->srgb_write = source.srgb_write_enable;
                 pass->uniform_buffer = info.uniform_buffer;
                 pass->uniform_size = info.uniform_size;
-                result.message = "Cannot create Vulkan pipeline for " + id.name;
                 std::vector<Resource*> targets;
                 bool targets_ready = true;
                 for (size_t i = 0; i < pass->targets.size(); ++i) {
                     if (source.render_target_names[i].empty()) continue;
                     const auto* texture = find_texture(info.effect, source.render_target_names[i]);
-                    if (!texture) return result;
+                    if (!texture) return where + "missing render target " + source.render_target_names[i];
+                    result.message = "Cannot make the render target " + texture->name;
                     Resource* named = make_resource(*program, info.resources, *texture, root / textures_folder, result.message);
-                    if (!named) return result;  // (make_resource says why)
+                    if (!named) return where + result.message;  // (make_resource says why)
                     if (named->upload || (source.viewport_width && source.viewport_width != named->image.width) ||
                         (source.viewport_height && source.viewport_height != named->image.height) ||
                         (!targets.empty() && (named->image.width != targets[0]->image.width ||
-                                              named->image.height != targets[0]->image.height))) {
-                        result.message = "Cannot render " + id.name + " into " + texture->name;
-                        return result;
-                    }
-                    if (pass->srgb_write && !named->image.srgb) {
-                        result.message = "RGBA16F target " + texture->name + " cannot use SRGBWriteEnable";
-                        return result;
-                    }
+                                              named->image.height != targets[0]->image.height)))
+                        return where + "cannot render into " + texture->name;
+                    if (pass->srgb_write && !named->image.srgb)
+                        return where + "RGBA16F target " + texture->name + " cannot use SRGBWriteEnable";
                     targets_ready &= named->ready;
                     targets.push_back(named);
                     pass->targets[pass->target_count++] = &named->image;
@@ -878,17 +875,39 @@ Prepared prepare(Request request, Scene scene) {
                     pass->copy_scene = !pass->target_count;
                     if (!pass->target_count || targets_ready) pass->load = VK_ATTACHMENT_LOAD_OP_LOAD;
                 }
+                result.message = "Cannot create Vulkan pipeline for " + id.name;
                 const bool bound = make_bindings(*program, *pass, info.effect, source, info.resources,
                                                  root / textures_folder, result.message);
                 const bool pipelined = bound && make_pipeline(*program, *pass, info.effect, source, cache.handle(),
                                                               cache_hits, result.message);
-                if (!bound || !pipelined) {
-                    result.message = id.name + " pass " + std::to_string(pass_index) + ": " + result.message;
-                    return result;
-                }
-                ++pass_index;
+                if (!bound || !pipelined) return where + result.message;
                 for (auto* target : targets) target->ready = true;
                 program->passes.push_back(std::move(pass));
+                return {};
+            };
+            // All or nothing per technique: a half-built one would write an intermediate into the picture. A compute or
+            // other pass this path cannot draw, or a target it cannot make, leaves the technique out; the rest still grades.
+            const size_t technique_start = program->passes.size();
+            std::string skip;
+            size_t pass_index = 0;
+            for (const auto& source : tech->passes) {
+                if (program->passes.size() >= 64) {
+                    result.message = "Unsupported pass in " + id.name + " (too many passes)";
+                    return result;
+                }
+                if (!graphics_pass(source, scene)) {
+                    skip = "needs a fullscreen graphics pass (compute and others are not drawn)";
+                    break;
+                }
+                skip = build_pass(source, pass_index++);
+                if (!skip.empty()) break;
+            }
+            if (skip.empty())
+                for (size_t i = technique_start; i < program->passes.size(); ++i) program->passes[i]->technique = technique_start;
+            if (!skip.empty()) {
+                program->passes.erase(program->passes.begin() + static_cast<std::ptrdiff_t>(technique_start), program->passes.end());
+                program->skipped.push_back(id.name);
+                fprintf(stderr, "[vk] ReShade: technique %s left out: %s\n", id.name.c_str(), skip.c_str());
             }
         }
         bool scene_written = false;
@@ -902,8 +921,14 @@ Prepared prepare(Request request, Scene scene) {
         const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
         fprintf(stderr, "[vk] ReShade: prepared in %.1f ms, Vulkan pipeline cache %u/%zu hits\n", elapsed.count(),
                 cache_hits, program->passes.size());
-        result.program = std::move(program);
         result.message = scene.hdr ? "Ready for linear HDR gameplay" : "Ready for SDR gameplay";
+        if (!program->skipped.empty()) {
+            std::string names;
+            for (const auto& name : program->skipped) names += (names.empty() ? "" : ", ") + name;
+            fprintf(stderr, "[vk] ReShade: Unsupported shader skipped: %s\n", names.c_str());
+            result.message += ". Unsupported shader skipped: " + names;
+        }
+        result.program = std::move(program);
     } catch (const std::exception& e) {
         result.message = e.what();
     }
@@ -999,7 +1024,23 @@ void update_sources(Program& p) {
     }
 }
 
+// LARECOMP_RESHADE_DEBUG: per second, how many DEPTH passes ran and how many were skipped for lack of a depth view.
+static struct { unsigned ran, skipped, presents, with_depth; std::chrono::steady_clock::time_point t0; } depth_stats;
+
 void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
+    static const bool stats_on = [] { const char* e = getenv("LARECOMP_RESHADE_DEBUG"); return e && atoi(e) != 0; }();
+    if (stats_on) {
+        const auto now = std::chrono::steady_clock::now();
+        if (depth_stats.t0 == std::chrono::steady_clock::time_point{}) depth_stats.t0 = now;
+        depth_stats.presents++;
+        if (depth) depth_stats.with_depth++;
+        if (now - depth_stats.t0 >= std::chrono::seconds(1)) {
+            fprintf(stderr, "[vk] ReShade depth/s: presents %u, depth view %u, DEPTH passes run %u, skipped %u\n",
+                    depth_stats.presents, depth_stats.with_depth, depth_stats.ran, depth_stats.skipped);
+            depth_stats = {};
+            depth_stats.t0 = now;
+        }
+    }
     update_sources(p);
     if (!p.initialized) {
         std::vector<VkImageMemoryBarrier2> barriers;
@@ -1048,7 +1089,25 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
     vk_full_barrier(cmd);
     blit(cmd, image, p.scene_ping[0].image, p.scene);
     unsigned read = 0;
+    const auto samples_depth = [](const Pass& ps) {
+        return std::any_of(ps.bindings.begin(), ps.bindings.end(), [](const Binding& b) { return b.depth; });
+    };
+    // Without this frame's world depth a technique with a DEPTH pass is left out whole: running only its other passes
+    // would combine render targets nothing wrote this frame (the blocky blue / black garbage).
+    std::vector<size_t> no_depth;
+    if (!depth)
+        for (const auto& pass : p.passes)
+            if (samples_depth(*pass)) no_depth.push_back(pass->technique);
     for (const auto& pass : p.passes) {
+        if (!no_depth.empty() && std::find(no_depth.begin(), no_depth.end(), pass->technique) != no_depth.end()) {
+            depth_stats.skipped++;
+            if (!p.depth_skip_logged) {
+                p.depth_skip_logged = true;
+                fprintf(stderr, "[vk] ReShade: techniques with a depth pass skipped on frames without world depth\n");
+            }
+            continue;
+        }
+        if (depth && samples_depth(*pass)) depth_stats.ran++;
         vk_full_barrier(cmd);
         const auto& input = p.scene_ping[read];
         const auto& output = pass->target_count ? *pass->targets[0] : p.scene_ping[read ^ 1];
@@ -1226,6 +1285,7 @@ std::string status() {
 }
 
 void set_depth_provider(DepthProvider provider) { depth_provider = provider; }
+void set_depth_orientation(int reversed) { depth_orientation.store(reversed, std::memory_order_release); }
 
 void tick() {
     auto& s = state();
@@ -1282,7 +1342,8 @@ static bool poll(TexBackend* picture, bool native_hdr) {
         }
         return false;
     }
-    const Scene scene{picture->width, picture->height, picture->format, native_hdr};
+    const Scene scene{picture->width, picture->height, picture->format, native_hdr,
+                      depth_orientation.load(std::memory_order_acquire) == 1};
     auto& s = state();
     std::lock_guard lock(s.mutex);
     if (!s.request.preset) return false;
@@ -1321,15 +1382,10 @@ static bool poll(TexBackend* picture, bool native_hdr) {
         }
         return false;
     }
-    if (s.active->depth && !(depth_provider && depth_provider(scene.width, scene.height))) {
-        static bool said;
-        if (!said) {
-            said = true;
-            fprintf(stderr, "[vk] ReShade: this preset samples DEPTH and the frame has no world depth yet\n");
-        }
-        return false;
-    }
-    return true;
+    // Asked here, before the depth blit in reshade_grade: the provider allocates the picture-sized depth image that
+    // blit fills. Without this call the first frame would sample an image nobody has written.
+    if (s.active->depth && depth_provider) depth_provider(scene.width, scene.height);
+    return true;  // (a DEPTH pass without this frame's depth is skipped in render(), the rest still grades)
 }
 
 bool ready(TexBackend* picture, bool native_hdr) { return poll(picture, native_hdr); }
@@ -1340,10 +1396,7 @@ bool record(VkCommandBuffer cmd, TexBackend* picture, uint32_t level, bool nativ
     std::lock_guard lock(s.mutex);
     if (!s.active) return false;
     VkImageView depth = VK_NULL_HANDLE;
-    if (s.active->depth) {
-        depth = depth_provider ? depth_provider(picture->width, picture->height) : VK_NULL_HANDLE;
-        if (!depth) return false;
-    }
+    if (s.active->depth && depth_provider) depth = depth_provider(picture->width, picture->height);
     render(cmd, *s.active, picture->image, depth);
     return true;
 }

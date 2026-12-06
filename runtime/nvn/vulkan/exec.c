@@ -1842,10 +1842,6 @@ static bool hud_census_on(void) {
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
 static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf, jx, jy; } mot_cap;
-// The world draw's depth for ReShade: motion_run() clears mot_cap.valid before the present, and a preset sampling
-// DEPTH still grades then. The present does not consume it: a re-present of the same picture grades it again.
-static bool reshade_depth_fresh;
-static uint64_t reshade_depth_frame;  // the game frame it was captured in: a frame submits several times
 // The stored AMD temporal engine (FSR 3.1 / 4 or FSR Native AA) when this device can run it: gpu_caps owns that
 // question, so an unavailable value is kept in the ini but does not run (no silent swap to FSR 1).
 static bool fsr_wanted(void) { return gpu_caps_selected_path() == GPU_PATH_AMD_TEMPORAL; }
@@ -1860,8 +1856,6 @@ static bool motion_on(void) {
 static void motion_capture(const float *u, float vx, float vy, float vw, float vh, float zn, float zf, TexBackend *color,
                            TexBackend *depth) {
     mot_cap.valid = true; mot_cap.stale = false;
-    reshade_depth_fresh = true;
-    reshade_depth_frame = vk_frame_counter();
     mot_cap.color = color; mot_cap.depth = depth;
     memcpy(mot_cap.view, u, sizeof mot_cap.view);
     for (int i = 0; i < 16; i++) mot_cap.vp[i] = u[32 + i];
@@ -1871,14 +1865,67 @@ static void motion_capture(const float *u, float vx, float vy, float vw, float v
     if (hud_census_on()) { hud_ndraws = 0; hud_capture_draw = true; hud_pre_copied = false; }  // a new census frame
 }
 // textures.c backend_texture_destroyed: a capture of that image is dropped, its pointers would dangle
-void motion_forget(TexBackend *b) {
-    if (mot_cap.color == b || mot_cap.depth == b) mot_cap.valid = false;
-    if (mot_cap.depth == b) {  // (ReShade's depth view outlives mot_cap.valid: never hand it a freed backend)
-        mot_cap.depth = NULL;
-        mot_cap.stale = true;
-        reshade_depth_fresh = false;
+// ReShade's depth: the main 3D scene's depth target is the one that takes the most depth-tested world draws in a frame.
+// Shadow, reflection and UI passes draw fewer, into other targets, so the choice does not depend on which draw came last
+// (that switched the source every few frames: the flicker). A target cleared after its last draw is not the scene's now.
+#define RS_SLOTS 8
+typedef struct { TexBackend *depth; uint32_t draws; bool cleared; } RsSlot;
+static RsSlot rs_slots[RS_SLOTS], rs_last[RS_SLOTS];  // this game frame's, and the frame before's (a present can follow the next frame's first draw)
+static uint64_t rs_slots_frame;
+static void reshade_note_draw(TexBackend *depth) {
+    const uint64_t f = vk_frame_counter();
+    if (f != rs_slots_frame) {
+        if (rs_slots_frame) memcpy(rs_last, rs_slots, sizeof rs_slots);
+        memset(rs_slots, 0, sizeof rs_slots);
+        rs_slots_frame = f;
+    }
+    RsSlot *s = NULL;
+    for (int i = 0; i < RS_SLOTS && !s; i++) if (rs_slots[i].depth == depth) s = &rs_slots[i];
+    for (int i = 0; i < RS_SLOTS && !s; i++) if (!rs_slots[i].depth) s = &rs_slots[i];
+    if (!s) {
+        s = &rs_slots[0];
+        for (int i = 1; i < RS_SLOTS; i++) if (rs_slots[i].draws < s->draws) s = &rs_slots[i];
+    }
+    if (s->depth != depth) *s = (RsSlot){depth, 0, false};
+    s->draws++;
+    s->cleared = false;
+}
+static void reshade_note_clear(TexBackend *depth) {
+    if (!depth) return;
+    for (int i = 0; i < RS_SLOTS; i++) if (rs_slots[i].depth == depth) rs_slots[i].cleared = true;
+}
+static void reshade_forget_slots(TexBackend *b) {
+    for (int i = 0; i < RS_SLOTS; i++) {
+        if (rs_slots[i].depth == b) rs_slots[i] = (RsSlot){0};
+        if (rs_last[i].depth == b) rs_last[i] = (RsSlot){0};
     }
 }
+// The scene's depth for this present: the frame's winner, or the frame before's when this frame has drawn nothing yet.
+// NULL when no candidate is usable: at least the picture's size (min_w, min_h) and not cleared after its last draw.
+static TexBackend *reshade_main_depth(uint32_t min_w, uint32_t min_h) {
+    bool drawn = false;
+    for (int i = 0; i < RS_SLOTS; i++) drawn |= rs_slots[i].draws != 0;
+    const RsSlot *slots = drawn ? rs_slots : rs_last;
+    const RsSlot *best = NULL;
+    for (int i = 0; i < RS_SLOTS; i++) {
+        const RsSlot *s = &slots[i];
+        if (!s->depth || !s->draws || s->cleared || s->depth->width < min_w || s->depth->height < min_h) continue;
+        if (!best || s->draws > best->draws ||
+            (s->draws == best->draws && (uint64_t)s->depth->width * s->depth->height >
+                                            (uint64_t)best->depth->width * best->depth->height))
+            best = s;
+    }
+    return best ? best->depth : NULL;
+}
+
+void motion_forget(TexBackend *b) {
+    reshade_forget_slots(b);
+    if (mot_cap.color == b || mot_cap.depth == b) mot_cap.valid = false;
+    if (mot_cap.depth == b) { mot_cap.depth = NULL; mot_cap.stale = true; }
+}
+// The game's last depth clear value, for ReShade's depth direction (the world draw's depth test decides it, below).
+static float reshade_clear_depth = 1.0f;
+static bool reshade_clear_seen;
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
     begin_pass();
@@ -1888,7 +1935,8 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     if (depth && pass_depth && mot_cap.valid && pass_depth_tb == mot_cap.depth) mot_cap.stale = true;  // (motion: the world's depth is cleared)
-    if (depth && pass_depth && pass_depth_tb == mot_cap.depth) reshade_depth_fresh = false;
+    if (depth && pass_depth) { reshade_clear_depth = dval; reshade_clear_seen = true; }  // (ReShade's depth direction)
+    if (depth && pass_depth) reshade_note_clear(pass_depth_tb);
     bool simple = (index < 0 || (mask & 0xF) == 0xF) && (!stencil || (smask & 0xFF) == 0xFF);
     if (simple) {
         VkClearAttachment a[2];
@@ -6623,8 +6671,25 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         set_viewport(vx, vy, vw, vh, zn, zf);
         // motion: a depth-tested, depth-writing draw into the presented image (the world's), with the scene camera
-        if ((motion_on() || hud_census_on() || actor_census_on()) && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
+        // (ReShade needs this capture too: a preset sampling DEPTH has no depth without it)
+        if ((motion_on() || hud_census_on() || actor_census_on() || las_reshade_enabled()) && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
             st.rt.color[0]->backend && renderer_texture_presented(st.rt.color[0]) && st.ubuf[0][5].addr && st.ubuf[0][5].size >= 320) {
+            // ReShade's depth direction from the game's own clear and depth test: reversed-Z clears to 0 and passes GREATER,
+            // standard clears to 1 and passes LESS. Latched at the first world draw that shows it.
+            static int reshade_orient = -1;
+            if (reshade_orient < 0 && reshade_clear_seen) {
+                const VkCompareOp op = compare_fn(st.ds[2]);
+                const bool greater = op == VK_COMPARE_OP_GREATER || op == VK_COMPARE_OP_GREATER_OR_EQUAL;
+                const bool less = op == VK_COMPARE_OP_LESS || op == VK_COMPARE_OP_LESS_OR_EQUAL;
+                if (reshade_clear_depth <= 0.0f && greater) reshade_orient = 1;
+                else if (reshade_clear_depth >= 1.0f && less) reshade_orient = 0;
+                if (reshade_orient >= 0) {
+                    las_reshade_set_depth_orientation(reshade_orient);
+                    fprintf(stderr, "[vk] ReShade: depth runs %s (clear %g, depth test %d)\n",
+                            reshade_orient ? "reversed" : "standard", (double)reshade_clear_depth, (int)op);
+                }
+            }
+            reshade_note_draw(st.rt.depth->backend);
             motion_capture((const float *)(uintptr_t)st.ubuf[0][5].addr, vx, vy, vw, vh, zn, zf, st.rt.color[0]->backend,
                            st.rt.depth->backend);
             if (actor_census_on()) actor_census_draw(pr);
@@ -8022,7 +8087,8 @@ static void reshade_grade_regions(const float crop[4], float fx, float fy, bool 
 }
 // reshade grade regions: end
 
-static bool reshade_depth_now;        // the depth taken for this present (see reshade_depth_view)
+static TexBackend *reshade_depth_src;  // this present's scene depth (reshade_main_depth); NULL: none this frame
+static unsigned rs_dbg_presents, rs_dbg_no_src, rs_dbg_blits;  // LARECOMP_RESHADE_DEBUG counters (reshade_grade)
 static TexBackend reshade_scratch;    // the picture's graded copy (the present samples it instead of the picture)
 static TexBackend reshade_depth_img;  // the world depth's crop, at the picture's size, for a preset sampling DEPTH
 
@@ -8037,37 +8103,40 @@ static void reshade_free_image(TexBackend *s) {
     s->mem = VK_NULL_HANDLE;
 }
 
-// The picture-sized depth a preset sampling DEPTH gets: mot_cap.depth's crop, which the blit in reshade_grade fills
-// every graded frame. It is allocated here but not filled; NULL when this present has no usable world depth (a depth
-// texture without the DEPTH aspect, R32_SFLOAT-as-depth, is refused, as before).
+// The picture-sized depth a preset sampling DEPTH gets: the crop of this present's scene depth, which reshade_grade blits
+// into it every graded frame. A frame with no scene depth keeps the last copy (so the preset's input does not drop out
+// for that frame). NULL only when there is no copy at this size yet, or the scene depth is multisampled / not depth.
 static VkImageView reshade_depth_view(uint32_t w, uint32_t h) {
-    if (!reshade_depth_now || !mot_cap.depth) {
-        // Why a DEPTH preset gets no depth this present (once per two seconds): the gate above is otherwise silent.
+    // LARECOMP_RESHADE_NODEPTH=1 (a test): no DEPTH view, so the DEPTH passes are skipped. If the blue goes with it, the
+    // depth copy (or the pass reading it) is the cause.
+    static int nodepth = -1;
+    if (nodepth < 0) { const char *e = getenv("LARECOMP_RESHADE_NODEPTH"); nodepth = e && atoi(e) != 0; }
+    if (nodepth) return VK_NULL_HANDLE;
+    TexBackend *src = reshade_depth_src;
+    TexBackend *d = &reshade_depth_img;
+    if (!src) {
+        // Why a DEPTH preset gets a held copy or none (once per two seconds).
         static uint64_t said_at;
         uint64_t t = SDL_GetTicksNS();
         if (t - said_at > 2000000000ull) {
             said_at = t;
-            LOG("[vk] ReShade: no world depth for this present (fresh %d, seq %d in window %d, mot_cap.depth %p, valid %d, stale %d, fmt %#x, samples %u)\n",
-                (int)reshade_depth_fresh, (int)reshade_depth_frame,
-                (int)(reshade_depth_now), (void *)mot_cap.depth,
-                mot_cap.depth ? (int)mot_cap.valid : 0, mot_cap.depth ? (int)mot_cap.stale : 0,
-                mot_cap.depth ? mot_cap.depth->format : 0, mot_cap.depth ? (unsigned)mot_cap.depth->samples : 0);
+            LOG("[vk] ReShade: no scene depth this present (held copy %ux%u, want %ux%u)\n", d->width, d->height, w, h);
         }
-        return VK_NULL_HANDLE;
-    }
-    if (mot_cap.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return VK_NULL_HANDLE;
-    TexBackend *d = &reshade_depth_img;
-    if (d->image && (d->width != w || d->height != h || d->format != mot_cap.depth->format)) reshade_free_image(d);
-    if (!d->image) {
-        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-                                .format = mot_cap.depth->format, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
-                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
-        d->format = mot_cap.depth->format; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
-        d->samples = 1; d->aspect = VK_IMAGE_ASPECT_DEPTH_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
-        vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+        if (!d->image || d->width != w || d->height != h) return VK_NULL_HANDLE;
+    } else {
+        if (src->samples != VK_SAMPLE_COUNT_1_BIT || !(src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return VK_NULL_HANDLE;
+        if (d->image && (d->width != w || d->height != h || d->format != src->format)) reshade_free_image(d);
+        if (!d->image) {
+            VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                    .format = src->format, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                    .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                    .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+            VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
+            d->format = src->format; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
+            d->samples = 1; d->aspect = VK_IMAGE_ASPECT_DEPTH_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+            vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+        }
     }
     static const VkComponentMapping id = {0};
     return vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -8094,21 +8163,32 @@ static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend
     if (!las_reshade_enabled()) {  // (idle: give the copies back)
         reshade_free_image(s);
         reshade_free_image(&reshade_depth_img);
+        reshade_depth_src = NULL;
         return pic;
-    }
-    // This frame's world draw, or the frame before (motion_run clears mot_cap.valid before the present; a re-present
-    // keeps the captured depth). Not consumed here: a later re-present of the same picture can still take it.
-    {
-        extern uint64_t vk_frame_counter(void);
-        // Per game frame, not per submission: one frame hands the recorder several submissions, so a window of one
-        // submission never spans the world draw to the present.
-        const uint64_t frame_now = vk_frame_counter();
-        reshade_depth_now = reshade_depth_fresh && reshade_depth_frame && frame_now >= reshade_depth_frame &&
-                            frame_now - reshade_depth_frame <= 1;
     }
     uint32_t cw = (uint32_t)lroundf(scene->width * fx), ch = (uint32_t)lroundf(scene->height * fy);  // (the contents' size)
     if (cw > scene->width) cw = scene->width;
     if (ch > scene->height) ch = scene->height;
+    // The scene's depth for this present: the main 3D target (reshade_main_depth), not whichever draw came last.
+    reshade_depth_src = reshade_main_depth(cw, ch);
+    // LARECOMP_RESHADE_DEBUG: per second, how often this present had a scene depth, and how often the copy was refreshed.
+    {
+        static uint64_t t0;
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("LARECOMP_RESHADE_DEBUG"); on = e && atoi(e) != 0; }
+        if (on) {
+            const uint64_t now = SDL_GetTicksNS();
+            if (!t0) t0 = now;
+            rs_dbg_presents++;
+            if (!reshade_depth_src) rs_dbg_no_src++;
+            if (now - t0 >= 1000000000ull) {
+                LOG("[vk] ReShade depth copy/s: presents %u, no scene depth %u, copies refreshed %u\n", rs_dbg_presents,
+                    rs_dbg_no_src, rs_dbg_blits);
+                rs_dbg_presents = rs_dbg_no_src = rs_dbg_blits = 0;
+                t0 = now;
+            }
+        }
+    }
     float color[4], depth[4];
     reshade_grade_regions(crop, fx, fy, upscaled, pic->width, pic->height, cw, ch, color, depth);
     int x = (int)lroundf(color[0]), y = (int)lroundf(color[1]), w = (int)lroundf(color[2]), h = (int)lroundf(color[3]);
@@ -8154,25 +8234,39 @@ static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend
     const VkImageCopy c = {l, {x, y, 0}, l, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
     rec_CmdCopyImage(cb, pic->image, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_full_barrier(cb);
-    if (reshade_depth_now && reshade_depth_img.image && mot_cap.depth &&
-        reshade_depth_img.format == mot_cap.depth->format && reshade_depth_img.width == s->width &&
+    // The copy is refreshed only when this present has a scene depth; otherwise the preset gets the last copy (reshade_depth_view).
+    const TexBackend *src = reshade_depth_src;
+    if (src && (src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && src->samples == VK_SAMPLE_COUNT_1_BIT && reshade_depth_img.image &&
+        reshade_depth_img.format == src->format && reshade_depth_img.width == s->width &&
         reshade_depth_img.height == s->height) {  // (only the image the provider just sized for this picture)
-        // The world depth's crop (the contents' region the window shows) blitted whole into the picture-sized copy, so
+        // The scene depth's crop (the contents' region the window shows) blitted whole into the picture-sized copy, so
         // the preset addresses both with the same uv. NEAREST: resampling depth values would change them.
         int dx = (int)lroundf(depth[0]), dy = (int)lroundf(depth[1]);
         int dw = (int)lroundf(depth[2]), dh = (int)lroundf(depth[3]);
         if (dx < 0) dx = 0;
         if (dy < 0) dy = 0;
-        if (dx + dw > (int)mot_cap.depth->width) dw = (int)mot_cap.depth->width - dx;
-        if (dy + dh > (int)mot_cap.depth->height) dh = (int)mot_cap.depth->height - dy;
+        if (dx + dw > (int)src->width) dw = (int)src->width - dx;
+        if (dy + dh > (int)src->height) dh = (int)src->height - dy;
         if (dw >= 1 && dh >= 1) {
-            VkImageAspectFlags da = (mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                                                        : VK_IMAGE_ASPECT_COLOR_BIT;
-            const VkImageBlit bl = {{da, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}},
-                                    {da, 0, 0, 1}, {{0, 0, 0}, {(int32_t)reshade_depth_img.width, (int32_t)reshade_depth_img.height, 1}}};
-            rec_CmdBlitImage(cb, mot_cap.depth->image, VK_IMAGE_LAYOUT_GENERAL, reshade_depth_img.image,
-                             VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
-            vk_full_barrier(cb);
+            const VkImageBlit bl = {{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}},
+                                    {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                    {{0, 0, 0}, {(int32_t)reshade_depth_img.width, (int32_t)reshade_depth_img.height, 1}}};
+            rec_CmdBlitImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, reshade_depth_img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+                             VK_FILTER_NEAREST);
+            rs_dbg_blits++;
+            // Explicit depth-aspect hand-over: the blit's TRANSFER_DST writes must be visible to the preset's sampled reads
+            // (fragment and compute) before any pass samples DEPTH. GENERAL to GENERAL: no layout change.
+            const VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                              .srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT,
+                                              .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                              .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                              .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                              .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                              .image = reshade_depth_img.image,
+                                              .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
+            const VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                                          .pImageMemoryBarriers = &ib};
+            rec_CmdPipelineBarrier2(cb, &dep);
         }
     }
     bool ok = las_reshade_record(cb, s);

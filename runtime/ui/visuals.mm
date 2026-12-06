@@ -486,6 +486,18 @@ static const ShaderMeta &get_shader_meta(const char *root, const std::string &fx
 
 // ---------------- Preset Parser, Writer & Analyzer ----------------
 
+// The list's short name: the pack's group prefix goes (it is the same on every row), underscores become spaces, and
+// "NoBlur" reads as "(No Blur)": "HenrikoMagnifico_Ultra_NoBlur" -> "Ultra (No Blur)". The file name stays as it is.
+static std::string preset_label(const std::string &name) {
+  std::string s = name;
+  const std::string grp = "HenrikoMagnifico_";
+  if (s.compare(0, grp.size(), grp) == 0) s.erase(0, grp.size());
+  for (char &c : s) if (c == '_') c = ' ';
+  size_t nb = s.find("NoBlur");
+  if (nb != std::string::npos) s.replace(nb, 6, "(No Blur)");
+  return s;
+}
+
 static PresetSummary summarize_preset_file(const char *root, const char *name_no_ext) {
   PresetSummary sum;
   sum.name = name_no_ext;
@@ -714,7 +726,7 @@ static AnomalyInfo analyze_preset_anomalies(const PresetDoc &doc) {
 
   std::vector<std::string> notes;
   if (info.high_sharpen) notes.push_back("Sharpening intensity is high (may cause haloing)");
-  if (info.stacked_color) notes.push_back("Multiple color graders stacked (check black crush / oversaturation)");
+  if (info.stacked_color) notes.push_back("Multiple color graders active: watch for oversaturation");
   if (info.heavy_rt) notes.push_back("Multiple heavy GI/AO/SSR effects active (high GPU cost)");
   for (size_t i = 0; i < notes.size(); i++) {
     if (i > 0) info.summary += " | ";
@@ -763,6 +775,7 @@ static int g_filter_group = 0; // 0 = All, 1 = Light, 2 = Heavy/RT
 static bool g_show_disabled_techs = true;
 static bool g_only_modified_params = false;
 static bool g_show_advanced_params = false;
+static bool g_adv_mode = false; // Advanced off: only the preset list, the enabled effects and Save/Reset (progressive disclosure)
 static std::string g_selected_fx; // active shader highlighted in Pipeline -> jump to Tuning
 static std::string g_toast_msg;
 static double g_toast_until = 0.0;
@@ -1066,7 +1079,7 @@ static std::string fit_text(const std::string &s, float max_w) {
   return t + "...";
 }
 
-static void draw_visuals_footer_bar(float scale, bool can_act, bool dirty) {
+static void draw_visuals_footer_bar(float scale) {
   ImVec2 p = ImGui::GetCursorScreenPos();
   float w = ImGui::GetContentRegionAvail().x;
   float h = ImGui::GetFrameHeight();
@@ -1074,20 +1087,9 @@ static void draw_visuals_footer_bar(float scale, bool can_act, bool dirty) {
   dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), PAL_SCRIM, 4.0f * scale);
   dl->AddLine(p, ImVec2(p.x + w, p.y), PAL_HAIRLINE, 1.0f);
 
-  const char *hint = "Click: Pick / Toggle   |   Drag Slider: Tune   |   R: Reset Param   |   Esc: Back";
+  const char *hint = "Enter: Apply | Esc: Back";
   ImVec2 ts = ImGui::CalcTextSize(hint);
   dl->AddText(ImVec2(p.x + 8.0f * scale, p.y + (h - ts.y) * 0.5f), PAL_DIM, hint);
-
-  if (can_act) {
-    char right[96];
-    snprintf(right, sizeof right, "%d presets | %d shaders | %d textures%s",
-             g_scan.presets_n, g_scan.shaders, g_scan.textures, dirty ? " | Unsaved" : "");
-    ImVec2 rts = ImGui::CalcTextSize(right);
-    if (rts.x + ts.x + 28.0f * scale < w) {
-      dl->AddText(ImVec2(p.x + w - rts.x - 8.0f * scale, p.y + (h - rts.y) * 0.5f),
-                  dirty ? PAL_WARN : PAL_DIM, right);
-    }
-  }
   ImGui::Dummy(ImVec2(w, h));
 }
 
@@ -1161,19 +1163,10 @@ extern "C" void visuals_draw(float scale) {
 
   // --- Master Power Switch Row ---
   {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(PAL_DIM_V4, "POST-PROCESSING");
-    ImGui::SameLine();
-    const char *tag = !is_on ? "OFF" : (waiting ? "[Waiting]" : "[Live]");
-    float tag_w = ImGui::CalcTextSize(tag).x + 12.0f * scale;
-    float badge_x = ImGui::GetContentRegionMax().x - tag_w;
-    if (badge_x > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(badge_x);
-    draw_badge(tag, is_on ? PAL_NAVY_HI : PAL_SCRIM, is_on ? PAL_OK : PAL_DIM, scale);
-
     if (g_summaries.empty()) ImGui::BeginDisabled();
     ImGui::PushStyleColor(ImGuiCol_Button, is_on ? PAL_NAVY_HI_V4 : PAL_NAVY_V4);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, PAL_ACCENT_DIM_V4);
-    if (ImGui::Button(is_on ? "Turn Post-Processing OFF##pwr" : "Turn Post-Processing ON##pwr",
+    if (ImGui::Button(is_on ? "Post-Processing: On##pwr" : "Post-Processing: Off##pwr",
                       ImVec2(-FLT_MIN, ImGui::GetFrameHeight() + 4.0f * scale))) {
       g_select_failed = false;
       if (is_on) {
@@ -1193,18 +1186,25 @@ extern "C" void visuals_draw(float scale) {
       active_file = g_sel;
     }
     ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip(is_on ? "Turn all post-processing effects off." : "Turn post-processing on with the picked preset.");
     if (g_summaries.empty()) ImGui::EndDisabled();
 
+    if (is_on && waiting) ImGui::TextColored(PAL_DIM_V4, "Applies in-game");
+    // (the runtime's status names the techniques it left out; the Vulkan path skips them, the rest still grades)
+    if (is_on && strstr(st, "Unsupported shader skipped") != NULL) ImGui::TextColored(PAL_WARN_V4, "Unsupported shader skipped");
     if (g_select_failed) ImGui::TextColored(PAL_ERR_V4, "Preset load failed.");
   }
 
   ImGui::Separator();
 
-  // --- Search & Quick Filter Pills ---
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  ImGui::InputTextWithHint("##psearch", "Search presets...", g_preset_search, sizeof g_preset_search);
+  // Search and filter only when the list is long enough to need them
+  const bool many_presets = g_scan.presets_n > 15;
+  if (!many_presets) g_filter_group = 0;
+  if (many_presets) {
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##psearch", "Search presets...", g_preset_search, sizeof g_preset_search);
 
-  {
     const char *flabels[3] = {"All", "Light/Med", "Heavy/RT"};
     float bw = (ImGui::GetContentRegionAvail().x - 12.0f * scale) / 3.0f;
     for (int f = 0; f < 3; f++) {
@@ -1217,7 +1217,7 @@ extern "C" void visuals_draw(float scale) {
     }
   }
 
-  // --- Grouped Preset List (scrollable middle area, leaves room for bottom file bar) ---
+  // --- Flat preset list (one row per preset, scrolls; leaves room for the bottom buttons) ---
   float footer_h = ImGui::GetFrameHeightWithSpacing() + 2.0f * ImGui::GetStyle().ItemSpacing.y;
   float list_h = ImGui::GetContentRegionAvail().y - footer_h;
   if (list_h < 100.0f * scale) list_h = 100.0f * scale;
@@ -1227,97 +1227,63 @@ extern "C" void visuals_draw(float scale) {
     ImGui::TextColored(PAL_DIM_V4, "No presets found.");
     ImGui::TextWrapped("Put .ini files in reshade/presets and shaders in reshade/shaders, then click Rescan.");
   } else {
-    const char *group_names[3] = {"FEATURED / BUNDLES", "CUSTOM PRESETS", "EXPERIMENTAL / RTGI"};
-    for (int grp = 0; grp < 3; grp++) {
-      // Check if group has any matching items
-      std::vector<size_t> indices;
-      for (size_t i = 0; i < g_summaries.size(); i++) {
-        const auto &s = g_summaries[i];
-        if (s.group != grp) continue;
-        if (!matches_shell_and_local(s.name, g_preset_search)) continue;
-        if (g_filter_group == 1 && s.tier == LOAD_HEAVY) continue;
-        if (g_filter_group == 2 && s.tier != LOAD_HEAVY) continue;
-        indices.push_back(i);
+    for (size_t i = 0; i < g_summaries.size(); i++) {
+      const auto &s = g_summaries[i];
+      if (!matches_shell_and_local(s.name, g_preset_search)) continue;
+      if (g_filter_group == 1 && s.tier == LOAD_HEAVY) continue;
+      if (g_filter_group == 2 && s.tier != LOAD_HEAVY) continue;
+
+      bool is_active_live = (is_on && s.filename == active_file);
+      bool is_inspected = (s.filename == g_inspect_filename);
+
+      ImGui::PushID((int)i);
+      ImVec2 row_pos = ImGui::GetCursorScreenPos();
+      float row_w = ImGui::GetContentRegionAvail().x;
+      float row_h = ImGui::GetTextLineHeight() + 16.0f * scale; // one line, about 36 px at this scale
+
+      if (ImGui::InvisibleButton("##prow", ImVec2(row_w, row_h))) {
+        g_inspect_filename = s.filename;
+        if (can_act) {
+          load_preset_doc(root, s.filename, g_doc);
+          g_selected_fx.clear();
+          // Clicking a preset directly activates it when Post-Processing is ON, or selects it cleanly
+          g_select_failed = !las_reshade_select(s.filename.c_str());
+          visuals_rescan(true);
+          is_on = las_reshade_enabled();
+          active_file = g_sel;
+          if (g_select_failed) set_toast("Could not load " + s.name, true);
+          else set_toast("Active preset: " + s.name);
+        }
       }
-      if (indices.empty()) continue;
+      bool hov = ImGui::IsItemHovered();
+      ImDrawList *dl = ImGui::GetWindowDrawList();
 
-      ImGui::Spacing();
-      ImGui::TextColored(PAL_DIM_V4, "%s (%d)", group_names[grp], (int)indices.size());
-
-      for (size_t k = 0; k < indices.size(); k++) {
-        const auto &s = g_summaries[indices[k]];
-        bool is_active_live = (is_on && s.filename == active_file);
-        bool is_inspected = (s.filename == g_inspect_filename);
-
-        ImGui::PushID((int)indices[k]);
-        ImVec2 row_pos = ImGui::GetCursorScreenPos();
-        float row_w = ImGui::GetContentRegionAvail().x;
-        float row_h = ImGui::GetTextLineHeight() * 2.0f + 16.0f * scale;
-
-        if (ImGui::InvisibleButton("##prow", ImVec2(row_w, row_h))) {
-          g_inspect_filename = s.filename;
-          if (can_act) {
-            load_preset_doc(root, s.filename, g_doc);
-            g_selected_fx.clear();
-            // Clicking a preset directly activates it when Post-Processing is ON, or selects it cleanly
-            g_select_failed = !las_reshade_select(s.filename.c_str());
-            visuals_rescan(true);
-            is_on = las_reshade_enabled();
-            active_file = g_sel;
-            if (g_select_failed) set_toast("Could not load " + s.name, true);
-            else set_toast("Active preset: " + s.name);
-          }
-        }
-        bool hov = ImGui::IsItemHovered();
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-
-        ImU32 bg = is_inspected ? PAL_NAVY_HI : (hov ? PAL_NAVY : PAL_SCRIM);
-        dl->AddRectFilled(row_pos, ImVec2(row_pos.x + row_w, row_pos.y + row_h), bg, 5.0f * scale);
-        if (is_active_live) {
-          // Left active accent bar
-          dl->AddRectFilled(row_pos, ImVec2(row_pos.x + 3.5f * scale, row_pos.y + row_h), PAL_OK, 2.0f * scale);
-        } else if (is_inspected) {
-          dl->AddRectFilled(row_pos, ImVec2(row_pos.x + 3.0f * scale, row_pos.y + row_h), PAL_ACCENT, 2.0f * scale);
-        }
-        if (is_inspected || hov) {
-          dl->AddRect(row_pos, ImVec2(row_pos.x + row_w, row_pos.y + row_h),
-                      is_inspected ? PAL_ACCENT_A(160) : PAL_HAIRLINE_STRONG, 5.0f * scale);
-        }
-
-        // Line 1: name (cut with "...") and one badge at the right: ACTIVE if live, else HEAVY if heavy
-        float pad = 8.0f * scale;
-        float text_x = row_pos.x + pad;
-        float line1_y = row_pos.y + 8.0f * scale;
-        float line2_y = line1_y + ImGui::GetTextLineHeight() + 2.0f * scale;
-        const char *badge_txt = is_active_live ? "ACTIVE" : (s.tier == LOAD_HEAVY ? "HEAVY" : NULL);
-        float badge_w = badge_txt ? ImGui::CalcTextSize(badge_txt).x + 12.0f * scale : 0.0f;
-        float name_max = row_w - 2.0f * pad - badge_w - (badge_txt ? 6.0f * scale : 0.0f);
-        dl->AddText(ImVec2(text_x, line1_y), is_inspected ? PAL_TEXT : PAL_TEXT2,
-                    fit_text(s.name, name_max).c_str());
-        if (badge_txt) {
-          ImU32 badge_col = is_active_live ? PAL_OK : PAL_WARN;
-          float bx = row_pos.x + row_w - pad - badge_w;
-          dl->AddRectFilled(ImVec2(bx, line1_y - 2.0f * scale),
-                            ImVec2(bx + badge_w, line1_y + ImGui::GetTextLineHeight() + 2.0f * scale),
-                            PAL_SCRIM, 4.0f * scale);
-          dl->AddText(ImVec2(bx + 6.0f * scale, line1_y), badge_col, badge_txt);
-        }
-
-        // Line 2: effect count (muted), plus LIVE marker when active
-        char sub[64];
-        snprintf(sub, sizeof sub, "%d FX%s", s.tech_count, is_active_live ? " | LIVE" : "");
-        dl->AddText(ImVec2(text_x, line2_y), is_active_live ? PAL_OK : PAL_DIM, sub);
-
-        ImGui::PopID();
+      ImU32 bg = is_inspected ? PAL_NAVY_HI : (hov ? PAL_NAVY : PAL_SCRIM);
+      dl->AddRectFilled(row_pos, ImVec2(row_pos.x + row_w, row_pos.y + row_h), bg, 5.0f * scale);
+      if (is_active_live) {
+        // Thin accent bar marks the preset that is running
+        dl->AddRectFilled(row_pos, ImVec2(row_pos.x + 3.5f * scale, row_pos.y + row_h), PAL_OK, 2.0f * scale);
+      } else if (is_inspected) {
+        dl->AddRectFilled(row_pos, ImVec2(row_pos.x + 3.0f * scale, row_pos.y + row_h), PAL_ACCENT, 2.0f * scale);
       }
+      if (is_inspected || hov) {
+        dl->AddRect(row_pos, ImVec2(row_pos.x + row_w, row_pos.y + row_h),
+                    is_inspected ? PAL_ACCENT_A(160) : PAL_HAIRLINE_STRONG, 5.0f * scale);
+      }
+
+      float pad = 10.0f * scale;
+      dl->AddText(ImVec2(row_pos.x + pad, row_pos.y + 8.0f * scale), is_inspected ? PAL_TEXT : PAL_TEXT2,
+                  fit_text(preset_label(s.name), row_w - 2.0f * pad).c_str());
+      ImGui::PopID();
     }
   }
   ImGui::EndChild();
 
-  // --- Bottom File Actions (always guarded inside if(Button)!) ---
+  // --- Bottom buttons: low-key, always present ---
   ImGui::Separator();
   {
     float bw2 = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    ImGui::PushStyleColor(ImGuiCol_Button, PAL_NAVY_V4);
     if (ImGui::Button("Rescan##vis", ImVec2(bw2, 0.0f))) {
       visuals_rescan(true);
       if (can_act && !g_inspect_filename.empty()) load_preset_doc(root, g_inspect_filename, g_doc);
@@ -1325,8 +1291,9 @@ extern "C" void visuals_draw(float scale) {
     }
     ImGui::SameLine();
     if (!can_act) ImGui::BeginDisabled();
-    if (ImGui::Button("Open Folder##vis", ImVec2(bw2, 0.0f))) open_reshade_folder(root, "presets");
+    if (ImGui::Button("Folder##vis", ImVec2(bw2, 0.0f))) open_reshade_folder(root, "presets");
     if (!can_act) ImGui::EndDisabled();
+    ImGui::PopStyleColor();
   }
 
   ImGui::PopStyleVar(); // ItemSpacing
@@ -1349,24 +1316,35 @@ extern "C" void visuals_draw(float scale) {
     if (disp_name.size() > 4 && disp_name.substr(disp_name.size() - 4) == ".ini")
       disp_name.resize(disp_name.size() - 4);
 
-    int enabled_techs = 0;
-    for (size_t i = 0; i < g_doc.pipeline.size(); i++)
-      if (g_doc.pipeline[i].enabled) enabled_techs++;
+    // Header: the name, one badge when the preset is heavy, and the Advanced switch at the right
+    bool doc_heavy = false;
+    for (const auto &s : g_summaries)
+      if (s.filename == g_doc.filename) doc_heavy = (s.tier == LOAD_HEAVY);
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(PAL_TEXT_V4, "%s", fit_text(disp_name, ImGui::GetContentRegionAvail().x * 0.5f).c_str());
-    if (is_on && g_doc.filename == active_file) {
+    if (doc_heavy) {
       ImGui::SameLine();
-      draw_badge("LIVE", PAL_NAVY_HI, PAL_OK, scale);
+      draw_badge("High GPU", PAL_NAVY_HI, PAL_WARN, scale);
     }
     if (g_doc.dirty) {
       ImGui::SameLine();
-      draw_badge("UNSAVED", PAL_NAVY_HI, PAL_WARN, scale);
+      ImGui::TextColored(PAL_WARN_V4, "(unsaved)");
     }
-    char cnt_badge[32];
-    snprintf(cnt_badge, sizeof cnt_badge, "%d FX", enabled_techs);
-    ImGui::SameLine();
-    draw_badge(cnt_badge, PAL_NAVY, PAL_ACCENT, scale);
+    {
+      const char *adv_lbl = g_adv_mode ? "Advanced: On##mode" : "Advanced##mode";
+      float adv_w = ImGui::CalcTextSize("Advanced: On").x + 2.0f * ImGui::GetStyle().FramePadding.x;
+      float ax = ImGui::GetContentRegionMax().x - adv_w;
+      ImGui::SameLine();
+      if (ax > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(ax);
+      ImGui::PushStyleColor(ImGuiCol_Button, g_adv_mode ? PAL_ACCENT_DIM_V4 : PAL_NAVY_V4);
+      if (ImGui::Button(adv_lbl, ImVec2(adv_w, 0.0f))) {
+        g_adv_mode = !g_adv_mode;
+        if (!g_adv_mode) g_right_tab = 0;
+      }
+      ImGui::PopStyleColor();
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show shader order, tuning sliders and extra actions.");
+    }
 
     // --- Toast feedback line ---
     if (!g_toast_msg.empty() && ImGui::GetTime() < g_toast_until) {
@@ -1386,8 +1364,8 @@ extern "C" void visuals_draw(float scale) {
       ImGui::PopStyleColor(2);
     }
 
-    // --- Sub-tabs: Pipeline | Tune | Info ---
-    {
+    // --- Sub-tabs: Pipeline | Tune | Info (Advanced only) ---
+    if (g_adv_mode) {
       const char *tlabels[3] = {"Pipeline", "Tune", "Info"};
       float tw = (ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().ItemSpacing.x) / 3.0f;
       for (int t = 0; t < 3; t++) {
@@ -1409,9 +1387,12 @@ extern "C" void visuals_draw(float scale) {
     ImGui::BeginChild("##vis_right_body", ImVec2(-FLT_MIN, body_h), ImGuiChildFlags_None);
 
     // ===== SUB-TAB 0: SHADER PIPELINE (Enable/Disable + Execution Order + Jump to Tune) =====
+    if (!g_adv_mode) g_right_tab = 0;
     if (g_right_tab == 0) {
-      ImGui::Checkbox("Show inactive shaders", &g_show_disabled_techs);
-      ImGui::Spacing();
+      if (g_adv_mode) {
+        ImGui::Checkbox("Show inactive shaders", &g_show_disabled_techs);
+        ImGui::Spacing();
+      }
 
       if (g_doc.pipeline.empty()) {
         ImGui::TextColored(PAL_DIM_V4, "This preset has no Techniques= entries.");
@@ -1419,7 +1400,7 @@ extern "C" void visuals_draw(float scale) {
         int move_from = -1, move_to = -1;
         for (size_t i = 0; i < g_doc.pipeline.size(); i++) {
           auto &te = g_doc.pipeline[i];
-          if (!te.enabled && !g_show_disabled_techs) continue;
+          if (!te.enabled && (!g_adv_mode || !g_show_disabled_techs)) continue;
 
           ImGui::PushID((int)i);
           const ShaderMeta *meta = (can_act && !te.fx.empty()) ? &get_shader_meta(root, te.fx) : NULL;
@@ -1442,7 +1423,7 @@ extern "C" void visuals_draw(float scale) {
           // Right block: Up | Down | Tune. The name gets whatever width is left.
           float up_w = fh;
           float tune_w = ImGui::CalcTextSize("Tune").x + 2.0f * ImGui::GetStyle().FramePadding.x;
-          float btn_block_w = up_w * 2.0f + tune_w + 2.0f * ImGui::GetStyle().ItemSpacing.x;
+          float btn_block_w = g_adv_mode ? up_w * 2.0f + tune_w + 2.0f * ImGui::GetStyle().ItemSpacing.x : 0.0f;
           float right_x = cp.x + cw - btn_block_w - 6.0f * scale;
 
           ImGui::SetCursorScreenPos(ImVec2(cp.x + 6.0f * scale, cp.y + 5.0f * scale));
@@ -1455,39 +1436,43 @@ extern "C" void visuals_draw(float scale) {
 
           ImGui::SameLine();
           ImGui::AlignTextToFramePadding();
-          ImGui::TextColored(PAL_DIM_V4, "%2d.", (int)(i + 1));
-          ImGui::SameLine();
+          if (g_adv_mode) {
+            ImGui::TextColored(PAL_DIM_V4, "%2d.", (int)(i + 1));
+            ImGui::SameLine();
+          }
           float name_max = right_x - ImGui::GetCursorScreenPos().x - 8.0f * scale;
           std::string nm = te.fx.empty() ? te.tech : strip_fx_ext(te.fx);
           if (fx_missing) nm += " (missing)";
           ImGui::TextColored(fx_missing ? PAL_ERR_V4 : (te.enabled ? PAL_TEXT_V4 : PAL_DIM_V4), "%s",
                              fit_text(nm, name_max).c_str());
 
-          ImGui::SetCursorScreenPos(ImVec2(right_x, cp.y + 5.0f * scale));
-          if (i == 0) ImGui::BeginDisabled();
-          if (ImGui::Button("^##up", ImVec2(up_w, fh))) {
-            move_from = (int)i;
-            move_to = (int)i - 1;
-          }
-          if (i == 0) ImGui::EndDisabled();
+          if (g_adv_mode) {
+            ImGui::SetCursorScreenPos(ImVec2(right_x, cp.y + 5.0f * scale));
+            if (i == 0) ImGui::BeginDisabled();
+            if (ImGui::Button("^##up", ImVec2(up_w, fh))) {
+              move_from = (int)i;
+              move_to = (int)i - 1;
+            }
+            if (i == 0) ImGui::EndDisabled();
 
-          ImGui::SameLine();
-          if (i + 1 >= g_doc.pipeline.size()) ImGui::BeginDisabled();
-          if (ImGui::Button("v##dn", ImVec2(up_w, fh))) {
-            move_from = (int)i;
-            move_to = (int)i + 1;
-          }
-          if (i + 1 >= g_doc.pipeline.size()) ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (i + 1 >= g_doc.pipeline.size()) ImGui::BeginDisabled();
+            if (ImGui::Button("v##dn", ImVec2(up_w, fh))) {
+              move_from = (int)i;
+              move_to = (int)i + 1;
+            }
+            if (i + 1 >= g_doc.pipeline.size()) ImGui::EndDisabled();
 
-          ImGui::SameLine();
-          bool has_params = !te.fx.empty() && g_doc.values.count(te.fx) > 0;
-          if (!has_params && (!meta || meta->params.empty())) ImGui::BeginDisabled();
-          if (ImGui::Button("Tune##t", ImVec2(tune_w, fh))) {
-            g_selected_fx = te.fx;
-            g_param_search[0] = 0;
-            g_right_tab = 1;
+            ImGui::SameLine();
+            bool has_params = !te.fx.empty() && g_doc.values.count(te.fx) > 0;
+            if (!has_params && (!meta || meta->params.empty())) ImGui::BeginDisabled();
+            if (ImGui::Button("Tune##t", ImVec2(tune_w, fh))) {
+              g_selected_fx = te.fx;
+              g_param_search[0] = 0;
+              g_right_tab = 1;
+            }
+            if (!has_params && (!meta || meta->params.empty())) ImGui::EndDisabled();
           }
-          if (!has_params && (!meta || meta->params.empty())) ImGui::EndDisabled();
 
           // Advance cursor cleanly below card
           ImGui::SetCursorScreenPos(ImVec2(cp.x, cp.y + ch + 4.0f * scale));
@@ -1684,6 +1669,8 @@ extern "C" void visuals_draw(float scale) {
     ImGui::EndChild(); // ##vis_right_body
 
     // --- Sticky Action Footer Bar ---
+    // Simple mode shows Save / Reset only while there are unsaved changes
+    if (g_adv_mode || g_doc.dirty) {
     ImGui::Separator();
     {
       bool is_live_this = (is_on && g_doc.filename == active_file);
@@ -1696,10 +1683,12 @@ extern "C" void visuals_draw(float scale) {
       }
       ImGui::PopStyleColor(2);
 
-      ImGui::SameLine();
-      if (ImGui::Button("Save Copy##act", ImVec2(0.0f, act_h))) {
-        snprintf(g_save_as_name, sizeof g_save_as_name, "%s_custom", disp_name.c_str());
-        g_open_save_as_popup = true;
+      if (g_adv_mode) {
+        ImGui::SameLine();
+        if (ImGui::Button("Save Copy##act", ImVec2(0.0f, act_h))) {
+          snprintf(g_save_as_name, sizeof g_save_as_name, "%s_custom", disp_name.c_str());
+          g_open_save_as_popup = true;
+        }
       }
 
       ImGui::SameLine();
@@ -1714,6 +1703,7 @@ extern "C" void visuals_draw(float scale) {
       }
       if (!g_doc.dirty) ImGui::EndDisabled();
     }
+    }
   }
 
   ImGui::PopStyleVar(); // ItemSpacing
@@ -1721,7 +1711,7 @@ extern "C" void visuals_draw(float scale) {
 
   // Dedicated bottom shortcut & status bar (never overlaps content)
   ImGui::Spacing();
-  draw_visuals_footer_bar(scale, can_act, g_doc.dirty);
+  draw_visuals_footer_bar(scale);
 
   // --- Save As Copy Modal ---
   if (g_open_save_as_popup) {

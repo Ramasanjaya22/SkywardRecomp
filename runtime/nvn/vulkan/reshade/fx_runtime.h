@@ -49,5 +49,8 @@ bool record(VkCommandBuffer cmd, TexBackend *picture, uint32_t level, bool nativ
 // is set (Task 3 wires exec.c's camera depth here). Null: record() refuses to run a depth preset.
 using DepthProvider = VkImageView (*)(uint32_t width, uint32_t height);
 void set_depth_provider(DepthProvider provider);
+// The game's depth direction: 1 reversed (near = 1), 0 standard, -1 not known yet (taken as standard). A change
+// re-prepares the preset once, through the scene key.
+void set_depth_orientation(int reversed);
 
 }  // namespace rt::reshade

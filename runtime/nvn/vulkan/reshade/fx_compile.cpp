@@ -57,8 +57,9 @@ static std::optional<FxEffect> compile(const std::filesystem::path& path, std::o
             return std::nullopt;
         }
     }
-    // The game's depth runs from near 0 to far 1. A preset may still supply its own interpretation.
-    preprocessor.add_macro_definition("RESHADE_DEPTH_INPUT_IS_REVERSED", "0");
+    // Taken from the game's own depth clear and depth test (exec.c reshade_orientation), not assumed: a reversed-Z
+    // game clears to 0 and passes GREATER, a standard one clears to 1 and passes LESS.
+    preprocessor.add_macro_definition("RESHADE_DEPTH_INPUT_IS_REVERSED", options.depth_reversed ? "1" : "0");
     for (const auto& path : include_paths) preprocessor.add_include_path(path);
     // The vendored parser has tex2D(s, coords, offset) but not the older tex2Doffset spelling that shipped shaders (CAS, SMAA,
     // MotionEstimation) still use.
