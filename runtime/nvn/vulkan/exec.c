@@ -2607,7 +2607,7 @@ static int nsnaps;
 // bound uniform buffer k - 3). 0 (no texture) when the buffer is unbound or the word lies past its end.
 static uint64_t bindless_handle(int stage, uint32_t cbuf, uint32_t offset) {
     if (stage < 0 || stage > 5 || (offset & 3)) return 0;
-    if (cbuf == 0) {
+    if (cbuf == 0 || cbuf == 2) {  // cbuf 2 carries the driver-constants handle table in bindless programs (offset 0x20 + 8*idx)
         uint32_t s = (offset - 0x20) / 8;
         return offset < 0x20 || s >= 32 ? 0 : (uint32_t)(st.tex[stage][s] >> (offset & 4 ? 32 : 0));
     }
@@ -3591,7 +3591,7 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
-    if (k == 0) {
+    if (k == 0 || k == 2) {  // cbuf 2 reads the driver constants in bindless programs (see bindless_handle)
         if (stage != 5 && cbuf_lean()) {  // (the size as below)
             uint64_t size = si->cbuf_size[0] > 0x800 ? 0x800 : (si->cbuf_size[0] ? si->cbuf_size[0] : 256);
             return ubo_span(drv_dedupe(stage, size), size);
