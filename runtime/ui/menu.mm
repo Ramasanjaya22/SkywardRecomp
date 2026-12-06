@@ -319,9 +319,9 @@ void menu_tabs_focus_tab(int id) { s_want_tab = id, s_want_focus = true, s_want_
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
     ImGui::StyleColorsDark();
-    s.WindowRounding = 14; s.FrameRounding = 8; s.GrabRounding = 8; s.TabRounding = 8; s.ChildRounding = 10;
-    s.WindowPadding = ImVec2(28, 24); s.FramePadding = ImVec2(14, 8); s.ItemSpacing = ImVec2(14, 12);
-    s.WindowBorderSize = 0; s.ScrollbarSize = 18;
+    s.WindowRounding = 16; s.FrameRounding = 8; s.GrabRounding = 8; s.TabRounding = 8; s.ChildRounding = 14;
+    s.WindowPadding = ImVec2(48, 40); s.FramePadding  = ImVec2(19, 12); s.ItemSpacing   = ImVec2(21, 19);
+    s.WindowBorderSize = 0; s.ScrollbarSize = 21;
     pal_apply_style(s);
 }
 
@@ -901,6 +901,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
 
 bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, ImFont *font_caption, bool in_game, void (*prelaunch)(float),
                     void (*save_data)(float), void (*files)(float)) {
+    mods_set_in_game(in_game);
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big, g_ui_caption = font_caption;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)
