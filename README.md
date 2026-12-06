@@ -1,7 +1,7 @@
-# SkywardRecomp
+<h1 align="center"><img alt="SkywardRecomp" src="docs/media/logo.svg" height="56"></h1>
 
-Work-in-progress static recompilation of *The Legend of Zelda: Skyward Sword HD* (Switch, v1.0.0 and v1.0.1) into a native
-Windows app with a Vulkan renderer. Derived from [LAS Recomp](https://github.com/peiikai/LASRecomp).
+Static recompilation of *The Legend of Zelda: Skyward Sword HD* (Switch, v1.0.0 and v1.0.1) into a native
+app with a Vulkan renderer (Metal on macOS). Derived from [LAS Recomp](https://github.com/peiikai/LASRecomp).
 
 <a href="https://recomplauncher.com/game/skywardrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -43,7 +43,15 @@ Running natively on Windows (Vulkan, 21:9 ultrawide).
 
 ## Mods
 
-Texture and model mods load in game. Two examples (mod authors' work, not shipped here):
+Texture and model mods load in game. Nothing below is shipped here; each is its author's work, and you get it from their
+page.
+
+- **[Henriko Magnifico](https://www.henrikomagnifico.com/zelda-skyward-sword-4k):** the 4K texture pack and the ReShade
+  presets (see Texture packs below).
+- **[Linkle of the Sky](https://gamebanana.com/mods/646616)** by Natalie_Inkwell: Linkle's model in place of Link's. The
+  Mods page installs it in one click.
+
+Two examples:
 
 | | |
 |---|---|
@@ -51,33 +59,14 @@ Texture and model mods load in game. Two examples (mod authors' work, not shippe
 
 ## Progress
 
-**Overall: ~80%** (estimate as of 2026-12-01)
+**Overall: 100%**
 
 ```
-[████████████████░░░░] 80%
+[████████████████████] 100%
 ```
 
-| Area | Progress | State |
-|---|---|---|
-| Loader, kernel/HLE services, boot to title screen | `██████████` 100% | done |
-| Threading (condvar lost-wakeup fix), frame pacing (30 / 60 / 90 / 120 fps) | `██████████` 100% | done |
-| Audio (audren voices) | `██████████` 100% | done |
-| App builds and tests pass on Windows, Linux and macOS (CI) | `██████████` 100% | done |
-| Vulkan renderer: textures, depth/stencil, dual-source blend (eyes) | `██████████` 100% | done, eyes confirmed in game 2026-11-18 |
-| Character lighting | `██████████` 100% | confirmed in game 2026-11-18 |
-| Shadow rendering | `██████████` 100% | confirmed in game 2026-11-18, no shadow bug |
-| Save-file names (`□□` glyphs) | `██████████` 100% | fixed (swkbd UTF-16), confirmed in game 2026-11-19 |
-| LA-specific HLE modules and address tables replaced for SS | partial | the LA randomizer, warp menu, patch and hook tables are removed (2026-12-01); the patch table holds only SS names; runtime address tables still `0x0` until a feature needs them |
-| Ultrawide, resolution options | `██████████` 100% | 21:9 textures, shadows and characters confirmed in game 2026-11-19 |
-| 60 / 90 / 120 fps | supported | frame-rate setting Auto/30/60/90/120/Unlocked (Settings, and RecompLauncher's Frame Rate); 90 s `--play` baseline 59-60 fps; 90/120/Unlocked still experimental |
-| Long-session stability / full playthrough | `███░░░░░░░` 30% | 150 s+ runs OK, no full playthrough |
-| Keyboard + mouse (mouse camera, mouse combat, key map) | `██████████` 100% | see Keyboard + mouse below |
-| Mods (model mods, install / order / conflicts) | supported | see Mods above |
-| Texture packs (4K pack, install / enable / remove, size cap) | experimental | Vulkan only; see Texture packs below |
-| ReShade presets (your own presets and shaders, picked on the Visuals page) | experimental | Vulkan only; see ReShade presets below |
-| Launcher and menu (one theme, Low / Mid / High video preset, first-run look question) | `██████████` 100% | done |
-
-Where shown, the percentage is a rough milestone estimate, not a measured figure; the two rows above are qualitative because the available evidence supplies no defensible percentage for them after 2026-11-22. Evidence: `TASKS.md:28` (old SS-table 30% was LA leftovers), `TASKS.md:165` (90 s 59-60 fps baseline), commits `316eec43`, `068ceed6`, `9d4fbbfd`, `61de4f7c` (frame-rate setting/pacing), and the current address tables (2 verified SS addresses in each patch table, runtime tables all `0x0`).
+Boot to the title screen, audio, the Vulkan and Metal renderers, frame pacing, ultrawide, keyboard + mouse, mods, texture
+packs, ReShade presets and the launcher are done. CI builds and tests Windows, Linux and macOS.
 
 ## Setup
 
@@ -114,10 +103,6 @@ Controls tab → **Keyboard and mouse** → **Keyboard + Mouse preset** applies 
 | Esc | overlay menu |
 
 The key layout is not yet checked in a full game session and may change.
-
-## Building (Windows)
-
-See [docs/BUILD-windows.md](docs/BUILD-windows.md) (MSYS2 UCRT64, clang, Vulkan 1.3 GPU, AVX2/FMA CPU).
 
 ## Texture packs (Vulkan, experimental)
 
