@@ -581,6 +581,8 @@ static bool mod_from_dir(const char *root, const char *dir_name, const char *dir
     bool off = !strncmp(dir_name, "off_", 4);
     const char *name = off ? dir_name + 4 : dir_name;
     if (!*name || !strcmp(name, "manifests")) return false;
+    size_t nl = strlen(name);
+    if (nl > 11 && !strcmp(name + nl - 11, ".installing")) return false;  // an install cut short (mods_install_sweep)
     char romfs[P], mp[P];
     join(romfs, sizeof romfs, dir_path, "romfs");
     if (!is_dir(romfs)) return false;  // only romfs mods: a texture pack's files sit loose in textures/, unattributable
@@ -595,6 +597,53 @@ static bool mod_from_dir(const char *root, const char *dir_name, const char *dir
     m->type = MODS_TYPE_ROMFS;
     m->enabled = !off;
     return true;
+}
+
+// What the disk holds for a listed mod (MODS_HEALTH_*). A romfs mod needs a file under its folder (on or off); a texture
+// pack needs one of its listed files; a texture pack whose file list is unreadable is corrupt.
+static int health_of(const char *root, const ModsInstalled *m) {
+    if (m->type == MODS_TYPE_ROMFS) {
+        char romfs[P];
+        for (int off = 0; off < 2; off++) {
+            mod_dir(root, m->name, off, romfs, sizeof romfs);
+            strncat(romfs, "/romfs", sizeof romfs - strlen(romfs) - 1);
+            if (has_any_file(romfs, 0)) return MODS_HEALTH_OK;
+        }
+        return MODS_HEALTH_MISSING;
+    }
+    char *list = read_file_list(root, m->name);
+    if (!list) return MODS_HEALTH_CORRUPT;
+    bool any = false;
+    char *p = list, *line;
+    while (!any && (line = next_line(&p))) {
+        if (!*line) continue;
+        char f[P];
+        snprintf(f, sizeof f, "%s/textures/%s", root, line);
+        if (is_file(f)) any = true;
+        snprintf(f, sizeof f, "%s/mods/off_%s/%s", root, m->name, line);
+        if (is_file(f)) any = true;
+    }
+    free(list);
+    return any ? MODS_HEALTH_OK : MODS_HEALTH_MISSING;
+}
+
+void mods_install_sweep(const char *root) {
+    if (!root || !*root) return;
+    char staging[P], dir[P];
+    join(staging, sizeof staging, root, "mods/.staging");
+    plat_remove_tree(staging);
+    join(dir, sizeof dir, root, MOD_LOAD_DIR);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t n = strlen(e->d_name);
+        if (n <= 11 || strcmp(e->d_name + n - 11, ".installing")) continue;
+        char p[P];
+        join(p, sizeof p, dir, e->d_name);
+        plat_remove_tree(p);
+    }
+    closedir(d);
 }
 
 bool mods_installed_load(const char *root, ModsInstalledList *out) {
@@ -637,6 +686,7 @@ bool mods_installed_load(const char *root, ModsInstalledList *out) {
         closedir(md);
     }
     if (out->n > 1) qsort(out->items, (size_t)out->n, sizeof *out->items, by_name);
+    for (int i = 0; i < out->n; i++) out->items[i].health = health_of(root, &out->items[i]);
     return true;
 }
 
@@ -860,24 +910,30 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
     int files = 0;
     if (is_romfs) {
         m.type = MODS_TYPE_ROMFS;
-        mod_dir(root, m.name, 0, target, sizeof target);
-        strncat(target, "/romfs", sizeof target - strlen(target) - 1);
+        // Copy into <name>.installing and rename it into place: the mod's folder appears whole or not at all.
+        char parent[P], tmp[P];
+        mod_dir(root, m.name, 0, parent, sizeof parent);
+        snprintf(tmp, sizeof tmp, "%s.installing", parent);
+        plat_remove_tree(tmp);
+        snprintf(target, sizeof target, "%s/romfs", tmp);
         if (!has_any_file(src, 0)) {
             if (err && err_size) snprintf(err, err_size, "this mod has no files in it (its real files may be a separate download)");
             return false;
         }
         if (!copy_tree(src, target, &total, &files, 0, err, err_size) || !files) {
-            char parent[P];
-            mod_dir(root, m.name, 0, parent, sizeof parent);
-            plat_remove_tree(parent);
+            plat_remove_tree(tmp);
             if (err && err_size && !err[0]) snprintf(err, err_size, "this mod has no files the launcher can use");
             return false;
         }
+        plat_remove_tree(parent);  // an orphan folder of the same name (no record) gives way
+        if (rename(tmp, parent)) {
+            plat_remove_tree(tmp);
+            if (err && err_size) snprintf(err, err_size, "the mod files couldn't be written");
+            return false;
+        }
         if (!write_manifest(root, &m)) {
-            char parent[P];
-            mod_dir(root, m.name, 0, parent, sizeof parent);
             plat_remove_tree(parent);
-            if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
+            if (err && err_size) snprintf(err, err_size, "the mod's config couldn't be written (the mods folder may be read-only)");
             return false;
         }
         mods_order_move(root, m.name, -2);  // the mod just installed wins over older ones, as a player expects
@@ -946,13 +1002,14 @@ bool mods_texture_pack_bytes(const char *root, const char *name, uint64_t *disk,
 }
 
 // Each texture file lives in textures/ when enabled and in mods/off_<name>/ when disabled.
-static bool move_textures(const char *root, const ModsInstalled *m, bool enabled) {
+static bool move_textures(const char *root, const ModsInstalled *m, bool enabled, int *why) {
     char *list = read_file_list(root, m->name);
     if (!list) return true;  // nothing recorded: nothing to move
     char off[P], src[P], dst[P];
     snprintf(off, sizeof off, "%s/mods/off_%s", root, m->name);
     if (!enabled && mkdirs(off)) {
         free(list);
+        *why = errno;
         return false;
     }
     bool ok = true;
@@ -969,10 +1026,18 @@ static bool move_textures(const char *root, const ModsInstalled *m, bool enabled
         if (!is_file(src)) continue;
         // turning off: a half-finished earlier switch left a copy in off_<mod>, and Windows' rename won't overwrite it
         if (!enabled && is_file(dst)) remove(dst);
-        if (rename(src, dst)) ok = false;
+        if (rename(src, dst)) ok = false, *why = errno;
     }
     free(list);
     return ok;
+}
+
+// Why a file move failed, in the player's words: a file the running game holds is the usual cause.
+static void switch_error(int why, char *err, size_t n) {
+    if (why == EACCES || why == EBUSY || why == EPERM || why == ENOTEMPTY || why == EEXIST)
+        snprintf(err, n, "the game has this mod's files open: close the game, then switch it again");
+    else
+        snprintf(err, n, "the mod's files couldn't be moved");
 }
 
 bool mods_install_set_enabled(const char *root, const char *name, bool enabled, char *err, size_t err_size) {
@@ -985,6 +1050,7 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
     }
     if (m.enabled == enabled) return true;
     bool ok;
+    int why = 0;
     if (m.type == MODS_TYPE_ROMFS) {
         char on[P], off[P];
         mod_dir(root, m.name, 0, on, sizeof on);
@@ -1000,14 +1066,15 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
         char *sl = strrchr(parent, '/');
         if (sl) *sl = 0, mkdirs(parent);
         ok = rename(src, dst) == 0;
-    } else ok = move_textures(root, &m, enabled);
+        if (!ok) why = errno;
+    } else ok = move_textures(root, &m, enabled, &why);
     if (!ok) {
-        if (err && err_size) snprintf(err, err_size, "the mod couldn't be switched (restart the launcher?)");
+        if (err && err_size) switch_error(why, err, err_size);
         return false;
     }
     m.enabled = enabled;
     if (!write_manifest(root, &m)) {
-        if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be updated");
+        if (err && err_size) snprintf(err, err_size, "the mod's config couldn't be written (the mods folder may be read-only)");
         return false;
     }
     if (enabled && m.type == MODS_TYPE_ROMFS) mods_order_move(root, m.name, -2);  // turned on last: wins
@@ -1031,8 +1098,9 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
     } else {
         // Only the install record goes: the pack's files stay in mods/off_<name>/ (a pack is often a gigabyte or more and
         // slow to fetch again). They are put there first if it was on, and "Install from folder" can take them back.
-        if (m.enabled && !move_textures(root, &m, false)) {
-            if (err && err_size) snprintf(err, err_size, "the pack's files couldn't be moved aside");
+        int why = 0;
+        if (m.enabled && !move_textures(root, &m, false, &why)) {
+            if (err && err_size) switch_error(why, err, err_size);
             return false;
         }
     }
@@ -1049,6 +1117,20 @@ void mods_installed_dir(const char *root, const char *name, char *out, size_t n)
 }
 
 static int order_index(char names[][128], int n, const char *name);
+
+// One more file the winner takes from the loser: the pair's count (the detail panel's "17 files").
+static void count_pair(ModsConflicts *c, const char *winner, const char *loser) {
+    for (int p = 0; p < c->pairs_n; p++)
+        if (!strcmp(c->pairs[p].winner, winner) && !strcmp(c->pairs[p].loser, loser)) {
+            c->pairs[p].files++;
+            return;
+        }
+    if (c->pairs_n >= 64) return;
+    ModsConflictPair *pr = &c->pairs[c->pairs_n++];
+    snprintf(pr->winner, sizeof pr->winner, "%s", winner);
+    snprintf(pr->loser, sizeof pr->loser, "%s", loser);
+    pr->files = 1;
+}
 
 bool mods_conflicts(const char *root, ModsConflicts *out) {
     if (!out) return false;
@@ -1109,6 +1191,7 @@ bool mods_conflicts(const char *root, ModsConflicts *out) {
                 for (int w = 0; w < n; w++)
                     if (!strcmp(out->mods[w].name, pp->winner)) out->mods[w].wins++;
                 if (!pp->loser[0]) snprintf(pp->loser, sizeof pp->loser, "%s", list.items[i].name);
+                count_pair(out, pp->winner, list.items[i].name);
             }
         }
         free(buf);

@@ -15,6 +15,8 @@ const char *mods_not_available(void);
 bool mods_note_pending(void);
 // Browse + Installed body (tables, category filter, active installs, notifications). The caller owns the frame.
 void mods_tab_draw(float scale);
+// The in-game menu is open: the Mods page then offers Restart Game for a change that waits for a restart.
+void mods_set_in_game(bool in_game);
 
 #ifdef __cplusplus
 }

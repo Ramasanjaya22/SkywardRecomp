@@ -20,11 +20,11 @@
 #define P 1024
 
 typedef struct {
-    bool used, finished, ok, cancel, folder;  // folder: the picked folder itself is the staging (no unzip)
+    bool used, finished, ok, cancel, folder, cancelled;  // folder: the picked folder itself is the staging (no unzip)
     int id, file_id;
     char title[160], url[512], local[1100], raw_path[256];  // raw_path: url is a plain file, not an archive
     uint64_t done, total, raw_size;
-    char status[128], err[256];
+    char status[128], err[256], stage[128];  // stage: the step a failed install stopped on
 } Job;
 
 typedef struct {
@@ -78,6 +78,7 @@ static void load_installed_locked(void) {
         u->files_n = list.items[i].files_n;
         u->bytes = list.items[i].bytes;
         u->enabled = list.items[i].enabled;
+        u->health = list.items[i].health;
         u->installed = true;
     }
     mods_installed_free(&list);
@@ -91,6 +92,7 @@ void mods_manager_init(const char *data_root) {
     if (g.ready || !data_root) return;
     snprintf(g.root, sizeof g.root, "%s", data_root);
     g.ready = true;
+    mods_install_sweep(g.root);  // what a cut-short install left behind never shows in Installed
     pthread_mutex_lock(&g.lock);
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);
@@ -133,10 +135,36 @@ static bool install_staged(const char *root, const char *staging, const char *ti
     return true;
 }
 
+// Pulls one download into dst. A transfer that stops short of the size the host promised is named as a lost
+// connection, so a half file is never unpacked.
+static bool fetch_part(const char *url, const char *dst, uint64_t expect, PartProg *pg, char *err, size_t n) {
+    ModsHttpOpts o;
+    mods_http_defaults(&o);
+    o.progress = part_progress, o.user = pg;
+    o.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
+    if (!mods_http_download(url, dst, &o, err, n)) return false;
+    struct stat sb;
+    if (expect && (stat(dst, &sb) || (uint64_t)sb.st_size != expect)) {
+        remove(dst);
+        snprintf(err, n, "the download stopped early (connection lost?): try again");
+        return false;
+    }
+    return true;
+}
+
+static bool unpack_into(Job *j, const char *archive, const char *dst, char *err, size_t n) {
+    job_status(j, "Extracting...");
+    if (mods_unpack(archive, dst, NULL, err, n)) return true;
+    if (!err[0]) snprintf(err, n, "the archive is corrupt or incomplete");
+    return false;
+}
+
+// Every install writes into one staging folder, mods/.staging/<id> (local files: local-<slot>). It is removed on every
+// exit path, so a cancelled or failed install leaves nothing half-built for Installed to list.
 static void *install_worker(void *arg) {
     Job *j = (Job *)arg;
     char title[160], url[512], local[1100], raw_path[256], err[256] = {0};
-    int id, file_id;
+    int id, file_id, slot;
     bool folder;
     uint64_t raw_size;
     pthread_mutex_lock(&g.lock);
@@ -145,33 +173,36 @@ static void *install_worker(void *arg) {
     snprintf(local, sizeof local, "%s", j->local);
     snprintf(raw_path, sizeof raw_path, "%s", j->raw_path);
     id = j->id, file_id = j->file_id, folder = j->folder, raw_size = j->raw_size;
+    slot = (int)(j - g.jobs);
     pthread_mutex_unlock(&g.lock);
 
-    char cache[P], dir[P], zip[P] = {0}, staging[P];
-    snprintf(cache, sizeof cache, "%s/cache", g.root);
-    snprintf(dir, sizeof dir, "%s/cache/mods", g.root);
-    mkdir(cache, 0755);
-    mkdir(dir, 0755);
+    char mods_dir[P], staging_root[P], stage[P], extract[P], zip[P] = {0}, parts_dir[P];
+    snprintf(mods_dir, sizeof mods_dir, "%s/mods", g.root);
+    snprintf(staging_root, sizeof staging_root, "%s/.staging", mods_dir);
+    if (id) snprintf(stage, sizeof stage, "%s/%d", staging_root, id);
+    else snprintf(stage, sizeof stage, "%s/local-%d", staging_root, slot);
+    snprintf(extract, sizeof extract, "%s/extract", stage);
+    snprintf(parts_dir, sizeof parts_dir, "%s/parts", stage);
+    mkdir(mods_dir, 0755);
+    mkdir(staging_root, 0755);
+    plat_remove_tree(stage);
+    mkdir(stage, 0755);
     bool ok = true;
 
     if (folder) {  // the picked folder is read-only staging: no unpack, no cleanup of the player's folder
         job_status(j, "Installing...");
-        if (!install_staged(g.root, local, title, 0, 0, 1, err, sizeof err)) ok = false;
-    } else if (*local) {  // a file the player picked (its own staging name, so two local installs can run together)
-        snprintf(staging, sizeof staging, "%s/stage-local-%p", dir, (void *)j);
-        job_status(j, "Installing...");
-        plat_remove_tree(staging);
-        if (!mods_unpack(local, staging, NULL, err, sizeof err) ||
-            !install_staged(g.root, staging, title, 0, 0, 1, err, sizeof err))
-            ok = false;
-        plat_remove_tree(staging);
+        ok = install_staged(g.root, local, title, 0, 0, 1, err, sizeof err);
+    } else if (*local) {  // a file the player picked
+        ok = unpack_into(j, local, extract, err, sizeof err);
+        if (ok) {
+            job_status(j, "Installing...");
+            ok = install_staged(g.root, extract, title, 0, 0, 1, err, sizeof err);
+        }
     } else if (*raw_path) {  // a file hosted outside GameBanana (the voice bank): saved as-is, then installed
-        snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, id, file_id);
-        plat_remove_tree(staging);
-        mkdir(staging, 0755);
         char dst[P];
-        snprintf(dst, sizeof dst, "%s/%s", staging, raw_path);
-        for (char *c = dst + strlen(staging) + 1; *c; c++)  // its folders
+        mkdir(parts_dir, 0755);
+        snprintf(dst, sizeof dst, "%s/%s", parts_dir, raw_path);
+        for (char *c = dst + strlen(parts_dir) + 1; *c; c++)  // its folders
             if (*c == '/') *c = 0, mkdir(dst, 0755), *c = '/';
         job_status(j, "Downloading...");
         ModsHttpOpts o;
@@ -186,9 +217,8 @@ static void *install_worker(void *arg) {
             ok = false;
         } else {
             job_status(j, "Installing...");
-            if (!install_staged(g.root, staging, title, id, file_id, 1, err, sizeof err)) ok = false;
+            ok = install_staged(g.root, parts_dir, title, id, file_id, 1, err, sizeof err);
         }
-        plat_remove_tree(staging);
     } else {
         ModsParts parts = {0};
         char first[256] = {0};
@@ -199,79 +229,58 @@ static void *install_worker(void *arg) {
             snprintf(parts.parts[0].url, sizeof parts.parts[0].url, "%s", url);
         } else {  // the list carries no file: look up the set once, now
             job_status(j, "Looking up...");
-            if (!mods_catalog_resolve_parts(id, file_id, &parts, first, sizeof first, err, sizeof err)) ok = false;
+            ok = mods_catalog_resolve_parts(id, file_id, &parts, first, sizeof first, err, sizeof err);
         }
-        char mdir[P] = {0};
-        if (ok && parts.n > 1) {  // the parts must sit beside each other under their server names
-            snprintf(mdir, sizeof mdir, "%s/multi-%d-%d", dir, id, parts.parts[0].file_id);
-            plat_remove_tree(mdir);
-            if (mkdir(mdir, 0755) && errno != EEXIST) {
-                snprintf(err, sizeof err, "the mod files couldn't be written");
-                ok = false;
-            }
-        }
-        uint64_t base = 0;
+        mkdir(parts_dir, 0755);
         const char *part_paths[MODS_MAX_PARTS] = {0};
         char parts_buf[MODS_MAX_PARTS][P];
+        uint64_t base = 0;
         for (int i = 0; ok && i < parts.n; i++) {
             const char *bs = parts.parts[i].name;
             for (const char *c = bs; *c; c++)
                 if (*c == '/' || *c == '\\') bs = c + 1;  // the server's name, folder-free
             char *dst = parts_buf[i];
             if (parts.n == 1)  // format is sniffed, not named
-                snprintf(dst, P, "%s/%d-%d.arc", dir, id, parts.parts[0].file_id);
+                snprintf(dst, P, "%s/%d-%d.arc", parts_dir, id, parts.parts[0].file_id);
             else
-                snprintf(dst, P, "%s/%s", mdir, bs);
+                snprintf(dst, P, "%s/%s", parts_dir, bs);
             part_paths[i] = dst;
             char st[96];
             if (parts.n > 1) snprintf(st, sizeof st, "Downloading part %d of %d...", i + 1, parts.n);
             else snprintf(st, sizeof st, "Downloading...");
             job_status(j, st);
             PartProg pg = {j, base, parts.size};
-            ModsHttpOpts o;
-            mods_http_defaults(&o);
-            o.progress = part_progress, o.user = &pg;
-            o.max_bytes = 4ull << 30;  // the unpacker applies its own expansion caps too
-            if (!mods_http_download(parts.parts[i].url, dst, &o, err, sizeof err)) {
-                ok = false;
-                remove(dst);
-            }
+            ok = fetch_part(parts.parts[i].url, dst, parts.parts[i].size, &pg, err, sizeof err);
             base += parts.parts[i].size;
         }
         if (ok && parts.n > 1) {
             // A multi-part rar is one archive split across files; libarchive does not follow the volumes, so join
             // them in part order and unpack the result (SKY-62).
             job_status(j, "Joining parts...");
-            snprintf(zip, sizeof zip, "%s/%d-%d.rar", dir, id, parts.parts[0].file_id);
-            if (!arch_join_files(zip, part_paths, parts.n, err, sizeof err)) ok = false;
+            snprintf(zip, sizeof zip, "%s/%d-%d.rar", stage, id, parts.parts[0].file_id);
+            ok = arch_join_files(zip, part_paths, parts.n, err, sizeof err);
         } else if (ok) {
             snprintf(zip, sizeof zip, "%s", part_paths[0]);
         }
+        if (ok) ok = unpack_into(j, zip, extract, err, sizeof err);
         if (ok) {
-            job_status(j, "Unpacking...");
-            snprintf(staging, sizeof staging, "%s/stage-%d-%d", dir, id, parts.parts[0].file_id);
-            plat_remove_tree(staging);
-            if (!mods_unpack(zip, staging, NULL, err, sizeof err)) {
-                ok = false;
-            } else {
-                job_status(j, "Installing...");
-                if (!install_staged(g.root, staging, title, id, parts.parts[0].file_id, 1, err, sizeof err))
-                    ok = false;
-            }
-            plat_remove_tree(staging);
+            job_status(j, "Installing...");
+            ok = install_staged(g.root, extract, title, id, parts.parts[0].file_id, 1, err, sizeof err);
         }
-        if (zip[0]) remove(zip);
-        if (mdir[0]) plat_remove_tree(mdir);  // a refused set leaves nothing behind
     }
 
+    plat_remove_tree(stage);  // success or not: the staging folder goes
     pthread_mutex_lock(&g.lock);
-    j->ok = ok, j->finished = true;
+    bool cancelled = j->cancel;
+    j->ok = ok, j->finished = true, j->cancelled = !ok && cancelled;
     if (!ok) {
-        snprintf(j->err, sizeof j->err, "%s", err[0] ? err : "the install failed");
-        snprintf(j->status, sizeof j->status, "Failed");
+        snprintf(j->stage, sizeof j->stage, "%s", j->status);  // the step it stopped on, for Details
+        snprintf(j->err, sizeof j->err, "%s", cancelled ? "cancelled" : (err[0] ? err : "the install failed"));
+        snprintf(j->status, sizeof j->status, "%s", cancelled ? "Cancelled" : "Failed");
     } else {
+        g.s.restart_pending = true;
         if (err[0]) snprintf(j->status, sizeof j->status, "Installed, presets skipped: %s", err);
-        else snprintf(j->status, sizeof j->status, "Installed - restart to use");
+        else snprintf(j->status, sizeof j->status, "Installed");
     }
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);
@@ -533,22 +542,102 @@ bool mods_manager_note_pending(void) {
     return pending;
 }
 
+// The failed-switch banner (lock held): the mod's name, the cause, and the Details line.
+static void op_failed(const char *name, int action, const char *err) {
+    ModsOpError *op = &g.s.op;
+    op->set = true, op->action = action;
+    snprintf(op->name, sizeof op->name, "%s", name);
+    op->title[0] = 0;
+    for (int i = 0; i < g.s.installed_n; i++)
+        if (!strcmp(g.s.installed[i].name, name)) snprintf(op->title, sizeof op->title, "%s", g.s.installed[i].title);
+    if (!op->title[0]) snprintf(op->title, sizeof op->title, "%s", name);
+    snprintf(op->cause, sizeof op->cause, "%s", err[0] ? err : "the change didn't go through");
+    const char *what = action == MODS_OP_ON ? "switch on" : action == MODS_OP_OFF ? "switch off" : action == MODS_OP_REMOVE ? "remove" : "reorder";
+    snprintf(op->detail, sizeof op->detail, "%s %s: %s", what, name, op->cause);
+}
+
 void mods_manager_toggle(const char *name, bool enabled) {
     if (!g.ready) return;
-    char err[256];
-    if (!mods_install_set_enabled(g.root, name, enabled, err, sizeof err)) errorf("%s", err);
+    char err[256] = {0};
+    bool ok = mods_install_set_enabled(g.root, name, enabled, err, sizeof err);
     pthread_mutex_lock(&g.lock);
+    if (ok) g.s.restart_pending = true, g.s.op.set = false;
+    else op_failed(name, enabled ? MODS_OP_ON : MODS_OP_OFF, err);
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);
 }
 
 void mods_manager_remove(const char *name) {
     if (!g.ready) return;
-    char err[256];
-    if (!mods_install_remove(g.root, name, err, sizeof err)) errorf("%s", err);
+    char err[256] = {0};
+    bool ok = mods_install_remove(g.root, name, err, sizeof err);
     pthread_mutex_lock(&g.lock);
+    if (ok) g.s.restart_pending = true, g.s.op.set = false;
+    else op_failed(name, MODS_OP_REMOVE, err);
     load_installed_locked();
     pthread_mutex_unlock(&g.lock);
+}
+
+void mods_manager_move(const char *name, int dir) {
+    if (!g.ready) return;
+    bool ok = mods_order_move(g.root, name, dir);
+    pthread_mutex_lock(&g.lock);
+    if (ok) g.s.restart_pending = true, g.s.op.set = false;
+    else op_failed(name, MODS_OP_NONE, "the load order couldn't be saved (the mods folder may be read-only)");
+    pthread_mutex_unlock(&g.lock);
+}
+
+void mods_manager_retry_op(void) {
+    if (!g.ready) return;
+    pthread_mutex_lock(&g.lock);
+    ModsOpError op = g.s.op;
+    pthread_mutex_unlock(&g.lock);
+    if (!op.set) return;
+    if (op.action == MODS_OP_ON || op.action == MODS_OP_OFF) mods_manager_toggle(op.name, op.action == MODS_OP_ON);
+    else if (op.action == MODS_OP_REMOVE) mods_manager_remove(op.name);
+}
+
+void mods_manager_dismiss_op(void) {
+    pthread_mutex_lock(&g.lock);
+    g.s.op.set = false;
+    pthread_mutex_unlock(&g.lock);
+}
+
+void mods_manager_clear_restart(void) {
+    pthread_mutex_lock(&g.lock);
+    g.s.restart_pending = false;
+    pthread_mutex_unlock(&g.lock);
+}
+
+// One install's own Cancel: its download stops at the next chunk; the rest of the install is not started.
+void mods_manager_cancel_slot(int slot) {
+    if (slot < 0 || slot >= MODS_UI_MAX_JOBS) return;
+    pthread_mutex_lock(&g.lock);
+    if (g.jobs[slot].used && !g.jobs[slot].finished) g.jobs[slot].cancel = true;
+    pthread_mutex_unlock(&g.lock);
+}
+
+// Retry for a failed or cancelled install: the same source again, in a fresh staging folder.
+void mods_manager_retry(int slot) {
+    if (!g.ready || slot < 0 || slot >= MODS_UI_MAX_JOBS) return;
+    char title[160], url[512], local[1100], raw_path[256];
+    int id, file_id;
+    bool folder;
+    uint64_t raw_size;
+    pthread_mutex_lock(&g.lock);
+    Job *j = &g.jobs[slot];
+    if (!j->used || !j->finished || j->ok) {
+        pthread_mutex_unlock(&g.lock);
+        return;
+    }
+    snprintf(title, sizeof title, "%s", j->title);
+    snprintf(url, sizeof url, "%s", j->url);
+    snprintf(local, sizeof local, "%s", j->local);
+    snprintf(raw_path, sizeof raw_path, "%s", j->raw_path);
+    id = j->id, file_id = j->file_id, folder = j->folder, raw_size = j->raw_size;
+    j->used = false;  // the failed entry is replaced by the new attempt
+    pthread_mutex_unlock(&g.lock);
+    start_install(title, id, file_id, url, local, folder, raw_path, raw_size);
 }
 
 void mods_manager_snapshot(ModsSnapshot *out) {
@@ -564,6 +653,8 @@ void mods_manager_snapshot(ModsSnapshot *out) {
         snprintf(u->err, sizeof u->err, "%s", g.jobs[i].err);
         u->done = g.jobs[i].done, u->total = g.jobs[i].total;
         u->id = g.jobs[i].id, u->slot = i, u->ok = g.jobs[i].ok, u->finished = g.jobs[i].finished;
+        u->cancelled = g.jobs[i].cancelled;
+        snprintf(u->stage, sizeof u->stage, "%s", g.jobs[i].stage);
     }
     pthread_mutex_unlock(&g.lock);
 }
