@@ -1685,14 +1685,17 @@ int ui_run(void) {
     for (;;) {
         if (rt_reboot_requested()) { mouse_release(); return rt_reboot_requested(); }  // (runtime/main.c tears the game down)
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
-            mouse_mode_sync();  // (also here: a steady stream of mouse motion keeps the loop out of the timeout)
-            input_rumble_poll();
-            if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
-            if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
-            input_cursor_event(&e);
-            if (menu_handle_event(&e)) continue;
-            input_handle_event(&e);
+        if (SDL_WaitEventTimeout(&e, 16)) {
+            do {
+                if (rt_reboot_requested()) { mouse_release(); return rt_reboot_requested(); }
+                mouse_mode_sync();
+                input_rumble_poll();
+                if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
+                if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
+                input_cursor_event(&e);
+                if (menu_handle_event(&e)) continue;
+                input_handle_event(&e);
+            } while (SDL_PollEvent(&e));
         }
         mouse_mode_sync();
         menu_apply_window_requests(window);

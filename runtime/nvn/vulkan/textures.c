@@ -638,6 +638,8 @@ void vk_textures_reset(void) {
     extern void vk_alias_reset(void);
     vk_alias_reset();
     while (g_nlive > 0) backend_texture_destroyed(g_live[g_nlive - 1]);
+    extern uint32_t vk_view_gen;
+    vk_view_gen++;
     vk_collect_dead();
     LOG("[vk] reboot: %d textures released\n", n);
 }
@@ -1194,6 +1196,7 @@ static ViewEnt view_tab[VIEW_TAB];
 void vk_views_forget(TexBackend *b) { views_forget(b); }
 uint32_t vk_view_gen;  // bumped whenever a cached view may be destroyed (exec.c's per-frame texture memo)
 static void views_forget(TexBackend *b) {
+    extern uint32_t vk_view_gen;
     vk_view_gen++;
     for (int i = 0; i < VIEW_TAB; i++)
         if (view_tab[i].b == b) { defer((Dead){.view = view_tab[i].view}); view_tab[i].b = NULL; view_tab[i].view = VK_NULL_HANDLE; }

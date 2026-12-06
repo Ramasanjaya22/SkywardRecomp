@@ -273,6 +273,11 @@ def main():
         assert not (data / LOAD / name).exists()
         assert not (data / 'mods' / 'manifests' / f'{name}.txt').exists()
         assert not (data / 'mods' / 'manifests' / f'{name}.files').exists()
+
+        # A folder put in by hand has no install record: it is still listed, its GameBanana id read from its name.
+        write(data / LOAD / '676564-female-voice' / 'romfs' / 'Sound' / 'WZSound.brsar', b'RSAR')
+        listed = run(exe, 'list', data)[1].splitlines()
+        assert '676564-female-voice|676564-female-voice|676564|0|1|on' in listed, listed
     print('install mapper: layouts, manifest, .files, conflicts, order, toggle, remove and refusals all work')
 
 
