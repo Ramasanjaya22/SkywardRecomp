@@ -2504,6 +2504,13 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     c->stage = stage;
     c->ipa_mode = -1;
     c->glsl = key && key->glsl;
+    // A stage the game never bound has no code (NULL) or a truncated blob: the header reads below would fault near
+    // address 0. Fail it like any other untranslatable program (msl NULL), so the draw path skips it.
+    if (!blob || max_size < (stage == STAGE_COMPUTE ? 8u : 0x88u)) {
+        fail(c, "no shader code (%zu bytes)", max_size);
+        free(c);
+        return info;
+    }
     const uint8_t *sph = blob + 0x30;
     const uint8_t *code = blob + 0x80;
     // compute programs have neither the 0x30-byte NVN header nor an SPH: code starts at the blob
