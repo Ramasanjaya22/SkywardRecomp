@@ -6783,8 +6783,14 @@ static void draw_(CmdRec *r, bool indexed) {
                     scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
                 } else {
                     ib = vk_transient_copy(src, (uint64_t)count * isz + 4, 4);
-                    if (isz == 2) { const uint16_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != (uint16_t)restart) max_index = s[i]; }
-                    else { const uint32_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != restart) max_index = s[i]; }
+                    // (this branch is also the unaligned one: bytes, not typed loads, as in the restart fallback above)
+                    const uint8_t *s = src;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint32_t v = isz == 2 ? (uint32_t)(s[i * 2] | (s[i * 2 + 1] << 8))
+                                              : (uint32_t)s[i * 4] | ((uint32_t)s[i * 4 + 1] << 8) |
+                                                ((uint32_t)s[i * 4 + 2] << 16) | ((uint32_t)s[i * 4 + 3] << 24);
+                        if (v > max_index && v != (isz == 2 ? (uint16_t)restart : restart)) max_index = v;
+                    }
                 }
             }
         } else if (native) {  // 8-bit indices: widen to 16
