@@ -142,9 +142,19 @@ static DlssWhy probe(void)
     vkGetPhysicalDeviceProperties(g.phys, &props);
     if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
 #ifdef _WIN32
-    // (a missing core is not a driver-version verdict: NVIDIA's driver install lacks it, and the text says so; recent
-    // drivers keep it in the DriverStore and register that folder, not only System32)
-    if (!nv_core_present()) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
+    // NGX's loader is only known to work with the core in System32. 0.8.7 also let a core found in the registered
+    // folder or the DriverStore through, and NGX's init crashed on an RTX 4080 / driver 617.42 (#51): such a core is
+    // reported and left alone until NGX is shown to load it. (a missing core is not a driver-version verdict: the text
+    // says so)
+    wchar_t sysdir[MAX_PATH];
+    UINT sysn = GetSystemDirectoryW(sysdir, MAX_PATH);
+    if (!sysn || sysn >= MAX_PATH || !nv_core_in_dir(sysdir)) {
+        LOG("[temporal] dlss: _nvngx.dll is not in System32%s\n",
+            nv_core_present() ? " (it is in the driver's own folder, which NGX is not given)" : "");
+        g.why = DLSS_NO_DRIVER_CORE;
+        return g.why;
+    }
+    LOG("[temporal] dlss: _nvngx.dll found in System32, starting NGX\n");  // (a crash right after this line is NGX's init)
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
@@ -178,6 +188,7 @@ static DlssWhy probe(void)
         g.why = DLSS_NEEDS_RTX;  // (no NGX from the driver: not an NVIDIA GPU, or an old driver)
         return g.why;
     }
+    LOG("[temporal] dlss: NGX started\n");
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&g.caps)) || !g.caps) {
         g.why = DLSS_NEEDS_RTX;
         return g.why;
