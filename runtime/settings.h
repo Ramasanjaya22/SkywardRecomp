@@ -10,13 +10,18 @@ enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25
 enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */,
        UPSCALE_FSR = 3 /* Vulkan: AMD FSR 3.1 / 4, only when the DLLs are present */,
        UPSCALE_DLSS = 4 /* Vulkan: NVIDIA DLSS, only on an RTX GPU with the NGX runtime */,
-       UPSCALE_DLAA = 5 /* Vulkan: NVIDIA DLAA, the same network without scaling */ };
+       UPSCALE_DLAA = 5 /* Vulkan: NVIDIA DLAA, the same network without scaling */,
+       UPSCALE_FSR_AA = 6 /* Vulkan: AMD FSR's Native AA, the same engine at the display's size */ };
 #ifdef __APPLE__
 #define UPSCALE_SHARP UPSCALE_METALFX  // each OS's non-bilinear upscaler (the default)
 #else
 #define UPSCALE_SHARP UPSCALE_FSR1
 #endif
 enum { AA_OFF = 0, AA_SMAA = 1 };
+// The frame-generation axis: Off, Auto (a maker picks), or 2..8 made frames per real frame (one stored value)
+enum { FRAMEGEN_OFF = 0, FRAMEGEN_AUTO = 1, FRAMEGEN_MAX = 8 };
+// The latency axis: one stored value for whichever vendor engine the machine can run
+enum { LATENCY_OFF = 0, LATENCY_ANTI_LAG = 1, LATENCY_REFLEX = 2 };
 // the frame rate: the game's own 60 / 30 (Auto), or a target the game's timestep follows (runtime/hle/framepace.c)
 enum { FPS_AUTO = 0, FPS_30 = 30, FPS_60 = 60, FPS_90 = 90, FPS_120 = 120, FPS_UNLOCKED = -1 };
 enum { SHADOW_DEFAULT = 0, SHADOW_HIGH = 1 };  // the game's shadow map: the Switch's size or twice it (output_scale_shadow)
@@ -53,7 +58,11 @@ typedef struct {
     bool show_fps;
     bool vsync;              // Vulkan: FIFO present (waits for the display). Off: mailbox/immediate (SDL menu row, next launch)
     int fullscreen_monitor;  // 0 Auto: the window's current display; else the 1-based SDL display order
-    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch)
+    bool anti_lag;           // Vulkan AMD Anti-Lag 2 (next launch); the legacy key of the latency axis below
+    int latency;             // LATENCY_*: 0 Off, 1 AMD Anti-Lag 2, 2 NVIDIA Reflex (settings.c migrates anti_lag)
+    int framegen;            // FRAMEGEN_*: 0 Off, 1 Auto, 2..8 a fixed made-frames multiplier
+    bool texpack;            // Vulkan: a pack in <data root>/textures replaces matching game textures (LARECOMP_TEXPACK=0/1, next launch)
+    int texpack_max;         // its PNG size cap: 0 = full, 1024 or 2048 (LARECOMP_TEXPACK_MAX)
     int fps_target;      // FPS_*: the frame rate (Auto: the game's own choice)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool free_cam;       // free camera without holding L
@@ -74,6 +83,9 @@ typedef struct {
     bool gyro_aim;         // six-axis gyro aiming for bow, slingshot, beetle, first-person view
     float gyro_sens;       // six-axis gyro aim sensitivity (0.1..2.0, runtime/hle/sixaxis_motion.h)
     float motion_bias[3];  // the gyro's resting values (gravity-free rotation bias), from "Calibrate motion"
+    bool dsu_enabled;      // a DSU (Cemuhook UDP) server's gyro swings the sword too (runtime/dsu.c; needs motion_controls)
+    char dsu_host[64];     // the DSU server's address ("127.0.0.1")
+    int dsu_port;          // its UDP port (26760 is Cemuhook's)
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
@@ -91,7 +103,8 @@ typedef struct {
     int tracker_filters; // its filter bar (runtime/ui/tracker_overlay.mm bits), -1 = the defaults; no menu row
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
-    bool look_asked;     // the start screen's one-time "original or Vivid?" question was answered (also applies the recommended video settings)
+    bool look_asked;     // the start screen's one-time "original or Vivid?" question was answered (also queues the recommended video settings)
+    bool recommended_pending;  // the recommended video settings wait for the GPU: the start screen runs before it is known (settings_apply_pending)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every presented frame (SS has no in-play signal yet: hle/warp.c)
@@ -141,6 +154,11 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// A stored upscaler this OS's gate replaces (a Vulkan-only value saved on Windows, read on macOS) is kept in the ini
+// and answered by gpu_caps_gate(): say it once, with the reason and the value actually used, so the picture is never
+// silently different from the menu row. No line when the gate keeps the stored value. Called by settings_load (the
+// stored value's own path) and the Metal backend's init (the renderer's gate use); a guard keeps it to one line.
+void settings_log_upscaler_clamp(void);
 // "Reset this page" in the menu: the page's settings back to the build's defaults (after settings_load)
 void settings_reset_video(void);
 void settings_reset_audio(void);
@@ -159,7 +177,9 @@ extern int g_gpu_tier;
 extern const char *const g_gpu_tier_names[3];  // "Low", "Mid", "High"
 // Puts the video rows that cost GPU time (anti-aliasing, shadows, ambient occlusion, anisotropy, resolution, upscaler)
 // at what this GPU's tier handles; the screen filter and the window's own state stay as they are.
-void settings_apply_recommended(int tier);  // GPU_TIER_*
+void settings_apply_recommended(int tier, int best_temporal);  // GPU_TIER_*; best_temporal: UPSCALE_DLSS / UPSCALE_FSR the GPU runs, or -1
+// Applies the recommended settings once, when the start screen queued them (recommended_pending) and the GPU is known.
+void settings_apply_pending(int best_temporal);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

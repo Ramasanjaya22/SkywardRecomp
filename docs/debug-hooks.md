@@ -130,6 +130,7 @@ Use it with `LARECOMP_INPUT` (to get into a save) and `LARECOMP_SAVE_DIR` (so th
 | `LARECOMP_WEATHER_PUSH` | 1 | Blizzard wind pushes Link, as the randomizer option will. |
 | `LARECOMP_MENU_AT` | frame | Open the overlay menu at that frame. |
 | `LARECOMP_MENU_TAB` | tab number | The tab the overlay menu opens on (0 Video, 1 Audio, 2 Cheats, 6 General, 8 Controls, 9 Quit, 10 Saves, 11 Mods). |
+| `LARECOMP_RESHADE` | preset file | Select that ReShade preset (a `.ini` name in `reshade/presets/`) at the first presented frame, as the Visuals page would, so scripted runs can test post-processing. It also becomes the saved choice, overriding whatever the player had. Ray-traced presets and the depth they need: [reshade-raytracing.md](reshade-raytracing.md). |
 | `LARECOMP_FONT` | font file | Use this file for the system fonts the game asks for (.ttf, .otf, .ttc, .bfttf). |
 
 ## Logging and diagnostics
@@ -283,6 +284,18 @@ Read by scripts in `tools/`, not by the app.
 | Variable | Values | What it does |
 |---|---|---|
 | `LARECOMP_MIN_FREE_GB` | GB | `tools/game_slot.sh`: free memory to wait for before a test copy starts (default 10). |
+
+## Frame generation and the two censuses
+
+These came with the frame-generation work. `LARECOMP_INTERP` (`on` / `off` / `measure`) and
+`LARECOMP_INTERP_HZ` are in the table above; the rest:
+
+| Variable | Values | What it does |
+|---|---|---|
+| `LARECOMP_INTERP_FAIL` | `1` | Test hook: every frame-generator record fails, so the fallback can be exercised on a real run. One line in the log, then the real frame is presented. |
+| `LARECOMP_HUD_CENSUS` | `1` | Diagnostic: logs every draw after the last world draw for 60 frames, then prints `[hud] verdict: SEPARABLE` or `NOT-SEPARABLE`. Off by default and no rendering change while off. |
+| `LARECOMP_HUD_CENSUS_SHOT` | frame number | With the census on, also writes `build/hud_pre.png`: the picture copied at the classified boundary, so it can be compared with a normal `LARECOMP_WINDOW_SHOT`. |
+| `LARECOMP_ACTOR_CENSUS` | `1` | Diagnostic: logs which world-draw families carry a per-object (non-camera) matrix block, then prints `[actor] verdict: FEASIBLE` or `CAMERA-ONLY`. Decides whether per-object motion vectors are possible at all. |
 
 Narrow one-off probes (memory dumps and watches at fixed addresses, single-shader skips, per-feature tuning, menu
 screenshot helpers and extra trace switches) are left out here. They are documented in the comment where each one is

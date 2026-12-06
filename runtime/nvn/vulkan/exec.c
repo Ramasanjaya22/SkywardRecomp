@@ -22,12 +22,18 @@
 #include "record.h"
 #include "../renderer.h"
 #include "../pace.h"
+#include "../fg_account.h"
 #include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../temporal.h"
+#include "../gpu_caps.h"
 #include "fsr.h"
 #include "dlss.h"
+#include "hud_census.h"
+#include "actor_census.h"
+#include "framegen_sched.h"
+#include "reshade/fx_c.h"
 #include "../../settings.h"
 
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
@@ -56,6 +62,7 @@ static int prof = -1;
 static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre, prof_key, prof_dyn, prof_tex, prof_up, prof_gpu;
 static VkQueryPool prof_qp;  // the GPU timer's timestamps (3 per ring slot: start, end, window image acquired)
 static uint64_t prof_win, prof_span, prof_wframes;  // (profiling) the window image's submissions: GPU ns, frame spans, count
+static uint64_t prof_fg;  // (profiling) the frame maker's submissions: GPU ns (its own share, never the game's)
 static uint64_t cum_exec, cum_wait, cum_draws, cum_submits;  // (profiling) never reset: hitch log
 static uint32_t prof_end_line[4096];  // passes ended, by the exec.c line that ended them (0: submit / present)
 uint64_t prof_views_created;  // textures.c vk_image_view cache misses
@@ -79,6 +86,7 @@ typedef struct {
     bool main_begun, upload_begun, ts;  // ts: GPU timestamps written (the GPU timer)
     bool ts_skip;                       // (waits on the window image: not counted, see vk_gpu_total_ns)
     bool ts_win;                        // the window image's submission: a 3rd timestamp after its acquire wait
+    bool ts_fg;                         // the frame maker's submission (vk_framegen_cmd): its ns is not the game's (fg_account.h)
     uint64_t seq;
     // (its descriptor pools: record.c, per slot)
 } Sub;
@@ -282,11 +290,13 @@ static void cq_resolve_done(uint64_t done) {  // every slot whose submission is 
 // LARECOMP_DYNRES_COUNT_PRESENT=0. Also per frame: the span from the GPU starting the frame's first game submission
 // to the end of its window submission; span - game - window = the GPU idle / doing work no timestamp covers
 // (uploads ahead of a submission's main command buffer, waiting for the window image).
+// A frame maker's submission (vk_framegen_cmd) goes into the game total too (the backends' figures are raw) and into
+// the maker's own share (fg_account.h): the pacer and dynamic resolution take that share back out (plan todo 14).
 static uint64_t gpu_total_ns, gpu_last_end;  // ns counted; (ticks) the latest submission end seen
 static uint64_t gpu_win_ns, gpu_span_ns, gpu_frames, span_from;  // window submissions: ns, frame spans' ns, count; (ticks)
 static bool gpu_timer_on;
 
-static void gpu_timer_add(const uint64_t *t, bool skip, bool win) {
+static void gpu_timer_add(const uint64_t *t, bool skip, bool win, bool fg) {
     double per = g_vk.props.limits.timestampPeriod;
     uint64_t t0 = t[0], t1 = t[1], tw = win ? t[2] : 0;
     if (g_vk.ts_bits < 64) { uint64_t m = (1ull << g_vk.ts_bits) - 1; t0 &= m, t1 &= m, tw &= m; }
@@ -296,6 +306,17 @@ static void gpu_timer_add(const uint64_t *t, bool skip, bool win) {
     uint64_t prev_end = gpu_last_end;
     uint64_t from = t0 > gpu_last_end ? t0 : gpu_last_end;
     if (t1 > gpu_last_end) gpu_last_end = t1;
+    if (fg) {  // a frame maker's submission (vk_framegen_cmd): its ns is frame generation's share (fg_account.h). The total
+              // keeps it - the backends' figures are raw, the pacer and dynamic resolution take the share out - but it is
+              // neither the game's own nor the window step's, and never a frame's span or its first game work.
+        if (t1 > from) {
+            uint64_t ns = (uint64_t)((double)(t1 - from) * per);
+            __atomic_add_fetch(&gpu_total_ns, ns, __ATOMIC_RELAXED);
+            fg_gpu_note(ns);
+            if (prof) prof_fg += ns;
+        }
+        return;
+    }
     if (win) {  // from after the image was acquired (and the work before it ended), to the end
         if (tw >= t0 && tw <= t1) {
             uint64_t wf = tw > prev_end ? tw : prev_end;
@@ -333,7 +354,9 @@ bool vk_gpu_split_ns(uint64_t out[4]) {
     out[3] = __atomic_load_n(&gpu_frames, __ATOMIC_RELAXED);
     return true;
 }
-// Frame pacing (pace.c): GPU time so far, the game's submissions and the window image's; -1: no GPU timer.
+// Frame pacing (pace.c): GPU time so far, the game's submissions, the window image's and the frame maker's; -1: no
+// GPU timer. The maker's share is in this figure and taken back out by the pacer itself (fg_account.h): the budget is
+// the game's + the window step's.
 int64_t pace_gpu_ns(void) {
     uint64_t t[4];
     return vk_gpu_split_ns(t) ? (int64_t)(t[0] + t[1]) : -1;
@@ -352,8 +375,8 @@ static Sub *sub(void) {
             uint64_t t[3];
             uint32_t nq = s->ts_win ? 3 : 2;
             if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)cur_sub * 3, nq, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-                gpu_timer_add(t, s->ts_skip, s->ts_win);
-            s->ts = s->ts_skip = s->ts_win = false;
+                gpu_timer_add(t, s->ts_skip, s->ts_win, s->ts_fg);
+            s->ts = s->ts_skip = s->ts_win = s->ts_fg = false;
         }
         rec_reset_pools(cur_sub);  // (its sets went with the submission; the recorder resets in order)
         pthread_mutex_lock(&seq_lock);
@@ -408,6 +431,19 @@ void vk_gpu_timer_window_start(void) {
     if (!s->ts || s->ts_win) return;
     rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, prof_qp, (uint32_t)cur_sub * 3 + 2);
     s->ts_win = true;
+}
+
+// A command buffer for a frame maker's GPU work (plan todo 14): the submission it becomes is marked as frame
+// generation's, so the GPU timer counts its ns to the maker's share (fg_account.h) - not the game's own and not the
+// window step's. The game's work in flight is closed into a submission of its own first: a submission's timestamps
+// cover it whole, so the maker's dispatches (frameinterp_generate, an NGX feature) cannot share one with the game's.
+// Close it with vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE). Work a maker submits outside the
+// recorder (the presenter's window-image copies) writes no timestamps: it is uncounted, and so excluded the same way.
+VkCommandBuffer vk_framegen_cmd(void) {
+    vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    Sub *s = sub();  // (may retire the slot taken up: its flags were read and cleared there)
+    s->ts_fg = true;
+    return vk_cmd();
 }
 
 VkCommandBuffer vk_upload_cmd(void) {
@@ -1213,11 +1249,12 @@ const char *renderer_stats(void) {
             double nf = prof_wframes ? (double)prof_wframes : 1, np = dw[3] ? (double)dw[3] : 1;
             double gap = ((double)prof_span - (double)prof_gpu - (double)prof_win) / nf / 1e6;
             n = strlen(stats_text);
-            snprintf(stats_text + n, sizeof stats_text - n, " | gpu/frame game %.1f window %.1f span %.1f gap %.1f ms (%llu frames)"
+            snprintf(stats_text + n, sizeof stats_text - n, " | gpu/frame game %.1f window %.1f fg %.1f ms (%u made), span %.1f gap %.1f ms (%llu frames)"
                      " | cpu wait/frame slot %.1f acquire %.1f present %.1f ms",
-                     prof_gpu / nf / 1e6, prof_win / nf / 1e6, prof_span / nf / 1e6, prof_wframes ? gap : 0.0,
+                     prof_gpu / nf / 1e6, prof_win / nf / 1e6, prof_fg / nf / 1e6, fg_frame_made(), prof_span / nf / 1e6,
+                     prof_wframes ? gap : 0.0,
                      (unsigned long long)prof_wframes, dw[0] / np / 1e6, dw[1] / np / 1e6, dw[2] / np / 1e6);
-            prof_win = prof_span = prof_wframes = 0;
+            prof_win = prof_span = prof_wframes = prof_fg = 0;
         }
         pthread_mutex_lock(&wait_tab_lock);
         for (int i = 0; i < 12 && wait_tab[i].why; i++) {
@@ -1250,6 +1287,33 @@ static void st_defaults(void) {
     for (int i = 0; i < 8; i++) { st.blend[i][1] = 2; st.blend[i][2] = 1; st.blend[i][3] = 2; st.blend[i][4] = 1; st.blend[i][5] = 1; st.blend[i][6] = 1; }
 }
 
+// The probes answer in their own vendor words (fsr_why / dlss_why); the table and the menu speak one vocabulary.
+static GpuWhy gpu_why_of_fsr(FsrWhy why) {
+    switch (why) {
+    case FSR_OK: return GPU_WHY_OK;
+    case FSR_SWITCH_OFF: return GPU_WHY_SWITCH_OFF;
+    case FSR_NO_DLL: return GPU_WHY_NO_RUNTIME;
+    case FSR_NO_ENTRYPOINTS: return GPU_WHY_BAD_RUNTIME;
+    case FSR_NO_EXTENSION: return GPU_WHY_NO_EXTENSION;
+    case FSR_UNSUPPORTED_GPU: return GPU_WHY_NEEDS_GPU;
+    case FSR_NO_DEPTH: return GPU_WHY_NO_EXTENSION;  // (no build reports it at init; fsr_set_frame checks the depth)
+    default: return GPU_WHY_NOT_CHECKED;
+    }
+}
+
+static GpuWhy gpu_why_of_dlss(DlssWhy why) {
+    switch (why) {
+    case DLSS_OK: return GPU_WHY_OK;
+    case DLSS_SWITCH_OFF: return GPU_WHY_SWITCH_OFF;
+    case DLSS_NO_SDK: return GPU_WHY_NOT_BUILT;
+    case DLSS_NO_RUNTIME: return GPU_WHY_NO_RUNTIME;
+    case DLSS_NEEDS_RTX:
+    case DLSS_NEEDS_DRIVER: return GPU_WHY_NEEDS_GPU;
+    case DLSS_NO_DRIVER_CORE: return GPU_WHY_NO_RUNTIME;
+    default: return GPU_WHY_NOT_CHECKED;
+    }
+}
+
 static VkPipeline pipe_resolve(void *obj, bool wait);
 void vk_exec_init(void) {
     prof = getenv("LARECOMP_VK_PROF") != NULL;
@@ -1280,6 +1344,25 @@ void vk_exec_init(void) {
     rec_init(prof != 0);
     fsr_init(g_vk.dev, g_vk.phys);  // optional AMD DLLs: probe once, before the menu opens
     dlss_init(g_vk.inst, g_vk.dev, g_vk.phys);  // optional NVIDIA DLSS (NGX SDK build + runtime + RTX)
+    // Publish the probes into the capability table: the selector, the menu and the kept-value log read one answer per
+    // engine. Native AA runs the same engine as its base row, so the two share the device's answer.
+    FsrWhy fsr_state = fsr_why();
+    DlssWhy dlss_state = dlss_why();
+    gpu_caps_set_available(GPU_ENGINE_FSR, fsr_state == FSR_OK, gpu_why_of_fsr(fsr_state));
+    gpu_caps_set_available(GPU_ENGINE_FSR_AA, fsr_state == FSR_OK, gpu_why_of_fsr(fsr_state));
+    gpu_caps_set_available(GPU_ENGINE_DLSS, dlss_state == DLSS_OK, gpu_why_of_dlss(dlss_state));
+    gpu_caps_set_available(GPU_ENGINE_DLAA, dlss_state == DLSS_OK, gpu_why_of_dlss(dlss_state));
+    // The start screen's "original or Vivid?" answer queued the recommended video settings; the GPU and its engines are
+    // known only now, so a High card gets FSR 4 / DLSS instead of the Mid defaults the start screen would have used.
+    settings_apply_pending(gpu_caps_best_temporal());
+    // A saved engine this device cannot run keeps its stored value (the menu shows it with the reason, the renderer
+    // falls back to the plain path): say it once, so a missing runtime is diagnosable from the log, not only the menu.
+    static bool kept_logged;
+    GpuEngine selected = gpu_caps_selected();
+    if (!kept_logged && !gpu_caps_available(selected)) {
+        kept_logged = true;
+        LOG("[settings] upscaler %s kept: %s\n", gpu_caps_key(selected), gpu_caps_reason_text(gpu_caps_why(selected)));
+    }
 }
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
@@ -1731,16 +1814,43 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
     return p;
 }
 
+// ================================================================== HUD/scene boundary census
+// LARECOMP_HUD_CENSUS=1 (Experiment B, graphics vendor parity plan): every draw recorded between the last world draw
+// (motion_capture) and the present is logged with its pipeline key, render target, viewport and depth state. After 60
+// such frames the longest pipeline-key suffix common to all of them is the candidate HUD tail (hud_census.h); the
+// pre-HUD copy is taken there, never at a guessed draw number. Off by default: with the variable unset nothing below
+// runs and the renderer behaves exactly as before.
+static int hud_on = -1;
+static HudCensusHistory hud_hist;
+static uint64_t hud_keys[HUD_CENSUS_MAX_DRAWS];  // this frame's keys, a ring (the tail is what is kept)
+static int hud_ndraws;                           // draws after the last world draw in this frame (counted past the ring)
+static bool hud_capture_draw;                    // the draw that just called motion_capture: the census starts after it
+static bool hud_pre_copied;                      // the pre-HUD copy was recorded for this frame
+static int hud_boundary = -1;                    // the verdict's boundary: draws before the stable tail (-1: none)
+static int hud_boundary_draws;                   // the draw count that boundary was measured on
+static bool hud_closed;                          // the 60-frame verdict was logged (once per run)
+static TexBackend hud_pre;                       // the pre-HUD copy of the presented image (prototype)
+static bool hud_census_on(void) {
+    if (hud_on < 0) {
+        const char *e = getenv("LARECOMP_HUD_CENSUS");
+        hud_on = e && atoi(e) != 0;
+        if (hud_on)
+            LOG("[hud] census on: %d frames classify the stable tail; LARECOMP_HUD_CENSUS_SHOT=<frame> saves build/hud_pre.png\n",
+                HUD_CENSUS_FRAMES);
+    }
+    return hud_on;
+}
+
 // Motion vectors (LARECOMP_VK_MOTION=1; motion_run, from post_process): the last world draw into the presented image, with its
 // unjittered camera and depth. stale: a clear of that depth came after it, so the depth is no longer the world's.
 static int mot_on = -1;
 static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *color, *depth; double vp[16]; float view[16]; float vx, vy, vw, vh, zn, zf, jx, jy; } mot_cap;
-static bool fsr_wanted(void) { return g_settings.upscaler == UPSCALE_FSR && fsr_available(); }
+// The stored AMD temporal engine (FSR 3.1 / 4 or FSR Native AA) when this device can run it: gpu_caps owns that
+// question, so an unavailable value is kept in the ini but does not run (no silent swap to FSR 1).
+static bool fsr_wanted(void) { return gpu_caps_selected_path() == GPU_PATH_AMD_TEMPORAL; }
 // Any engine on the temporal chain that is selected and can run: it needs the camera motion and the per-frame jitter
 // (Vulkan: motion_capture and cbuf_info).
-static bool temporal_wanted(void) {
-    return fsr_wanted() || ((g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available());
-}
+static bool temporal_wanted(void) { return gpu_caps_selected_temporal(); }
 static bool motion_on(void) {
     if (mot_on < 0) { const char *e = getenv("LARECOMP_VK_MOTION"); mot_on = e && atoi(e) != 0; }
     return mot_on || temporal_wanted();  // temporal engines need the camera motion too
@@ -1755,9 +1865,70 @@ static void motion_capture(const float *u, float vx, float vy, float vw, float v
     mot_cap.vx = vx; mot_cap.vy = vy; mot_cap.vw = vw; mot_cap.vh = vh;
     mot_cap.zn = fminf(fmaxf(zn, 0), 1); mot_cap.zf = fminf(fmaxf(zf, 0), 1);  // (set_viewport clamps the same way)
     mot_cap.minus_one = nvn_depth_mode() == 0; mot_cap.flip = renderer_origin_lower_left();
+    if (hud_census_on()) { hud_ndraws = 0; hud_capture_draw = true; hud_pre_copied = false; }  // a new census frame
 }
 // textures.c backend_texture_destroyed: a capture of that image is dropped, its pointers would dangle
-void motion_forget(TexBackend *b) { if (mot_cap.color == b || mot_cap.depth == b) mot_cap.valid = false; }
+// ReShade's depth: the main 3D scene's depth target is the one that takes the most depth-tested world draws in a frame.
+// Shadow, reflection and UI passes draw fewer, into other targets, so the choice does not depend on which draw came last
+// (that switched the source every few frames: the flicker). A target cleared after its last draw is not the scene's now.
+#define RS_SLOTS 8
+typedef struct { TexBackend *depth; uint32_t draws; bool cleared; } RsSlot;
+static RsSlot rs_slots[RS_SLOTS], rs_last[RS_SLOTS];  // this game frame's, and the frame before's (a present can follow the next frame's first draw)
+static uint64_t rs_slots_frame;
+static void reshade_note_draw(TexBackend *depth) {
+    const uint64_t f = vk_frame_counter();
+    if (f != rs_slots_frame) {
+        if (rs_slots_frame) memcpy(rs_last, rs_slots, sizeof rs_slots);
+        memset(rs_slots, 0, sizeof rs_slots);
+        rs_slots_frame = f;
+    }
+    RsSlot *s = NULL;
+    for (int i = 0; i < RS_SLOTS && !s; i++) if (rs_slots[i].depth == depth) s = &rs_slots[i];
+    for (int i = 0; i < RS_SLOTS && !s; i++) if (!rs_slots[i].depth) s = &rs_slots[i];
+    if (!s) {
+        s = &rs_slots[0];
+        for (int i = 1; i < RS_SLOTS; i++) if (rs_slots[i].draws < s->draws) s = &rs_slots[i];
+    }
+    if (s->depth != depth) *s = (RsSlot){depth, 0, false};
+    s->draws++;
+    s->cleared = false;
+}
+static void reshade_note_clear(TexBackend *depth) {
+    if (!depth) return;
+    for (int i = 0; i < RS_SLOTS; i++) if (rs_slots[i].depth == depth) rs_slots[i].cleared = true;
+}
+static void reshade_forget_slots(TexBackend *b) {
+    for (int i = 0; i < RS_SLOTS; i++) {
+        if (rs_slots[i].depth == b) rs_slots[i] = (RsSlot){0};
+        if (rs_last[i].depth == b) rs_last[i] = (RsSlot){0};
+    }
+}
+// The scene's depth for this present: the frame's winner, or the frame before's when this frame has drawn nothing yet.
+// NULL when no candidate is usable: at least the picture's size (min_w, min_h) and not cleared after its last draw.
+static TexBackend *reshade_main_depth(uint32_t min_w, uint32_t min_h) {
+    bool drawn = false;
+    for (int i = 0; i < RS_SLOTS; i++) drawn |= rs_slots[i].draws != 0;
+    const RsSlot *slots = drawn ? rs_slots : rs_last;
+    const RsSlot *best = NULL;
+    for (int i = 0; i < RS_SLOTS; i++) {
+        const RsSlot *s = &slots[i];
+        if (!s->depth || !s->draws || s->cleared || s->depth->width < min_w || s->depth->height < min_h) continue;
+        if (!best || s->draws > best->draws ||
+            (s->draws == best->draws && (uint64_t)s->depth->width * s->depth->height >
+                                            (uint64_t)best->depth->width * best->depth->height))
+            best = s;
+    }
+    return best ? best->depth : NULL;
+}
+
+void motion_forget(TexBackend *b) {
+    reshade_forget_slots(b);
+    if (mot_cap.color == b || mot_cap.depth == b) mot_cap.valid = false;
+    if (mot_cap.depth == b) { mot_cap.depth = NULL; mot_cap.stale = true; }
+}
+// The game's last depth clear value, for ReShade's depth direction (the world draw's depth test decides it, below).
+static float reshade_clear_depth = 1.0f;
+static bool reshade_clear_seen;
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
     begin_pass();
@@ -1767,6 +1938,8 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     if (depth && pass_depth && mot_cap.valid && pass_depth_tb == mot_cap.depth) mot_cap.stale = true;  // (motion: the world's depth is cleared)
+    if (depth && pass_depth) { reshade_clear_depth = dval; reshade_clear_seen = true; }  // (ReShade's depth direction)
+    if (depth && pass_depth) reshade_note_clear(pass_depth_tb);
     bool simple = (index < 0 || (mask & 0xF) == 0xF) && (!stencil || (smask & 0xFF) == 0xFF);
     if (simple) {
         VkClearAttachment a[2];
@@ -1830,6 +2003,284 @@ typedef struct {
     bool xfail;                 // the translator failed (state 2): xwhy is the failure's slot (xw_intern)
     uint8_t xwhy;
 } Prog;
+
+// The presented image at the candidate boundary, copied into hud_pre and (when LARECOMP_HUD_CENSUS_SHOT matches this
+// frame) written to build/hud_pre.png, so the owner can compare it with the normal window shot. The boundary comes only
+// from the 60-frame verdict; this is the prototype the HUD mask (todo 11) would consume.
+static void hud_census_copy_pre(VkCommandBuffer cb) {
+    if (hud_pre_copied || !mot_cap.valid || !mot_cap.color) return;
+    TexBackend *src = mot_cap.color;
+    if (!src->image || (src->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    // Dynamic resolution: the contents are the top-left part, as renderer_save_texture_tex crops it.
+    int w = content_extent((int)src->width, src->scalable, src->sx, src->ax);
+    int h = content_extent((int)src->height, src->scalable, src->sy, src->ay);
+    if (w < 1 || h < 1) return;
+    vk_end_pass();  // (the last pre-tail draw's rendering; copies record outside it, the next draw reopens it)
+    if (!hud_pre.image || hud_pre.width != (uint32_t)w || hud_pre.height != (uint32_t)h || hud_pre.format != src->format) {
+        if (hud_pre.image) {
+            vk_views_forget(&hud_pre);
+            vk_defer_image(hud_pre.image, hud_pre.mem);
+        }
+        memset(&hud_pre, 0, sizeof hud_pre);
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = src->format, .extent = {(uint32_t)w, (uint32_t)h, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &hud_pre.image, &hud_pre.mem, NULL));
+        hud_pre.format = src->format; hud_pre.width = (uint32_t)w; hud_pre.height = (uint32_t)h; hud_pre.depth = 1;
+        hud_pre.layers = 1; hud_pre.levels = 1; hud_pre.samples = 1; hud_pre.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        hud_pre.base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(cb, hud_pre.image, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    vk_full_barrier(cb);
+    const VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const VkImageCopy copy = {l, {0, 0, 0}, l, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
+    rec_CmdCopyImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, hud_pre.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    hud_pre_copied = true;
+    static long shot = -1;
+    if (shot < 0) {
+        const char *e = getenv("LARECOMP_HUD_CENSUS_SHOT");
+        shot = e ? atol(e) : 0;
+    }
+    extern uint64_t renderer_exec_frame(void);
+    long frame = (long)renderer_exec_frame() + 1;  // (1-based, as LARECOMP_WINDOW_SHOT and the [hud] draw lines)
+    if (shot <= 0 || frame != shot) return;
+    bool rgba8 = hud_pre.format == VK_FORMAT_R8G8B8A8_UNORM || hud_pre.format == VK_FORMAT_R8G8B8A8_SRGB ||
+                 hud_pre.format == VK_FORMAT_B8G8R8A8_UNORM || hud_pre.format == VK_FORMAT_B8G8R8A8_SRGB;
+    if (!rgba8) {
+        LOG("[hud] pre-HUD copy: frame %ld has format %#x, not 8-bit RGBA: no PNG\n", frame, hud_pre.format);
+        return;
+    }
+    VkSpan out = vk_readback((uint64_t)w * h * 4);
+    const VkBufferImageCopy rg = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .imageExtent = {(uint32_t)w, (uint32_t)h, 1}};
+    vk_full_barrier(cb);
+    rec_CmdCopyImageToBuffer(cb, hud_pre.image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &rg);
+    renderer_flush();  // (the frame's work up to the copy is done: the pixels are in the readback buffer)
+    uint8_t *px = out.ptr;
+    bool bgr = hud_pre.format == VK_FORMAT_B8G8R8A8_UNORM || hud_pre.format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (uint64_t i = 0; i < (uint64_t)w * h; i++) {
+        if (bgr) {
+            uint8_t t = px[i * 4];
+            px[i * 4] = px[i * 4 + 2];
+            px[i * 4 + 2] = t;
+        }
+        px[i * 4 + 3] = 255;
+    }
+    if (renderer_origin_lower_left())  // (the present shader flips; the comparison shot does the same)
+        for (int y = 0; y < h / 2; y++) {
+            uint8_t *a = px + (uint64_t)y * w * 4, *b = px + (uint64_t)(h - 1 - y) * w * 4;
+            for (int x = 0; x < w * 4; x++) {
+                uint8_t t = a[x];
+                a[x] = b[x];
+                b[x] = t;
+            }
+        }
+    vk_save_png("build/hud_pre.png", px, (uint32_t)w, (uint32_t)h);
+    LOG("[hud] pre-HUD copy: build/hud_pre.png frame %ld (%dx%d, copy after draw %d; the boundary came from a %d-draw frame)\n",
+        frame, w, h, hud_boundary, hud_boundary_draws);
+}
+
+// Called after a game draw is recorded: count it, log it, and take the pre-HUD copy at the classified boundary. The
+// draw that just captured motion (the last depth-tested world draw into the presented image) starts a new frame.
+static void hud_census_after_draw(VkCommandBuffer cb, const Prog *pr) {
+    if (!hud_census_on()) return;
+    if (hud_capture_draw) {  // (the capturing world draw itself: the census counts what comes after it)
+        hud_capture_draw = false;
+        if (hud_boundary == 0) hud_census_copy_pre(cb);  // (the whole post-world range is the stable tail)
+        return;
+    }
+    uint64_t vs = pr->code[0] ? pr->code[0] : pr->prep_vh, fs = pr->code[1] ? pr->code[1] : pr->prep_fh;
+    uint64_t key = hud_census_pipeline_key(vs, fs);
+    int idx = hud_ndraws;
+    hud_keys[hud_ndraws % HUD_CENSUS_MAX_DRAWS] = key;
+    hud_ndraws++;
+    if (idx < HUD_CENSUS_MAX_DRAWS) {
+        TexBackend *rt = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->backend : NULL;
+        extern uint64_t renderer_exec_frame(void);
+        LOG("[hud] frame %llu draw %d key %016llx vs %llx fs %llx rt %p %ux%u f%#x depth %s dtest %d dwrite %d dcleared %d vp %.0f %.0f %.0f %.0f%s\n",
+            (unsigned long long)(renderer_exec_frame() + 1), idx, (unsigned long long)key, (unsigned long long)vs,
+            (unsigned long long)fs, (void *)rt, rt ? rt->width : 0, rt ? rt->height : 0, rt ? (unsigned)rt->format : 0,
+            st.rt.depth && st.rt.depth->backend ? "yes" : "no", st.ds[0] != 0, st.ds[1] != 0, mot_cap.stale ? 1 : 0,
+            st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3],
+            idx == hud_boundary ? " <- candidate boundary" : "");
+    } else if (idx == HUD_CENSUS_MAX_DRAWS) {
+        LOG("[hud] more than %d draws after the last world draw: per-draw logging stops (the tail is still kept)\n",
+            HUD_CENSUS_MAX_DRAWS);
+    }
+    if (hud_boundary > 0 && idx + 1 == hud_boundary) hud_census_copy_pre(cb);  // (the next draw starts the tail)
+}
+
+// Per present: close the frame's census and, at 60 frames, log the run's candidate boundary and verdict.
+static void hud_census_present(void) {
+    if (!hud_census_on()) return;
+    if (hud_ndraws > 0) {
+        if (hud_hist.frames < HUD_CENSUS_FRAMES) {
+            uint64_t tail[HUD_CENSUS_MAX_DRAWS];
+            int m = hud_ndraws < HUD_CENSUS_MAX_DRAWS ? hud_ndraws : HUD_CENSUS_MAX_DRAWS;
+            for (int i = 0; i < m; i++) tail[i] = hud_keys[(hud_ndraws - m + i) % HUD_CENSUS_MAX_DRAWS];
+            // m keys are what tail holds; hud_ndraws stays the true count because hud_boundary = ndraws - tail_len.
+            hud_census_history_add(&hud_hist, tail, m, hud_ndraws);
+            if (hud_hist.frames == 1 || hud_hist.frames % 10 == 0)
+                LOG("[hud] census: %d/%d frames, this frame %d draws after the last world draw\n", hud_hist.frames,
+                    HUD_CENSUS_FRAMES, hud_ndraws);
+        }
+        if (!hud_closed && hud_hist.frames >= HUD_CENSUS_FRAMES) {
+            hud_closed = true;
+            HudCensusVerdict v = hud_census_classify(&hud_hist);
+            if (v.separable) {
+                int n = hud_hist.ndraws[hud_hist.frames - 1];
+                hud_boundary = n - v.tail_len;
+                if (hud_boundary < 0) hud_boundary = 0;
+                hud_boundary_draws = n;
+                LOG("[hud] candidate boundary: %d draws after the last world draw in the last counted frame; the last %d "
+                    "draws share one pipeline-key sequence in all %d frames -> boundary at draw %d (0-based, the tail's "
+                    "first draw), family key %016llx\n",
+                    n, v.tail_len, v.frames, hud_boundary, (unsigned long long)v.family);
+                LOG("[hud] verdict: SEPARABLE (%s)\n", v.why);
+            } else {
+                hud_boundary = -1;
+                LOG("[hud] candidate boundary: none\n");
+                LOG("[hud] verdict: NOT-SEPARABLE (%s)\n", v.why);
+            }
+        }
+        if (hud_pre_copied && hud_boundary >= 0) {
+            extern uint64_t renderer_exec_frame(void);
+            LOG("[hud] pre-HUD copy: frame %llu had %d draws; the boundary came from a %d-draw frame (%s)\n",
+                (unsigned long long)(renderer_exec_frame() + 1), hud_ndraws, hud_boundary_draws,
+                hud_ndraws == hud_boundary_draws ? "aligned" : "MISALIGNED: compare with care");
+        }
+    }
+    hud_ndraws = 0;
+    hud_capture_draw = false;
+    hud_pre_copied = false;
+}
+
+// ================================================================== dynamic-object draw census (Experiment C)
+// LARECOMP_ACTOR_CENSUS=1: every depth-tested world draw into the presented image (the draws motion_capture sees, the
+// last of which captures this frame's camera) is recorded with its pipeline family, the vertex-stage guest buffers the
+// shader reads and a digest of their first bytes. After 60 presented frames the pure classifier (actor_census.h) says
+// whether a stable family carries per-object data a motion pass could read (Longshot's dlss_actor: a skinned draw's
+// pose, this frame's and the frame before's) or whether only the camera's motion (motion_capture) is reachable. Off:
+// one cached int test per draw and nothing else; no rendering changes.
+static int actor_on = -1;
+static ActorCensusHistory *actor_hist;
+static ActorDraw *actor_ring, *actor_tail;  // (malloc'd with the history: 768 draws a frame, the last kept)
+static int actor_ndraws, actor_logged;
+static bool actor_closed;
+static int attr_kind(uint32_t fmt);  // (vertex formats, below: the skinned-draw attribute hint)
+static bool actor_census_on(void) {
+    if (actor_on < 0) {
+        const char *e = getenv("LARECOMP_ACTOR_CENSUS");
+        actor_on = e && atoi(e) != 0;
+        if (actor_on) {
+            actor_hist = calloc(1, sizeof *actor_hist);
+            actor_ring = calloc(ACTOR_CENSUS_MAX_DRAWS, sizeof *actor_ring);
+            actor_tail = calloc(ACTOR_CENSUS_MAX_DRAWS, sizeof *actor_tail);
+            LOG("[actor] census on: %d frames of depth-tested world draws are classified; the verdict is logged and written "
+                "to build/actor_census.txt\n", ACTOR_CENSUS_FRAMES);
+        }
+    }
+    return actor_on;
+}
+
+// The family table and the verdict: logged and written to build/actor_census.txt.
+static void actor_census_report(void) {
+    char name[ACTOR_CENSUS_NAME];
+    ActorFamily fam[8];
+    int nf = actor_census_families(actor_hist, fam, 8);
+    FILE *out = fopen("build/actor_census.txt", "w");
+    LOG("[actor] families: %d pipeline signatures in the last of %d frames (listing up to 8)\n", nf, actor_hist->frames);
+    if (out)
+        fprintf(out, "SkywardRecomp dynamic-object draw census: %d frames, the last frame's pipeline signatures\n",
+                actor_hist->frames);
+    for (int i = 0; i < nf; i++) {
+        actor_census_family_name(name, sizeof name, fam[i].vs, fam[i].fs);
+        LOG("[actor] family %d: %s cbuf %05x sbuf %04x ints %04x: %d/%d frames, %d draws in the last, %d total\n", i + 1,
+            name, fam[i].slot_mask, fam[i].ssbo_mask, fam[i].attr_ints, fam[i].frames_present, actor_hist->frames,
+            fam[i].draws_last, fam[i].draws_total);
+        if (out)
+            fprintf(out, "family %d: %s cbuf %05x sbuf %04x ints %04x: %d/%d frames, %d draws in the last, %d total\n",
+                    i + 1, name, fam[i].slot_mask, fam[i].ssbo_mask, fam[i].attr_ints, fam[i].frames_present,
+                    actor_hist->frames, fam[i].draws_last, fam[i].draws_total);
+    }
+    ActorCensusVerdict v = actor_census_classify(actor_hist);
+    LOG("[actor] verdict: %s (%s)\n", v.feasible ? "FEASIBLE" : "CAMERA-ONLY", v.why);
+    if (out) {
+        fprintf(out, "verdict: %s (%s)\n", v.feasible ? "FEASIBLE" : "CAMERA-ONLY", v.why);
+        fclose(out);
+        LOG("[actor] verdict written to build/actor_census.txt\n");
+    } else {
+        LOG("[actor] build/actor_census.txt could not be written (build/ missing?)\n");
+    }
+}
+
+// A draw that passed motion_capture's world predicate: its family and the buffers its vertex stage reads.
+static void actor_census_draw(const Prog *pr) {
+    int idx = actor_ndraws++;
+    ActorDraw *d = &actor_ring[idx % ACTOR_CENSUS_MAX_DRAWS];
+    memset(d, 0, sizeof *d);
+    d->vs = pr->code[0] ? pr->code[0] : pr->prep_vh;
+    d->fs = pr->code[1] ? pr->code[1] : pr->prep_fh;
+    d->slot_mask = pr->vi->cbuf_mask & ~7u;  // (guest uniform buffers: hardware cbuf 3..17)
+    d->ssbo_mask = pr->vi->ssbo_read;
+    for (int i = 0; i < st.nattrib && i < 16; i++)
+        if (attr_kind(st.attrib[i] & 0xFF)) d->attr_ints |= 1u << i;
+    for (int k = 3; k <= 17 && d->nslots < ACTOR_CENSUS_MAX_SLOTS; k++) {
+        if (!((pr->vi->cbuf_mask >> k) & 1)) continue;
+        Range r = st.ubuf[0][k - 3];
+        if (!r.addr || !r.size) continue;
+        ActorSlot *s = &d->slots[d->nslots++];
+        s->kind = ACTOR_SLOT_CBUF; s->index = k; s->size = r.size;
+        s->rows = actor_census_matrix_rows((const void *)(uintptr_t)r.addr, r.size);
+        s->digest = actor_census_slot_digest((const void *)(uintptr_t)r.addr, r.size);
+    }
+    for (int i = 0; i < 16 && d->nslots < ACTOR_CENSUS_MAX_SLOTS; i++) {
+        if (!((pr->vi->ssbo_read >> i) & 1)) continue;
+        Range r = st.sbuf[0][i];
+        if (!r.addr || !r.size) continue;
+        ActorSlot *s = &d->slots[d->nslots++];
+        s->kind = ACTOR_SLOT_SBUF; s->index = i; s->size = r.size;
+        s->rows = actor_census_matrix_rows((const void *)(uintptr_t)r.addr, r.size);
+        s->digest = actor_census_slot_digest((const void *)(uintptr_t)r.addr, r.size);
+    }
+    if (actor_logged < 96) {
+        extern uint64_t renderer_exec_frame(void);
+        LOG("[actor] frame %llu draw %d vs %llx fs %llx cbuf %05x sbuf %04x ints %04x",
+            (unsigned long long)(renderer_exec_frame() + 1), idx, (unsigned long long)d->vs, (unsigned long long)d->fs,
+            d->slot_mask, d->ssbo_mask, d->attr_ints);
+        for (int i = 0; i < d->nslots; i++)
+            LOG(" %s%d:%u/%ur/%016llx", d->slots[i].kind == ACTOR_SLOT_SBUF ? "sb" : "cb", d->slots[i].index,
+                d->slots[i].size, d->slots[i].rows, (unsigned long long)d->slots[i].digest);
+        LOG("\n");
+        if (++actor_logged == 96) LOG("[actor] per-draw logging stops at 96 draws this frame (recording continues)\n");
+    }
+    if (idx == ACTOR_CENSUS_MAX_DRAWS)
+        LOG("[actor] more than %d world draws this frame: the last %d are kept for the verdict\n", ACTOR_CENSUS_MAX_DRAWS,
+            ACTOR_CENSUS_MAX_DRAWS);
+}
+
+// Per present: close the frame's census and, at 60 frames, log and write the run's verdict.
+static void actor_census_present(void) {
+    if (!actor_census_on() || !actor_hist) return;
+    if (actor_ndraws > 0 && actor_hist->frames < ACTOR_CENSUS_FRAMES) {
+        int m = actor_ndraws < ACTOR_CENSUS_MAX_DRAWS ? actor_ndraws : ACTOR_CENSUS_MAX_DRAWS;
+        for (int i = 0; i < m; i++) actor_tail[i] = actor_ring[(actor_ndraws - m + i) % ACTOR_CENSUS_MAX_DRAWS];
+        actor_census_history_add(actor_hist, actor_tail, m);  // (m, not actor_ndraws: a longer count reads past the tail)
+        if (actor_hist->frames == 1 || actor_hist->frames % 10 == 0)
+            LOG("[actor] census: %d/%d frames, this frame %d world draws\n", actor_hist->frames, ACTOR_CENSUS_FRAMES,
+                actor_ndraws);
+        if (!actor_closed && actor_hist->frames >= ACTOR_CENSUS_FRAMES) {
+            actor_closed = true;
+            actor_census_report();
+        }
+    }
+    actor_ndraws = 0;
+    actor_logged = 0;
+}
+
 // (render thread) a draw or dispatch skipped for a program that did not translate
 static void xw_skip(const Prog *p) { if (p && p->xfail) xw_skips[p->xwhy]++; }
 
@@ -1978,7 +2429,16 @@ static bool translate_program_now(Prog *p) {
         return false;
     }
     if (!p->fi->msl) {
-        LOG("[shader] FS translate failed: %s\n", p->fi->error);
+        LOG("[shader] FS translate failed: %s (vs %llx fs %llx)\n", p->fi->error, (unsigned long long)p->code[0], (unsigned long long)p->code[1]); // DIAG(linkle)
+        {  // DIAG(linkle2): the failing FS's first words, to decode the bindless index setup offline
+            static int nd;
+            if (nd++ < 4 && p->code[1] && p->cmax[1] > 0x10) {
+                const uint64_t *fw = (const uint64_t *)(uintptr_t)p->code[1];
+                uint64_t lim = p->cmax[1] & ~7ull;
+                if (lim > 0x100) lim = 0x100;
+                for (uint64_t o = 0; o < lim; o += 8) LOG("[diagfs] +%03llx %016llx\n", (unsigned long long)o, (unsigned long long)fw[o / 8]);
+            }
+        }
         p->xwhy = (uint8_t)xw_intern(p->fi->error);
         p->xfail = true;
         atomic_store(&p->state, 2);
@@ -2617,7 +3077,7 @@ static int nsnaps;
 // bound uniform buffer k - 3). 0 (no texture) when the buffer is unbound or the word lies past its end.
 static uint64_t bindless_handle(int stage, uint32_t cbuf, uint32_t offset) {
     if (stage < 0 || stage > 5 || (offset & 3)) return 0;
-    if (cbuf == 0) {
+    if (cbuf == 0 || cbuf == 2) {  // cbuf 2 carries the driver-constants handle table in bindless programs (offset 0x20 + 8*idx)
         uint32_t s = (offset - 0x20) / 8;
         return offset < 0x20 || s >= 32 ? 0 : (uint32_t)(st.tex[stage][s] >> (offset & 4 ? 32 : 0));
     }
@@ -3601,7 +4061,7 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
-    if (k == 0) {
+    if (k == 0 || k == 2) {  // cbuf 2 reads the driver constants in bindless programs (see bindless_handle)
         if (stage != 5 && cbuf_lean()) {  // (the size as below)
             uint64_t size = si->cbuf_size[0] > 0x800 ? 0x800 : (si->cbuf_size[0] ? si->cbuf_size[0] : 256);
             return ubo_span(drv_dedupe(stage, size), size);
@@ -5780,6 +6240,50 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
         k->prog->prep_vh ? "prepared" : "not prepared", progs, nprep, best ? diff : " (none)", line);
 }
 
+// DIAG(linkle2): name a translation-failed draw (first 3 per program): content hashes, draw args, guest state at the
+// drop point in draw_(), vertex buffers, render targets and bound fragment textures (with texpatch ids).
+static void diag_skipped_draw(const CmdRec *r, bool indexed) {
+    static struct { uint64_t fs; int n; } seen[32];
+    static int total;
+    uint64_t fsaddr = st.program->stages[1].code_addr;
+    int slot = -1;
+    for (int i = 0; i < 32; i++) if (seen[i].fs == fsaddr) { slot = i; break; }
+    if (slot < 0) {
+        if (total >= 240) return;
+        for (int i = 0; i < 32; i++) if (!seen[i].fs) { slot = i; break; }
+        if (slot < 0) return;
+        seen[slot].fs = fsaddr;
+    }
+    if (seen[slot].n >= 3) return;
+    seen[slot].n++; total++;
+    LOG("[diag] dropped #%d of %d: vh=%016llx fh=%016llx vs=%llx fs=%llx %s mode=%llu count=%llu inst=%llu %s=%llu",
+        total, seen[slot].n,
+        (unsigned long long)shader_stage_hash(&st.program->stages[0]), (unsigned long long)shader_stage_hash(&st.program->stages[1]),
+        (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)fsaddr,
+        indexed ? "idx" : "arr", (unsigned long long)r->x[0], (unsigned long long)r->x[2],
+        (unsigned long long)(indexed ? r->x[6] : r->x[4]), indexed ? "itype" : "first", (unsigned long long)r->x[1]);
+    if (indexed) LOG(" iaddr=%llx basev=%lld", (unsigned long long)r->x[3], (long long)(int32_t)r->x[4]);
+    LOG(" vp %.0f %.0f %.0f %.0f poly %02x%02x ds %02x%02x%02x blend %#x chmask %08x nattrib %d attrs",
+        st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3],
+        st.poly[0], st.poly[1], st.ds[0], st.ds[1], st.ds[2], st.color_state[0], st.channel_mask, st.nattrib);
+    for (int i = 0; i < st.nattrib && i < 32; i++) LOG(" %x", (unsigned)st.attrib[i]);
+    for (int s = 0; s < 4; s++) if (st.vbuf[s].addr) LOG(" vb%d=%llx+%llu", s, (unsigned long long)st.vbuf[s].addr, (unsigned long long)st.vbuf[s].size);
+    LOG(" rt%d", st.rt.ncolor);
+    for (int i = 0; i < st.rt.ncolor && i < 8; i++) if (st.rt.color[i]) LOG(" %ux%u/f%#x", st.rt.color[i]->width, st.rt.color[i]->height, st.rt.color[i]->format);
+    if (st.rt.depth) LOG(" d%#x", st.rt.depth->format);
+    for (int s = 0; s < 32; s++) {
+        uint64_t h = st.tex[1][s];
+        uint32_t tic = (uint32_t)(h & 0xFFFFF);
+        if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) continue;
+        const NvnTexture *t = ((const NvnTexEntry *)st.tpool->entries)[tic].tex;
+        if (t) {
+            const TexBackend *b = (const TexBackend *)t->backend;
+            LOG(" t%d=%llx %ux%u f%#x tp%d", s, (unsigned long long)h, t->width, t->height, t->format, b ? b->tp : -99);
+        }
+    }
+    LOG("\n");
+}
+
 static void draw_(CmdRec *r, bool indexed);
 static void draw(CmdRec *r, bool indexed) {
     PROF_T0();
@@ -5815,7 +6319,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (st.rt.ncolor && st.rt.color[0] && (st.color_state[0] & 1) && dual_src_kind(st.blend[0])) fkey.rt_kind[1] = 3;
     Prog *pr = get_program(st.program, &vkey, &fkey);
     pr = program_ready(pr);
-    if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
+    if (!pr || atomic_load(&pr->state) != 1) { if (pr && atomic_load(&pr->state) == 2) diag_skipped_draw(r, indexed); /* DIAG(linkle) */ SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
     g_mirror_w = 0;
     {   // mirror mode (runtime/hle/mirror.c; as renderer.m): the scene's composite into the window image is mirrored
         extern bool mirror_draw(bool composite);
@@ -5864,6 +6368,28 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     if (g_debug_frame) debug_draw(pr, r, indexed);
+    {  // DIAG(linkle4): once per FS that has bindless slots, log how each slot resolves on a real draw (no F9 needed)
+        static uint64_t seen_bl[64];
+        static int nbl;
+        bool any_bl = false;
+        for (int i = 0; i < pr->fi->ntex; i++) if (pr->fi->tex[i].bindless) { any_bl = true; break; }
+        if (any_bl) {
+            bool seen = false;
+            for (int i = 0; i < nbl; i++) if (seen_bl[i] == g_cur_fs_hash) { seen = true; break; }
+            if (!seen && nbl < 64) {
+                seen_bl[nbl++] = g_cur_fs_hash;
+                for (int i = 0; i < pr->fi->ntex; i++) {
+                    const ShaderTexture *stx = &pr->fi->tex[i];
+                    if (!stx->bindless) continue;
+                    NvnTexture *t = shader_texture_object(1, stx);
+                    LOG("[diagbl] fs=%016llx cnt=%llu slot%d cb%u off%#x h=%llx obj=%ux%u f%#x type%d\n",
+                        (unsigned long long)g_cur_fs_hash, (unsigned long long)r->x[2], i, stx->bindless_cbuf,
+                        stx->bindless_offset, (unsigned long long)shader_texture_handle(1, stx),
+                        t ? t->width : 0, t ? t->height : 0, t ? t->format : 0, stx->type);
+                }
+            }
+        }
+    }
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
     resolve_feedback(pr);
@@ -6148,10 +6674,29 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         set_viewport(vx, vy, vw, vh, zn, zf);
         // motion: a depth-tested, depth-writing draw into the presented image (the world's), with the scene camera
-        if (motion_on() && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
-            st.rt.color[0]->backend && renderer_texture_presented(st.rt.color[0]) && st.ubuf[0][5].addr && st.ubuf[0][5].size >= 320)
+        // (ReShade needs this capture too: a preset sampling DEPTH has no depth without it)
+        if ((motion_on() || hud_census_on() || actor_census_on() || las_reshade_enabled()) && st.ds[0] && st.ds[1] && st.rt.depth && st.rt.depth->backend && st.rt.ncolor && st.rt.color[0] &&
+            st.rt.color[0]->backend && renderer_texture_presented(st.rt.color[0]) && st.ubuf[0][5].addr && st.ubuf[0][5].size >= 320) {
+            // ReShade's depth direction from the game's own clear and depth test: reversed-Z clears to 0 and passes GREATER,
+            // standard clears to 1 and passes LESS. Latched at the first world draw that shows it.
+            static int reshade_orient = -1;
+            if (reshade_orient < 0 && reshade_clear_seen) {
+                const VkCompareOp op = compare_fn(st.ds[2]);
+                const bool greater = op == VK_COMPARE_OP_GREATER || op == VK_COMPARE_OP_GREATER_OR_EQUAL;
+                const bool less = op == VK_COMPARE_OP_LESS || op == VK_COMPARE_OP_LESS_OR_EQUAL;
+                if (reshade_clear_depth <= 0.0f && greater) reshade_orient = 1;
+                else if (reshade_clear_depth >= 1.0f && less) reshade_orient = 0;
+                if (reshade_orient >= 0) {
+                    las_reshade_set_depth_orientation(reshade_orient);
+                    fprintf(stderr, "[vk] ReShade: depth runs %s (clear %g, depth test %d)\n",
+                            reshade_orient ? "reversed" : "standard", (double)reshade_clear_depth, (int)op);
+                }
+            }
+            reshade_note_draw(st.rt.depth->backend);
             motion_capture((const float *)(uintptr_t)st.ubuf[0][5].addr, vx, vy, vw, vh, zn, zf, st.rt.color[0]->backend,
                            st.rt.depth->backend);
+            if (actor_census_on()) actor_census_draw(pr);
+        }
         if (g_debug_frame) {
             VkRect2D sr = scissor_rect();
             LOG("[draw]   vp %.2f %.2f %.2f %.2f (stretch %.3f, fs hash %016llx) scissor %d %d %u %u | guest sc %d %d %d %d | pass %ux%u s %.4f %.4f\n",
@@ -6209,20 +6754,21 @@ static void draw_(CmdRec *r, bool indexed) {
                 ib = vk_transient((uint64_t)count * isz + 4, 4);
                 uint32_t n = 0, k = 0;
                 if (isz == 2) {
-                    const uint16_t *s = src;
+                    const uint8_t *s = src;
                     uint16_t *w = ib.ptr, rst = (uint16_t)restart;
                     for (uint32_t i = 0; i < count; i++) {
-                        uint16_t v = s[i];
+                        uint16_t v = (uint16_t)(s[i * 2] | (s[i * 2 + 1] << 8));
                         if (v == rst) { n -= k; k = 0; continue; }
                         w[n++] = v;
                         if (++k == step) k = 0;
                         if (v > max_index) max_index = v;
                     }
                 } else {
-                    const uint32_t *s = src;
+                    const uint8_t *s = src;
                     uint32_t *w = ib.ptr;
                     for (uint32_t i = 0; i < count; i++) {
-                        uint32_t v = s[i];
+                        uint32_t v = (uint32_t)s[i * 4] | ((uint32_t)s[i * 4 + 1] << 8) |
+                                     ((uint32_t)s[i * 4 + 2] << 16) | ((uint32_t)s[i * 4 + 3] << 24);
                         if (v == restart) { n -= k; k = 0; continue; }
                         w[n++] = v;
                         if (++k == step) k = 0;
@@ -6237,8 +6783,14 @@ static void draw_(CmdRec *r, bool indexed) {
                     scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
                 } else {
                     ib = vk_transient_copy(src, (uint64_t)count * isz + 4, 4);
-                    if (isz == 2) { const uint16_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != (uint16_t)restart) max_index = s[i]; }
-                    else { const uint32_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != restart) max_index = s[i]; }
+                    // (this branch is also the unaligned one: bytes, not typed loads, as in the restart fallback above)
+                    const uint8_t *s = src;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint32_t v = isz == 2 ? (uint32_t)(s[i * 2] | (s[i * 2 + 1] << 8))
+                                              : (uint32_t)s[i * 4] | ((uint32_t)s[i * 4 + 1] << 8) |
+                                                ((uint32_t)s[i * 4 + 2] << 16) | ((uint32_t)s[i * 4 + 3] << 24);
+                        if (v > max_index && v != (isz == 2 ? (uint16_t)restart : restart)) max_index = v;
+                    }
                 }
             }
         } else if (native) {  // 8-bit indices: widen to 16
@@ -6307,6 +6859,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (!use_index) rec_CmdDraw(cb, count, inst, first, base_inst);
     else rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
     stat_draws++;
+    if (hud_census_on()) hud_census_after_draw(cb, pr);
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {
         if (!gp_draws[gp_n - 1]) {  // first draw of the row: its fragment shader hash
@@ -6346,6 +6899,10 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
     for (int i = 0; i < pr->fi->ntex && i < 64; i++) {  // fragment textures: guest size / format, allocation, scale
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
         const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
+        if (pr->fi->tex[i].bindless)  // DIAG(linkle3): the bindless slot's cbuf/offset/handle as resolved now
+            LOG("[draw]   tex%d bindless cb%u off%#x h=%llx type%d shadow%d\n", i, pr->fi->tex[i].bindless_cbuf,
+                pr->fi->tex[i].bindless_offset, (unsigned long long)shader_texture_handle(1, &pr->fi->tex[i]),
+                pr->fi->tex[i].type, pr->fi->tex[i].shadow);
         if (!t) { LOG("[draw]   tex%d: none\n", i); continue; }
         LOG("[draw]   tex%d: %p %ux%u f%#x lv %u -> %ux%u scale %.4f %.4f%s\n", i, (void *)t, t->width, t->height, t->format,
             b ? b->levels : 0, b ? b->width : 0, b ? b->height : 0, b ? b->sx : 0, b ? b->sy : 0, b && b->scalable ? " scalable" : "");
@@ -6836,9 +7393,11 @@ void vk_convert_nv12(TexBackend *b, const void *nv12, uint32_t w, uint32_t h, ui
     vk_full_barrier(cb);
 }
 
-static VkPipeline present_pipeline(VkFormat fmt) {
-    static struct { VkFormat f; VkPipeline p; } cache[4];
-    for (int i = 0; i < 4; i++) if (cache[i].p && cache[i].f == fmt) return cache[i].p;
+// kind 0: the game picture into the window (present.frag: the screen filter, opaque). kind 1: the menu's own image
+// over the window (overlay.frag: the pixels as ImGui wrote them into a transparent image, premultiplied alpha).
+static VkPipeline present_kind_pipeline(VkFormat fmt, int kind) {
+    static struct { VkFormat f; VkPipeline p; } cache[2][4];
+    for (int i = 0; i < 4; i++) if (cache[kind][i].p && cache[kind][i].f == fmt) return cache[kind][i].p;
     if (!present_layout) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
@@ -6853,7 +7412,7 @@ static VkPipeline present_pipeline(VkFormat fmt) {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
          .module = vk_builtin_shader("present.vert"), .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-         .module = vk_builtin_shader("present.frag"), .pName = "main"}};
+         .module = vk_builtin_shader(kind ? "overlay.frag" : "present.frag"), .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                  .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -6863,6 +7422,15 @@ static VkPipeline present_pipeline(VkFormat fmt) {
     VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                                                .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
     VkPipelineColorBlendAttachmentState cba = {.colorWriteMask = 0xF};
+    if (kind) {
+        // ImGui blends straight-alpha over a transparent target: the result holds colour * alpha. Compositing it over
+        // the picture is therefore ONE / ONE_MINUS_SRC_ALPHA (premultiplied), not ImGui's own blend again.
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    }
     VkPipelineColorBlendStateCreateInfo cb = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1,
                                               .pAttachments = &cba};
     VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -6878,8 +7446,55 @@ static VkPipeline present_pipeline(VkFormat fmt) {
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = present_layout};
     VkPipeline p;
     VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
-    for (int i = 0; i < 4; i++) if (!cache[i].p) { cache[i].f = fmt; cache[i].p = p; break; }
+    for (int i = 0; i < 4; i++) if (!cache[kind][i].p) { cache[kind][i].f = fmt; cache[kind][i].p = p; break; }
     return p;
+}
+
+static VkPipeline present_pipeline(VkFormat fmt) { return present_kind_pipeline(fmt, 0); }
+
+// The presenter (device.c/presenter.c) makes its own descriptor pool from this layout.
+VkDescriptorSetLayout vk_present_set_layout(void) {
+    if (!present_set_layout) present_pipeline(g_vk.sc_format);
+    return present_set_layout;
+}
+
+// The menu's owned transparent image over a window image, inside a rendering the presenter began on it (COLOR_ATTACHMENT
+// layout, LOAD). Raw vkCmd* calls: the presenter records into a command buffer of its own, outside the recorder's ring.
+void vk_overlay_compose(VkCommandBuffer cb, VkImageView dst, VkImageView ui, VkExtent2D extent, VkFormat fmt,
+                        VkDescriptorPool pool) {
+    VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = pool,
+                                      .descriptorSetCount = 1, .pSetLayouts = &present_set_layout};
+    VkDescriptorSet ds;
+    if (vkAllocateDescriptorSets(g_vk.dev, &ai, &ds) != VK_SUCCESS) {
+        static int n;
+        if (n++ < 5) LOG("[vk] overlay compose: no descriptor set\n");
+        return;
+    }
+    VkDescriptorImageInfo ii = {vk_default_sampler(true), ui, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst,
+                                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, extent}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_kind_pipeline(fmt, 1));
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
+    VkViewport vp = {0, 0, (float)extent.width, (float)extent.height, 0, 1};
+    VkRect2D sc = {{0, 0}, extent};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    float pc[12] = {0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0};  // (no flip, the whole image, no screen filter)
+    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
+    if (g_vk.vids) {  // (present.vert has no vertex input; the pipeline's dynamic state must still be set)
+        VkVertexInputBindingDescription2EXT b = {.sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT};
+        VkVertexInputAttributeDescription2EXT a = {.sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT};
+        g_vk.set_vertex_input(cb, 0, &b, 0, &a);
+    }
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
 }
 
 // Scanout shows the bytes the game wrote: sRGB images are read through a UNORM view (no decode), like metal.m.
@@ -7256,11 +7871,12 @@ static bool motion_run(VkCommandBuffer cb, TexBackend *b) {
     return wrote;
 }
 
-// The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
+// The image the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
 // size in the window (its crop is drawn into the viewport).
-static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
+static TexBackend *post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
     VkImageView v = raw_view(b);
     TexBackend *scene = b;  // the image the upscaler reads (SMAA's output when that pass runs)
+    TexBackend *pic = b;    // the image whose view `v` is (what this returns)
     bool smaa = g_settings.antialias == AA_SMAA;
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
@@ -7269,25 +7885,33 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     if (cw > b->width) cw = b->width;
     if (ch > b->height) ch = b->height;
     bool upscale = ow > cw + 1 || oh > ch + 1;
-    // Temporal upscalers need the game's camera motion and a 32-bit float depth. Anything else falls back to FSR 1.
+    TexBackend *fg_motion = NULL;   // set by the temporal block, read by the scene handoff below
+    float fg_frame_ms = 0.0f;
+    // Temporal upscalers need the game's camera motion and a 32-bit float depth, and an engine this device can run.
+    // When the stored one cannot run here (gpu_caps_selected_path() is GPU_PATH_NONE) the setting stays as saved and
+    // the image takes the plain path: no silent swap to FSR 1.
     bool depth_ok = mot_cap.valid && !mot_cap.stale && mot_cap.color == b && mot_cap.depth &&
                     (mot_cap.depth->format == VK_FORMAT_D32_SFLOAT ||
                      mot_cap.depth->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                      mot_cap.depth->format == VK_FORMAT_R32_SFLOAT) &&
                     !mot_cap.minus_one;
-    bool temporal_ok = g_settings.upscaler == UPSCALE_FSR && upscale && fsr_available() && depth_ok;
+    GpuPath sel_path = gpu_caps_selected_path();
+    // FSR's Native AA / DLAA run the same engines at the display's size.
+    bool fsr_native_aa = gpu_caps_selected_is(GPU_ENGINE_FSR_AA);
+    bool dlaa = gpu_caps_selected_is(GPU_ENGINE_DLAA);
+    bool temporal_ok = sel_path == GPU_PATH_AMD_TEMPORAL && (upscale || fsr_native_aa) && depth_ok;
     // DLSS / DLAA: NVIDIA's chain over the same inputs (DLAA runs at the output size, so no upscale is needed).
-    bool dlss_want = (g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_DLAA) && dlss_available() &&
-                     depth_ok && (upscale || g_settings.upscaler == UPSCALE_DLAA);
+    bool dlss_want = sel_path == GPU_PATH_NVIDIA_TEMPORAL && depth_ok && (upscale || dlaa);
     bool temporal_fsr = temporal_ok || dlss_want;
-    bool fsr = upscale && (g_settings.upscaler == UPSCALE_FSR1 ||
-                           (g_settings.upscaler == UPSCALE_FSR && !temporal_ok));
+    // FSR 1: the base upscaler, or the running AMD temporal engine's fallback on a frame whose inputs are missing.
+    bool fsr = upscale && (gpu_caps_selected_is(GPU_ENGINE_FSR1) ||
+                           (sel_path == GPU_PATH_AMD_TEMPORAL && !temporal_ok));
     bool sharp = g_settings.sharpen && !fsr && !temporal_fsr;  // FSR 1 already sharpened its own output
     bool mot = motion_on();  // (the motion pass runs after the suspend, below)
     bool frame_has_jitter = mot_cap.has_jitter;
     float frame_jx = mot_cap.jx, frame_jy = mot_cap.jy;
     mot_cap.has_jitter = false;
-    if (!smaa && !fsr && !temporal_fsr && !sharp && !mot) { *upscaled = false; return v; }
+    if (!smaa && !fsr && !temporal_fsr && !sharp && !mot) { *upscaled = false; return b; }
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
@@ -7312,11 +7936,11 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         post_area_w = post_area_h = 0;
         v = post_view(out);
         scene = out;
+        pic = out;
     }
     if (temporal_fsr) {
         static TemporalChain chain;
-        const TemporalEngine *eng = dlss_want ? (g_settings.upscaler == UPSCALE_DLAA ? dlaa_engine() : dlss_engine())
-                                              : fsr_engine();
+        const TemporalEngine *eng = dlss_want ? (dlaa ? dlaa_engine() : dlss_engine()) : fsr_engine();
         if (eng && chain.engine != eng) {
             if (chain.engine) temporal_chain_release(&chain);
             temporal_chain_init(&chain, eng);
@@ -7328,6 +7952,8 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
             last_ns = now;
             if (!(ms > 0.0f) || ms > 1000.0f) ms = 1000.0f / 60.0f;
             TexBackend *mv = post_image(5, b->width, b->height);
+        fg_motion = mv;
+        fg_frame_ms = ms;
             if (!mot_ok) {  // motion_run reset: clear mv to zero so FSR never samples undefined motion vectors
                 VkClearColorValue zero = {{0}};
                 VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -7380,6 +8006,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
             if (temporal_chain_frame(&chain, cw, ch, ow, oh, false, false,
                                      mot_cap.view, ms, &ti)) {
                 v = post_view(tfo);
+                pic = tfo;
             } else {
                 // No context this frame: FSR 1 below keeps the image upscaled, so there is no black frame.
                 temporal_fsr = false;
@@ -7401,6 +8028,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         VkImageView ri_[3] = {post_view(e)};
         post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
         v = post_view(r);
+        pic = r;
     }
     if (sharp) {  // the existing FidelityFX RCAS pass, at the game image's size
         float iw = (float)cw, ih = (float)ch;
@@ -7409,9 +8037,38 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         VkImageView ri_[3] = {v};
         post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
         v = post_view(r);
+        pic = r;
     }
     vk_full_barrier(cb);
     vk_frame_resume();
+
+    // Frame generation interpolates between this frame and the last one the maker saw, so hand over the
+    // scene it needs while the game's own draws are still the newest thing in the frame. No maker
+    // running: wants_scene() is false and this costs one comparison.
+    if (framegen_sched_wants_scene() && mot_cap.depth && fg_motion) {
+        VkComponentMapping idm = {0};
+        FrameGenScene fgs;
+        memset(&fgs, 0, sizeof fgs);
+        fgs.depth = vk_image_view(mot_cap.depth, VK_IMAGE_VIEW_TYPE_2D, mot_cap.depth->format, 0, 1, 0, 1, idm,
+                                  VK_IMAGE_ASPECT_DEPTH_BIT);
+        fgs.motion = vk_image_view(fg_motion, VK_IMAGE_VIEW_TYPE_2D, fg_motion->format, 0, 1, 0, 1, idm,
+                                   VK_IMAGE_ASPECT_COLOR_BIT);
+        fgs.render_width = cw;
+        fgs.render_height = ch;
+        memcpy(fgs.projection, mot_cap.view, sizeof fgs.projection);
+        fgs.jitter[0] = frame_jx;
+        fgs.jitter[1] = frame_jy;
+        fgs.motion_scale[0] = 1.0f;   // motion_capture writes render pixels already
+        fgs.motion_scale[1] = 1.0f;
+        fgs.frame_time_ms = fg_frame_ms;
+        fgs.reset = !mot_ok;          // no world draw this frame: the maker starts over
+        static bool told_scene;
+        if (!told_scene) {
+            told_scene = true;
+            LOG("[framegen] scene handed to the maker: %ux%u reset %d\n", cw, ch, (int)fgs.reset);
+        }
+        framegen_sched_scene(&fgs);
+    }
     {
         static uint32_t piw, pih, pow_, poh;
         static int psm = -1, pfs = -1;
@@ -7422,20 +8079,238 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
                 temporal_fsr ? " fsr-temporal" : "", sharp ? " rcas" : "", ow, oh);
         piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = sharp; ptf = temporal_fsr;
     }
-    return v;
+    return pic;
+}
+
+// ---- ReShade preset (reshade/fx_runtime.cpp): grades the picture the window shows - after the upscale / SMAA, as
+// Longshot does - into a copy of it, so the game's own texture stays clean and the window never sees the allocation's
+// padding. A re-present of the last frame (loading screens) is not graded again: only the copy's region is sampled.
+// reshade grade regions: begin
+static void reshade_grade_regions(const float crop[4], float fx, float fy, bool upscaled, uint32_t pic_w, uint32_t pic_h,
+                                  uint32_t content_w, uint32_t content_h, float color[4], float depth[4]) {
+    float u = crop[0], v = crop[1], w = crop[2], h = crop[3];
+    if (!upscaled) { u *= fx; v *= fy; w *= fx; h *= fy; }  // (the view is the whole allocation)
+    color[0] = u * (float)pic_w; color[1] = v * (float)pic_h;
+    color[2] = w * (float)pic_w; color[3] = h * (float)pic_h;
+    depth[0] = crop[0] * (float)content_w; depth[1] = crop[1] * (float)content_h;
+    depth[2] = crop[2] * (float)content_w; depth[3] = crop[3] * (float)content_h;
+}
+// reshade grade regions: end
+
+static TexBackend *reshade_depth_src;  // this present's scene depth (reshade_main_depth); NULL: none this frame
+static unsigned rs_dbg_presents, rs_dbg_no_src, rs_dbg_blits;  // LARECOMP_RESHADE_DEBUG counters (reshade_grade)
+static TexBackend reshade_scratch;    // the picture's graded copy (the present samples it instead of the picture)
+static TexBackend reshade_depth_img;  // the world depth's crop, at the picture's size, for a preset sampling DEPTH
+
+// Give an image back once the submission that may use it has completed (motion_forget: never leave mot_cap a pointer
+// to an image that goes).
+static void reshade_free_image(TexBackend *s) {
+    if (!s->image) return;
+    motion_forget(s);
+    vk_views_forget(s);
+    vk_defer_image(s->image, s->mem);
+    s->image = VK_NULL_HANDLE;
+    s->mem = VK_NULL_HANDLE;
+}
+
+// The picture-sized depth a preset sampling DEPTH gets: the crop of this present's scene depth, which reshade_grade blits
+// into it every graded frame. A frame with no scene depth keeps the last copy (so the preset's input does not drop out
+// for that frame). NULL only when there is no copy at this size yet, or the scene depth is multisampled / not depth.
+static VkImageView reshade_depth_view(uint32_t w, uint32_t h) {
+    // LARECOMP_RESHADE_NODEPTH=1 (a test): no DEPTH view, so the DEPTH passes are skipped. If the blue goes with it, the
+    // depth copy (or the pass reading it) is the cause.
+    static int nodepth = -1;
+    if (nodepth < 0) { const char *e = getenv("LARECOMP_RESHADE_NODEPTH"); nodepth = e && atoi(e) != 0; }
+    if (nodepth) return VK_NULL_HANDLE;
+    TexBackend *src = reshade_depth_src;
+    TexBackend *d = &reshade_depth_img;
+    if (!src) {
+        // Why a DEPTH preset gets a held copy or none (once per two seconds).
+        static uint64_t said_at;
+        uint64_t t = SDL_GetTicksNS();
+        if (t - said_at > 2000000000ull) {
+            said_at = t;
+            LOG("[vk] ReShade: no scene depth this present (held copy %ux%u, want %ux%u)\n", d->width, d->height, w, h);
+        }
+        if (!d->image || d->width != w || d->height != h) return VK_NULL_HANDLE;
+    } else {
+        if (src->samples != VK_SAMPLE_COUNT_1_BIT || !(src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return VK_NULL_HANDLE;
+        if (d->image && (d->width != w || d->height != h || d->format != src->format)) reshade_free_image(d);
+        if (!d->image) {
+            VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                    .format = src->format, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                    .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                    .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+            VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
+            d->format = src->format; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
+            d->samples = 1; d->aspect = VK_IMAGE_ASPECT_DEPTH_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+            vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+        }
+    }
+    static const VkComponentMapping id = {0};
+    return vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+}
+
+// The image to present: the post-processed picture `pic`, or a graded copy of its window crop. `scene` is the game
+// image the picture came from: the depth's region is the contents' crop (the picture's region is the window's crop).
+// Inside the window image's rendering (suspended around the copy and the preset's passes). Never touches `pic`.
+static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend *scene, const float crop[4], float fx, float fy,
+                                 bool upscaled) {
+    las_reshade_tick();
+    // The first presented frame takes the player's saved post-processing choice (or, in a test run,
+    // LARECOMP_RESHADE=<name.ini>, which selects that preset as the Visuals page would).
+    static bool reshade_checked;
+    if (!reshade_checked) {
+        reshade_checked = true;
+        const char *preset = getenv("LARECOMP_RESHADE");
+        if (preset && *preset)
+            fprintf(stderr, "[vk] ReShade: test hook selects %s -> %d\n", preset, las_reshade_select(preset));
+        else
+            fprintf(stderr, "[vk] ReShade: saved setting restored -> %d\n", las_reshade_restore());
+    }
+    TexBackend *s = &reshade_scratch;
+    if (!las_reshade_enabled()) {  // (idle: give the copies back)
+        reshade_free_image(s);
+        reshade_free_image(&reshade_depth_img);
+        reshade_depth_src = NULL;
+        return pic;
+    }
+    uint32_t cw = (uint32_t)lroundf(scene->width * fx), ch = (uint32_t)lroundf(scene->height * fy);  // (the contents' size)
+    if (cw > scene->width) cw = scene->width;
+    if (ch > scene->height) ch = scene->height;
+    // The scene's depth for this present: the main 3D target (reshade_main_depth), not whichever draw came last.
+    reshade_depth_src = reshade_main_depth(cw, ch);
+    // LARECOMP_RESHADE_DEBUG: per second, how often this present had a scene depth, and how often the copy was refreshed.
+    {
+        static uint64_t t0;
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("LARECOMP_RESHADE_DEBUG"); on = e && atoi(e) != 0; }
+        if (on) {
+            const uint64_t now = SDL_GetTicksNS();
+            if (!t0) t0 = now;
+            rs_dbg_presents++;
+            if (!reshade_depth_src) rs_dbg_no_src++;
+            if (now - t0 >= 1000000000ull) {
+                LOG("[vk] ReShade depth copy/s: presents %u, no scene depth %u, copies refreshed %u\n", rs_dbg_presents,
+                    rs_dbg_no_src, rs_dbg_blits);
+                rs_dbg_presents = rs_dbg_no_src = rs_dbg_blits = 0;
+                t0 = now;
+            }
+        }
+    }
+    float color[4], depth[4];
+    reshade_grade_regions(crop, fx, fy, upscaled, pic->width, pic->height, cw, ch, color, depth);
+    int x = (int)lroundf(color[0]), y = (int)lroundf(color[1]), w = (int)lroundf(color[2]), h = (int)lroundf(color[3]);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x + w > (int)pic->width) w = (int)pic->width - x;
+    if (y + h > (int)pic->height) h = (int)pic->height - y;
+    if (w < 1 || h < 1) return pic;  // (a degenerate crop: nothing of the picture is in the window)
+    extern void vk_frame_suspend(void);
+    extern void vk_frame_resume(void);
+    // The layout inits below (this copy's image and the provider's depth image) record outside the window image's rendering.
+    vk_frame_suspend();
+    if (s->image && (s->width != (uint32_t)w || s->height != (uint32_t)h || s->format != pic->format)) reshade_free_image(s);
+    if (!s->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = pic->format,
+                                .extent = {(uint32_t)w, (uint32_t)h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &s->image, &s->mem, NULL));
+        s->format = pic->format; s->width = (uint32_t)w; s->height = (uint32_t)h; s->depth = 1; s->layers = 1; s->levels = 1;
+        s->samples = 1; s->aspect = VK_IMAGE_ASPECT_COLOR_BIT; s->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(cb, s->image, s->aspect);
+    }
+    // Before ready(): a preset sampling DEPTH makes ready() ask the provider whether this frame has the depth (that
+    // call also allocates the picture-sized depth image, so the blit below always has its destination).
+    static bool provider_set;
+    if (!provider_set) { las_reshade_set_depth_provider(reshade_depth_view); provider_set = true; }
+    {
+        // The grade's geometry, once per size or crop change: black bars at the edges are a crop mismatch here.
+        static uint32_t lw, lh, lpw, lph;
+        static int lup;
+        if (lw != (uint32_t)w || lh != (uint32_t)h || lpw != pic->width || lph != pic->height || lup != (int)upscaled) {
+            lw = (uint32_t)w, lh = (uint32_t)h, lpw = pic->width, lph = pic->height, lup = (int)upscaled;
+            LOG("[vk] ReShade: grade %dx%d from %ux%u crop %.4f %.4f %.4f %.4f upscaled %d\n", w, h, pic->width,
+                pic->height, crop[0], crop[1], crop[2], crop[3], (int)upscaled);
+        }
+    }
+    if (!las_reshade_ready(s)) { vk_frame_resume(); return pic; }
+    vk_full_barrier(cb);
+    const VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const VkImageCopy c = {l, {x, y, 0}, l, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
+    rec_CmdCopyImage(cb, pic->image, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_full_barrier(cb);
+    // The copy is refreshed only when this present has a scene depth; otherwise the preset gets the last copy (reshade_depth_view).
+    const TexBackend *src = reshade_depth_src;
+    if (src && (src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && src->samples == VK_SAMPLE_COUNT_1_BIT && reshade_depth_img.image &&
+        reshade_depth_img.format == src->format && reshade_depth_img.width == s->width &&
+        reshade_depth_img.height == s->height) {  // (only the image the provider just sized for this picture)
+        // The scene depth's crop (the contents' region the window shows) blitted whole into the picture-sized copy, so
+        // the preset addresses both with the same uv. NEAREST: resampling depth values would change them.
+        int dx = (int)lroundf(depth[0]), dy = (int)lroundf(depth[1]);
+        int dw = (int)lroundf(depth[2]), dh = (int)lroundf(depth[3]);
+        if (dx < 0) dx = 0;
+        if (dy < 0) dy = 0;
+        if (dx + dw > (int)src->width) dw = (int)src->width - dx;
+        if (dy + dh > (int)src->height) dh = (int)src->height - dy;
+        if (dw >= 1 && dh >= 1) {
+            const VkImageBlit bl = {{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}},
+                                    {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                    {{0, 0, 0}, {(int32_t)reshade_depth_img.width, (int32_t)reshade_depth_img.height, 1}}};
+            rec_CmdBlitImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, reshade_depth_img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+                             VK_FILTER_NEAREST);
+            rs_dbg_blits++;
+            // Explicit depth-aspect hand-over: the blit's TRANSFER_DST writes must be visible to the preset's sampled reads
+            // (fragment and compute) before any pass samples DEPTH. GENERAL to GENERAL: no layout change.
+            const VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                              .srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT,
+                                              .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                              .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                              .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                              .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                              .image = reshade_depth_img.image,
+                                              .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
+            const VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                                          .pImageMemoryBarriers = &ib};
+            rec_CmdPipelineBarrier2(cb, &dep);
+        }
+    }
+    bool ok = las_reshade_record(cb, s);
+    static bool graded_once;
+    if (ok && !graded_once) {
+        graded_once = true;
+        fprintf(stderr, "[vk] ReShade: grading %ux%u every frame\n", s->width, s->height);
+    }
+    vk_full_barrier(cb);
+    vk_frame_resume();
+    return ok ? s : pic;
 }
 
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
+    hud_census_present();
+    actor_census_present();
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     // Dynamic: the image occupies the top-left part of the texture; FSR maps that part to its whole output, otherwise
     // the present samples the part
     float fx = b->scalable && b->ax > 0 ? b->sx / b->ax : 1, fy = b->scalable && b->ay > 0 ? b->sy / b->ay : 1;
     bool upscaled = false;
-    VkImageView src = post_process(cb, b, fx, fy, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh, &upscaled);
+    TexBackend *pic = post_process(cb, b, fx, fy, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh, &upscaled);
+    float crop0[4] = {pv[4], pv[5], pv[6], pv[7]};  // (the grade's regions: the original crop, before the scale below)
     float pvc[8];
     memcpy(pvc, pv, sizeof pvc);
     if (!upscaled) { pvc[4] *= fx; pvc[5] *= fy; pvc[6] *= fx; pvc[7] *= fy; }
+    // The preset grades the picture the window shows, after the upscale / SMAA like Longshot. It is called even while
+    // ReShade is idle: its first call restores the saved choice, and its enabled check is the cheap early-out.
+    TexBackend *g = reshade_grade(cb, pic, b, crop0, fx, fy, upscaled);
+    VkImageView src = raw_view(g);  // (the bytes as written: an sRGB image is not decoded, like the game image)
+    if (g != pic) { pvc[4] = 0; pvc[5] = 0; pvc[6] = 1; pvc[7] = 1; }  // (the copy holds the crop: sample it whole)
+    extern void vk_post_mark_reshade(void);  // (device.c: closes the grade's span in the LARECOMP_VK_PROF line)
+    vk_post_mark_reshade();
     pv = pvc;
     VkPipeline p = present_pipeline(g_vk.sc_format);
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);

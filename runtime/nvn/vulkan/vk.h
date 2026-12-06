@@ -82,7 +82,13 @@ void vk_end_pass(void);
 void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra);  // submit + one more cb (present)
 // GPU timer (exec.c gpu_timer_add): the window image's submission starts its counted work here (after its acquire wait)
 void vk_gpu_timer_window_start(void);
-bool vk_gpu_split_ns(uint64_t out[4]);  // cumulative: game GPU ns, window GPU ns, frame spans' ns, frames; false: no timer
+// A command buffer for a frame maker's GPU work (plan todo 14): the submission it becomes is marked frame generation's
+// (fg_account.h) - its GPU time is never the game's or the window step's. The game's work in flight is closed into its
+// own submission first; close this one with vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE).
+VkCommandBuffer vk_framegen_cmd(void);
+// cumulative: game GPU ns (the frame maker's share included; fg_account.h), window GPU ns, frame spans' ns, frames;
+// false: no timer
+bool vk_gpu_split_ns(uint64_t out[4]);
 uint64_t vk_cum_wait_ns(void);          // cumulative vk_wait_seq time
 // (device.c) CPU time blocked presenting, cumulative ns: [0] frame slot's fence, [1] window image acquire, [2] present;
 // [3]: frames presented
@@ -124,6 +130,7 @@ typedef struct TexBackend {
     void *pack_png;          // user-supplied PNG replacement (decoded RGBA8)
     uint64_t pack_data_hash; // guest data hash this replacement was chosen for
     bool pack_checked;
+    uint32_t pack_w, pack_h, pack_levels;  // the pack image's upload size (0 = guest size, no replacement)
     int reg;  // slot in textures.c's live list + 1 (a reboot destroys them all)
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
@@ -162,3 +169,9 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
+uint64_t vk_device_local_free(void);  // device.c: what a ReShade preset may still add (3/4 budget less in use), ~0 if unknown
+// The presenter's UI image over a window image (exec.c vk_overlay_compose): raw vkCmd* calls on the presenter's own
+// command buffer, which the recorder never records into. A descriptor pool made from this layout is the caller's.
+VkDescriptorSetLayout vk_present_set_layout(void);
+void vk_overlay_compose(VkCommandBuffer cb, VkImageView dst, VkImageView ui, VkExtent2D extent, VkFormat fmt,
+                        VkDescriptorPool pool);

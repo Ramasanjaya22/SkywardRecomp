@@ -9,10 +9,18 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
-    exe = directory / ('settings-test.exe' if os.name == 'nt' else 'settings-test')
-    subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
-                   ['-std=gnu11', '-Iruntime', 'runtime/settings.c', 'runtime/cosmetic_colour.c', 'tools/test_settings.c', '-o', str(exe), '-lm'],
-                   cwd=ROOT, check=True)
+
+    def build(name, extra=()):
+        path = directory / (name + ('.exe' if os.name == 'nt' else ''))
+        subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
+                       ['-std=gnu11', '-Iruntime', *extra, 'runtime/settings.c', 'runtime/nvn/gpu_caps.c',
+                        'runtime/cosmetic_colour.c', 'tools/test_settings.c', '-o', str(path), '-lm'],
+                       cwd=ROOT, check=True)
+        return path
+
+    exe = build('settings-test')
+    # The macOS gate, built on this machine too (as test_gpu_caps.py does): a Vulkan-only stored value clamps.
+    gate_exe = exe if sys.platform == 'darwin' else build('settings-test-macos', ['-D__APPLE__'])
     cases = [(setting, {}, code) for setting, code in
              [('zh-CN', 'zh-Hans'), ('zh-TW', 'zh-Hant'), ('zh-Hans', 'zh-Hans'),
               ('zh-Hant', 'zh-Hant'), ('en-US', 'en-US'), ('ja', 'ja'), ('unknown', 'en-US')]]
@@ -161,6 +169,38 @@ with tempfile.TemporaryDirectory() as directory:
         if mode == 'upscaler-auto':
             assert 'upscaler = auto\n' in ini.read_text()
         count += 1
+    # issue #46: the start screen queues the recommended settings (it runs before the GPU is known); the game applies them
+    ini = directory / 'test.ini'
+    ini.write_text('recommended_pending = 1\n')
+    subprocess.run([str(exe), 'recommended'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+    assert 'recommended_pending = 0\n' in ini.read_text()  # (applied once: saved as done)
+    count += 1
+    # The macOS gate's clamp: a Vulkan-only value saved on another OS is kept (the ini is not rewritten) and MetalFX
+    # runs; one line names the stored key, the table's reason text and the value used. Settings load writes it, and the
+    # Metal backend's gate-time call must not repeat it. The same value runs unchanged where there is no gate.
+    stored_ids = dict(bilinear=0, metalfx=1, fsr1=2, fsr=3, dlss=4, dlaa=5, fsr_aa=6)
+
+    def clamp(binary, value):
+        ini = directory / 'test.ini'
+        ini.write_text(f'upscaler = {value}\n')
+        r = subprocess.run([str(binary), 'upscaler-clamp', str(stored_ids[value])],
+                           env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert ini.read_text() == f'upscaler = {value}\n', ini.read_text()  # kept as saved, not rewritten
+        return [line for line in r.stderr.splitlines()
+                if line.startswith('[settings] upscaler ') and ' kept: ' in line]
+
+    for value in ('fsr', 'dlss'):
+        lines = clamp(gate_exe, value)
+        assert len(lines) == 1, (value, lines)  # exactly one line from the load path and the gate-time call
+        assert f'upscaler {value} kept: ' in lines[0] and lines[0].endswith('using metalfx'), lines[0]
+        count += 1
+    for value in ('metalfx', 'bilinear'):  # the gate keeps these values: nothing to say
+        assert not clamp(gate_exe, value), value
+        count += 1
+    if sys.platform != 'darwin':  # without the gate the same saved value runs: no line
+        assert not clamp(exe, 'fsr')
+        count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),
@@ -217,6 +257,45 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         for key, value in zip(('cheat_stamina', 'cheat_move_speed', 'cheat_run_speed', 'cheat_game_speed'), expected):
             assert f'{key} = {value}\n' in saved, (lines, saved)
+        count += 1
+
+    # Texture packs: the switch defaults on, the cap defaults Full; both round-trip; a cap other than 1024/2048 is Full
+    for lines, enabled, cap in [([], '1', '0'),
+                                (['texpack = 0', 'texpack_max = 2048'], '0', '2048'),
+                                (['texpack = 1', 'texpack_max = 1024'], '1', '1024'),
+                                (['texpack_max = 512'], '1', '0')]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'texpack', enabled, cap], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        for line in ('texpack = ' + enabled, 'texpack_max = ' + cap):
+            assert line + '\n' in saved, (lines, saved)
+        count += 1
+
+    # Frame generation (Off / Auto / 2..8 fixed multiplier) and the latency axis migrated from the old anti_lag
+    # bool (1 = Anti-Lag 2, 0 = Off). >8 clamps to 8; a non-number reads as Off; a legacy file keeps its meaning.
+    for lines, framegen, latency, saved in [
+        (['framegen = 3', 'anti_lag = 1'], '3', '1',
+         ('framegen = 3', 'latency = anti_lag', 'anti_lag = 1')),
+        (['framegen = 9'], '8', '1', ('framegen = 8', 'latency = anti_lag')),
+        (['framegen = banana'], '0', '1', ('framegen = off', 'latency = anti_lag')),
+        (['framegen = 1'], '1', '1', ('framegen = auto',)),
+        (['framegen = auto'], '1', '1', ('framegen = auto',)),
+        (['framegen = 3x'], '3', '1', ('framegen = 3',)),
+        (['anti_lag = 1'], '0', '1', ('framegen = off', 'latency = anti_lag', 'anti_lag = 1')),
+        (['anti_lag = 0'], '0', '0', ('latency = off', 'anti_lag = 0')),
+        (['latency = reflex'], '0', '2', ('latency = reflex', 'anti_lag = 0')),
+        (['latency = anti_lag'], '0', '1', ('latency = anti_lag', 'anti_lag = 1')),
+        ([], '0', '1', ('framegen = off', 'latency = anti_lag', 'anti_lag = 1')),
+    ]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'framegen', framegen, latency], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)),
+                       check=True, capture_output=True)
+        saved_text = ini.read_text()
+        for line in saved:
+            assert line + '\n' in saved_text, (lines, saved_text)
         count += 1
 
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

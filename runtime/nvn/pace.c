@@ -11,6 +11,7 @@
 #include "../rt.h"
 #include "../settings.h"
 #include "pace.h"
+#include "fg_account.h"
 #include "slowframe.h"
 
 // The game advances its world one fixed step per frame in its 60 fps mode, and two steps per frame in its 30 fps mode
@@ -48,6 +49,8 @@
 // GPU-bound machine (under PACE_GPU_LATE_MS, or PACE_GPU_LATE_BACKOFF_MS when backing off, when frames shown late
 // started the hold). (Held, the game draws once per frame as at 60 - the second world step is CPU work only - so its
 // GPU time per frame is what a frame at 60 would take, or more: a GPU at half load may clock down.)
+// Frame generation's GPU work is not the game's (fg_account.h): the backend's timer counts it, and its share is taken
+// out before this budget - it runs in the display's headroom, and no threshold here was raised to hide it.
 // Backoff (issues #70, #40): a machine right at the edge (a handheld on a low power profile) gains headroom at 30 fps
 // just by cooling down, goes back to 60, and doesn't fit again a few seconds later - 60 / 30 flicker. Falling back
 // within 20 s of going back doubles the wait (up to 16x: 80 s for "enough"); a minute at 60 resets it.
@@ -246,12 +249,19 @@ void pace_frame(void) {
     bool first = !last;
     last = now, last_wait = w, last_tcpu = tcpu, last_rcpu = rcpu;
     // GPU time per frame (pace_gpu_ns: the backend's GPU timer, cumulative; -1 without one), moving average (~20 frames).
-    // (A frame's GPU time is read a few frames late and in bursts: the average smooths that.)
+    // (A frame's GPU time is read a few frames late and in bursts: the average smooths that.) The figure counts every
+    // submission; frame generation's share (fg_account.h) is taken out here: its work and made frames run in the
+    // display's headroom, not the game's budget (plan todo 14).
     extern int64_t pace_gpu_ns(void);
     static int64_t last_gpu = -1;
+    static uint64_t last_fg;
     static double gpu_avg = -1;  // ms (-1: no GPU timer)
     int64_t gpu = pace_gpu_ns();
-    double gpu_ms = gpu >= 0 && last_gpu >= 0 && gpu >= last_gpu ? (gpu - last_gpu) / 1e6 : -1;
+    uint64_t fg_now = fg_gpu_ns();
+    int64_t fg_d = (int64_t)(fg_now - last_fg);
+    last_fg = fg_now;
+    int64_t gpu_d = gpu >= 0 && last_gpu >= 0 ? gpu - last_gpu - fg_d : -1;
+    double gpu_ms = gpu_d < 0 ? -1 : (double)(gpu_d > 0 ? gpu_d : 0) / 1e6;  // (the two counts are read a moment apart)
     last_gpu = gpu;
     static uint64_t scene;  // the scene clear / calm counted frames of (pace_scene; 0: none)
     static int gpu_said;    // (logged once per hold: the CPU had headroom but the GPU didn't)
@@ -301,9 +311,9 @@ void pace_frame(void) {
         extern __thread uint64_t g_rq_lock_ns, g_submit_ns, g_gpu_wait_ns, g_present_ns, g_hooks_ns;
         static uint64_t last_cpu, l_lock, l_sub, l_gpu, l_pres, l_hooks;
         uint64_t cpu = plat_thread_cpu_ns();
-        LOG("[pace] period %.2f blocked %.2f busy %.2f cost %.2f ms (queue wait %.2f, cpu %.2f, render cpu %.2f, gpu %.2f, gpu wait %.2f, "
-            "submit %.2f, present %.2f, hooks %.2f, lock %.2f)%s\n", p / 1e6, wt / 1e6, busy, cost, rqw / 1e6,
-            last_cpu ? (cpu - last_cpu) / 1e6 : 0.0, rc / 1e6, gpu_ms, (g_gpu_wait_ns - l_gpu) / 1e6, (g_submit_ns - l_sub) / 1e6,
+        LOG("[pace] period %.2f blocked %.2f busy %.2f cost %.2f ms (queue wait %.2f, cpu %.2f, render cpu %.2f, gpu %.2f, fg %.2f, "
+            "gpu wait %.2f, submit %.2f, present %.2f, hooks %.2f, lock %.2f)%s\n", p / 1e6, wt / 1e6, busy, cost, rqw / 1e6,
+            last_cpu ? (cpu - last_cpu) / 1e6 : 0.0, rc / 1e6, gpu_ms, fg_d / 1e6, (g_gpu_wait_ns - l_gpu) / 1e6, (g_submit_ns - l_sub) / 1e6,
             (g_present_ns - l_pres) / 1e6, (g_hooks_ns - l_hooks) / 1e6, (g_rq_lock_ns - l_lock) / 1e6,
             pace_scene() ? "" : " (no gameplay)");
         last_cpu = cpu;

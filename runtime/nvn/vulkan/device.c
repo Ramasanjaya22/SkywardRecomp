@@ -16,7 +16,12 @@
 #include "pcache_policy.h"
 #include "vk.h"
 #include "fsr.h"
+#include "interp_measure.h"
+#include "presenter.h"
+#include "framegen_sched.h"
+#include "../fg_account.h"
 #include "record.h"
+#include "reshade/fx_c.h"
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -78,6 +83,27 @@ static bool whole_import_fits(bool budget_ext, bool *probe) {
         (unsigned long long)((HEAP_MAX + IMPORT_MARGIN) >> 20));
     return false;
 }
+
+// reshade budget: begin
+// What a ReShade preset picture may still add (reshade/fx_runtime.cpp): three quarters of the device-local heaps'
+// driver budget (VK_EXT_memory_budget) less what is in use now - the game's textures and transient data share the heap,
+// so a fixed share of the heap overcommitted VRAM. ~0 when the heaps can't be read.
+uint64_t vk_device_local_free(void) {
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT bp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bp};
+    vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &mp2);
+    const VkPhysicalDeviceMemoryProperties *mp = &mp2.memoryProperties;
+    uint64_t total = 0, used = 0;
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++) {
+        if (!(mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        total += bp.heapBudget[i] && bp.heapBudget[i] < mp->memoryHeaps[i].size ? bp.heapBudget[i] : mp->memoryHeaps[i].size;
+        used += bp.heapUsage[i];
+    }
+    if (!total) return ~0ull;  // unknown: the caller uses its fallback
+    const uint64_t cap = total - total / 4;
+    return cap > used ? cap - used : 0;
+}
+// reshade budget: end
 
 // Whether the guest heap will be imported chunk by chunk (exec.c gmem_lazy): on a GPU whose storage buffers can't
 // span the heap (maxStorageBufferRange < HEAP_MAX: Intel, 1 GB); where the system memory heap or its budget can't hold
@@ -355,6 +381,17 @@ static void create_device(void) {
     g_fault_ext = fault;
     bool budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (real per-heap budgets: vk_log_memory)
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    // VK_KHR_push_descriptor: the FSR 3.1 frame-interpolation passes push every descriptor through it (frameinterp.c);
+    // without it frame generation stays off with a reason, nothing else changes.
+    if (has_ext(ep, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+        VkPhysicalDevicePushDescriptorPropertiesKHR pd = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+        VkPhysicalDeviceProperties2 pp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &pp);
+        ext[n_ext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+        framegen_push_descriptor = true;
+        framegen_max_push_descriptors = pd.maxPushDescriptors;
+    }
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
     // Tear-free presents above the display's refresh where MAILBOX is missing (Windows AMD lists none): the surface
     // offers FIFO_LATEST_READY, which shows only the latest ready image at each vblank. 0: no extension, 1: KHR, 2: EXT.
@@ -634,6 +671,15 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
+    if (framegen_push_descriptor) {
+        framegen_push_descriptor_set =
+            (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
+        if (!framegen_push_descriptor_set) {
+            LOG("[vk] VK_KHR_push_descriptor present but no vkCmdPushDescriptorSetKHR; frame generation stays off\n");
+            framegen_push_descriptor = false;
+        } else
+            LOG("[vk] push descriptors: %u max, for the frame-interpolation passes\n", framegen_max_push_descriptors);
+    }
 #ifdef VK_AMD_anti_lag
     if (g_vk.antilag) {
         g_vk.antilag_update = (PFN_vkAntiLagUpdateAMD)vkGetDeviceProcAddr(g_vk.dev, "vkAntiLagUpdateAMD");
@@ -714,12 +760,30 @@ void vk_pipeline_cache_save(void) {
 }
 
 // ================================================================== swapchain
+// The display's refresh (LARECOMP_INTERP_HZ overrides it, for a run at a fixed cadence): the measure threshold and
+// the frame-generation headroom both come from it.
+static int interp_display_hz(void) {
+    const char *hz_e = getenv("LARECOMP_INTERP_HZ");
+    if (hz_e && atoi(hz_e) > 0) return atoi(hz_e);
+    const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    return dm ? (int)(dm->refresh_rate + 0.5f) : 0;
+}
+
 // the frame rate setting runs faster than the display (pace_fast): no FIFO, whose vsync wait would hold the frames at
 // the refresh rate and slow the game (its timestep is the target's); the swapchain's choice, to recreate on a change
 static bool sc_fast;
+// the frame-generation state the swapchain was made with: a maker runs (FIFO) or not; a change recreates it
+static bool sc_wait;
 static bool frames_fast(void) {
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     return pace_fast(dm ? (int)(dm->refresh_rate + 0.5f) : 0);
+}
+
+// the frame-generation state the swapchain was made with: a maker runs (FIFO) or not; a change recreates it.
+// LARECOMP_VK_PRESENT wins (a diagnostic run presents as asked), and then no swapchain is recreated for the maker.
+static bool fg_wait_present_now(void) {
+    if (getenv("LARECOMP_VK_PRESENT")) return false;
+    return framegen_sched_wants_wait_present(interp_display_hz());
 }
 
 static VkPresentModeKHR present_mode(void) {
@@ -728,19 +792,29 @@ static VkPresentModeKHR present_mode(void) {
     // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
     // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox|fifo-latest to choose.
     const char *e = getenv("LARECOMP_VK_PRESENT");
-    VkPresentModeKHR want = e ? (!strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
+    VkPresentModeKHR want;
+    if (e) {
+        // (an explicit override wins, for a diagnostic run; frame generation then presents as asked)
+        want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+             : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
-                           : !strcmp(e, "fifo-latest") ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR
+             : !strcmp(e, "fifo-latest") ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR
 #endif
-                           : VK_PRESENT_MODE_FIFO_KHR)
-                             : g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+             : VK_PRESENT_MODE_FIFO_KHR;
+    } else if (fg_wait_present_now()) {
+        // A frame maker runs: the display shows every queued image in order, one refresh each - MAILBOX would drop the
+        // made frames the maker exists to show (plan todo 10's present rule).
+        want = VK_PRESENT_MODE_FIFO_KHR;
+    } else {
+        want = g_settings.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+    }
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
     sc_fast = frames_fast();
+    sc_wait = fg_wait_present_now();
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
     // No MAILBOX and frames above the refresh (Unlocked at 3x/4x): FIFO_LATEST_READY keeps the picture whole, and its
@@ -845,41 +919,137 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 }
 
 // id: frames acquired so far; secondary: the window image's rendering open now is the overlay's (vk_overlay_end), for
-// secondary command buffers only
-typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary; uint64_t id; } Frame;
+// secondary command buffers only; presenter: this frame composes into the presenter's owned picture, not a window
+// image; ui_drawn: the menu recorded into the presenter's UI image this frame (composed on the first present)
+typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, presenter, ui_drawn; uint64_t id; } Frame;
 static Frame cur_frame;
+static uint64_t frames;  // (the fps line's counter: game frames since the last line; made presents add from fg_account.h)
+
+// ---- LARECOMP_INTERP (plan todos 5 and 10): measure is the present-seam diagnostic; on/off override the saved
+// frame-generation setting, which the scheduler (framegen_sched.c) turns into a maker, a multiplier and a present
+// count. Measure presents the real picture again for every window image after the first (no interpolation); on
+// presents the real frame and then the maker's made frames. Off, the direct path below is unchanged.
+static int interp_env = -1;      // FRAMEGEN_ENV_*; -1: not read yet
+static int interp_measure;       // 0: not the measure mode; N > 0: window images one game frame presents
+static int interp_measure_hz;    // the refresh the measure count and the stall threshold came from
+static FrameGenFrame fg_frame;   // this frame's scheduler answer (framegen_sched_begin_frame)
+static uint32_t fg_presents;     // window images this game frame presented (fg_account.h: the FPS counter's share)
+static const char *fg_last_why;  // the scheduler's last logged reason
+static __thread bool im_in_present;  // (backend_present_now's frames own their presents; the launcher's keep the wait)
+static bool im_recreate;             // (this thread's present answered OUT_OF_DATE / SUBOPTIMAL)
+static uint64_t im_presents, im_frames, im_t0, im_prev_frame_ns, im_gap_ns;
+static const char *interp_measure_why;
+
+static bool interp_measure_on(void) { return interp_env == FRAMEGEN_ENV_MEASURE && interp_measure > 0; }
+
+static void interp_init(void) {
+    if (interp_env >= 0) return;
+    const char *e = getenv("LARECOMP_INTERP");
+    interp_env = framegen_env_of(e);
+    interp_measure = 0;
+    if (interp_env == FRAMEGEN_ENV_BAD) {
+        LOG("[interp] LARECOMP_INTERP=%s: not on/off/measure; the saved frame generation setting is used\n", e ? e : "");
+        interp_env = FRAMEGEN_ENV_SETTING;
+    }
+    if (interp_env != FRAMEGEN_ENV_MEASURE) return;
+    int hz = interp_display_hz();
+    interp_measure_hz = hz;
+    interp_measure = interp_measure_presents(hz, &interp_measure_why);
+    if (interp_measure_why) LOG("[interp] measure: %d present per game frame: %s\n", interp_measure, interp_measure_why);
+    else LOG("[interp] measure: %d presents per game frame, display %d Hz\n", interp_measure, hz);
+}
+
+// The presenter's frame: the game's picture into an owned display-size image. Off (no maker, the launcher, a maker
+// failure): the direct path below, which draws into the acquired window image exactly as before.
+static Presenter *presenter;
+static bool presenter_active(void) { return im_in_present && (interp_measure_on() || fg_frame.presenter); }
+// The image this frame's rendering is open on: the presenter's picture, or the acquired window image.
+static VkImageView frame_view(void) {
+    return cur_frame.presenter ? presenter_picture_view(presenter) : g_vk.sc_views[cur_frame.image];
+}
 
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
 bool vk_frame_begin(const float clear[4]) {
     cur_frame.ok = false;
+    cur_frame.presenter = false;
+    cur_frame.secondary = false;
+    cur_frame.ui_drawn = false;
     if (rq_stopping()) return false;  // quitting: no window image after the window closed (#40)
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
-    // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
-    WAITING(rec_wait_presents(rec_presents_queued()));
-    if (rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast)) recreate_swapchain();
-    if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
+    // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain.
+    // LARECOMP_INTERP=measure: except when the measure presenter owns acquire and present. It presents more images than
+    // the game makes frames, and this wait for the last present is exactly the game-to-display coupling the experiment
+    // exists to remove; a hang or a lower game frame rate is its answer.
+    bool owned = presenter_active();
+    if (!owned) WAITING(rec_wait_presents(rec_presents_queued()));
+    bool recreated = false;
+    if (im_recreate || rec_present_recreate() || (g_vk.swapchain && frames_fast() != sc_fast) ||
+        (g_vk.swapchain && sc_wait != fg_wait_present_now())) {
+        im_recreate = false;
+        recreate_swapchain();
+        recreated = true;
+    }
+    if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) {
+        recreate_swapchain();
+        recreated = true;
+    }
     if (!g_vk.swapchain) return false;
+    if (recreated && presenter) presenter_swapchain_recreated(presenter);  // (the device was idle: stale slots are gone)
+    if (recreated) framegen_sched_reset("the swapchain was recreated");   // (the maker's history belongs to the old one)
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
-    if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height);
+    if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u, %s)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height,
+                   owned ? "presenter" : "direct");
     slot = (slot + 1) % FRAMES;
+    cur_frame.id++;
+    if (owned) {
+        if (!presenter) presenter = presenter_create();
+        if (presenter && presenter_target(presenter, g_vk.sc_format, (uint32_t)w, (uint32_t)h) &&
+            presenter_reuse_picture(presenter)) {
+            VkCommandBuffer cb = vk_cmd();
+            if (presenter_ui_needs_layout(presenter)) {
+                vk_image_init_layout(cb, presenter_ui_image(presenter), VK_IMAGE_ASPECT_COLOR_BIT);
+                presenter_ui_layout_done(presenter);
+            }
+            image_barrier(cb, presenter_picture(presenter), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            presenter_picture_layout_rendering(presenter);
+            vk_gpu_timer_window_start();  // (the composed picture is this frame's window work)
+            VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                            .imageView = presenter_picture_view(presenter),
+                                            .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                            .clearValue.color.float32 = {clear[0], clear[1], clear[2], clear[3]}};
+            VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
+                                  .colorAttachmentCount = 1, .pColorAttachments = &ca};
+            rec_CmdBeginRendering(cb, &ri);
+            VkViewport vp = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
+            VkRect2D sc = {{0, 0}, g_vk.sc_extent};
+            rec_CmdSetViewport(cb, 0, 1, &vp);
+            rec_CmdSetScissor(cb, 0, 1, &sc);
+            cur_frame.ok = true;
+            cur_frame.presenter = true;
+            return true;
+        }
+        static int fell_back;
+        if (fell_back++ < 5)
+            LOG("[interp] presenter: %s: the direct path shows this frame\n", presenter ? presenter_why(presenter) : "not created");
+    }
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     WAITING_AT(0, vk_wait_seq(slot_seq[slot]));
     VkResult r;
     WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image));
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         recreate_swapchain();
+        if (presenter) presenter_swapchain_recreated(presenter);  // (the presenter's slots and window indexes went with it)
         WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE,
                                           &cur_frame.image));
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
-    cur_frame.id++;
-    cur_frame.secondary = false;
     slot_seq[slot] = vk_pending_seq();
     VkCommandBuffer cb = vk_cmd();
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -908,7 +1078,7 @@ void vk_frame_resume(void) {
     if (!cur_frame.ok) return;
     cur_frame.secondary = false;
     VkCommandBuffer cb = vk_cmd();
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[cur_frame.image],
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = frame_view(),
                                     .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
@@ -978,7 +1148,7 @@ void *vk_overlay_begin(void *window_cmd) {
         ov_direct = !rec_on() || (e && atoi(e) != 0);
         LOG("[vk] overlay: %s\n", ov_direct ? "recorded into the window image's command buffer" : "a secondary command buffer the recorder executes");
     }
-    if (ov_direct || !cur_frame.ok || ov_open || ov_frame[slot] == cur_frame.id || !ov_slot_ready()) {
+    if ((ov_direct && !cur_frame.presenter) || !cur_frame.ok || ov_open || ov_frame[slot] == cur_frame.id || !ov_slot_ready()) {
         if (cur_frame.ok && cur_frame.secondary) {  // (a second overlay this frame: inline draws again, in a rendering of their own)
             vk_frame_suspend();
             vk_frame_resume();
@@ -1005,13 +1175,36 @@ void vk_overlay_end(void *window_cmd, void *cmd) {
     ov_open = VK_NULL_HANDLE;
     VK_CHECK(vkEndCommandBuffer(sec));
     rec_CmdEndRendering(cb);
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[cur_frame.image],
-                                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
-                          .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
-    rec_CmdBeginRendering(cb, &ri);
-    rec_CmdExecuteCommands(cb, 1, &sec);
+    if (cur_frame.presenter) {
+        // The menu's image is its own: ImGui draws into a transparent display-size image the presenter composes over the
+        // first window image (vk_overlay_compose). A second overlay in one frame was recorded into the picture above by
+        // vk_overlay_begin's inline branch, as before.
+        VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = presenter_ui_view(presenter),
+                                        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                        .clearValue.color.float32 = {0, 0, 0, 0}};
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                              .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+        rec_CmdBeginRendering(cb, &ri);
+        rec_CmdExecuteCommands(cb, 1, &sec);
+        rec_CmdEndRendering(cb);
+        // Reopen the picture's rendering so vk_frame_end keeps its single end (nothing draws after the overlay).
+        VkRenderingAttachmentInfo pca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = presenter_picture_view(presenter),
+                                         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                         .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        VkRenderingInfo pri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
+                               .colorAttachmentCount = 1, .pColorAttachments = &pca};
+        rec_CmdBeginRendering(cb, &pri);
+        cur_frame.ui_drawn = true;
+    } else {
+        VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[cur_frame.image],
+                                        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                              .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+        rec_CmdBeginRendering(cb, &ri);
+        rec_CmdExecuteCommands(cb, 1, &sec);
+    }
     cur_frame.secondary = true;
     ov_seq[slot] = vk_pending_seq();  // (the submission window_cmd goes in)
 }
@@ -1032,10 +1225,82 @@ static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
 static bool antilag_paused;
 void vk_antilag_pause(bool on) { antilag_paused = on; }
 
+// The readback as a PNG: the window's channel order and an opaque alpha (both present paths).
+static void save_shot_pixels(const char *path, uint8_t *px, uint32_t w, uint32_t h) {
+    bool bgr = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
+    for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
+    vk_save_png(path, px, w, h);
+}
+
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
     rec_CmdEndRendering(cb);
+    if (cur_frame.presenter) {
+        uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
+        VkSpan shot = {0};
+        if (shot_path) shot = vk_readback((uint64_t)w * h * 4);
+        uint64_t seq = vk_pending_seq();
+        // Frame generation: the maker's passes record into a submission of their own (vk_framegen_cmd: its GPU time is
+        // frame generation's, never the game's or the window step's - fg_account.h / plan todo 14), which follows the
+        // picture's submission. The picture is taken to GENERAL in it, the layout the passes copy and sample it in;
+        // every present then waits for the maker's submission, so the real frame and the made ones are both complete.
+        int nmade = 0;
+        const VkImage *made = NULL;
+        bool fg_submitted = false;
+        if (fg_frame.make && !interp_measure_on()) {
+            VkCommandBuffer fgcb = vk_framegen_cmd();  // (closes the picture's work into its own submission)
+            VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                       .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                       .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                                       .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                       .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                       .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                       .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = presenter_picture(presenter),
+                                       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+                                       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED};
+            VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                                   .pImageMemoryBarriers = &b};
+            rec_CmdPipelineBarrier2(fgcb, &di);  // (in the recorder's order: after the buffer's begin)
+            presenter_picture_layout(presenter, VK_IMAGE_LAYOUT_GENERAL);
+            rec_drain();  // the recorder caught up: frameinterp's raw vkCmd* calls append to the buffer
+            nmade = (int)framegen_sched_record(fgcb, presenter_picture(presenter), presenter_picture_view(presenter),
+                                               g_vk.sc_format, w, h, &made);
+            fg_submitted = true;
+        }
+        // The picture's work (and the maker's, after it) goes into the recorder's order; then this thread takes the
+        // queue for the presents: an acquire and a present need the swapchain externally synchronised, and the seam
+        // keeps them off the game frame.
+        vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        if (fg_submitted) seq = vk_pending_seq() - 1;  // (the last submission: the one the presents must wait for)
+        rec_drain();
+        PresentOutcome o;
+        if (interp_measure_on()) {
+            int want = interp_measure > 1 ? interp_measure : 1;
+            o = presenter_present(presenter, seq, cur_frame.ui_drawn, want, shot_path != NULL, shot.buf, shot.off);
+        } else {
+            // the real frame first, then the made frames, one window image each, in order (presenter.c)
+            o = presenter_present_frames(presenter, seq, cur_frame.ui_drawn, made, nmade, shot_path != NULL, shot.buf,
+                                         shot.off);
+        }
+        // (fg_account.h: the game frame's presents, its real frame included; the made ones are the FPS counter's share)
+        fg_presents = (uint32_t)o.presents;
+        if (o.recreate) im_recreate = true;
+        if (im_in_present) im_presents += (uint64_t)o.presents;
+        if (o.presents < 1 + nmade) {
+            static int n;
+            if (n++ < 20) LOG("[interp] presenter: %d of %d presents: %s\n", o.presents, 1 + nmade,
+                              o.why ? o.why : "?");
+        }
+        cur_frame.ok = false;
+        if (shot_path) {
+            if (o.shot_ready) save_shot_pixels(shot_path, shot.ptr, w, h);
+            else LOG("[vk] saving %s failed: the presenter showed no real frame\n", shot_path);
+        }
+        return;
+    }
     VkSpan shot = {0};
     if (shot_path) save_window_image(cb, &shot);
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -1054,16 +1319,25 @@ void vk_frame_end(const char *shot_path) {
 #endif
     // the present follows the submission in the recorder's order (its wait for the display is the recorder's, counted in
     // g_vk_frame_waits[2]; an out-of-date result makes the next vk_frame_begin recreate the swapchain)
-    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img);
+    if (interp_measure_on() && im_in_present) {
+        // LARECOMP_INTERP=measure, this frame fell back to the direct path (the presenter was not ready): present here
+        // after a drain - the same one-present form the seam had before the presenter owned the frames.
+        rec_drain();
+        VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
+                               .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
+        VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) im_recreate = true;
+        else if (r != VK_SUCCESS) { static int n; if (n++ < 10) LOG("[vk] measure present failed: %d\n", r); }
+        im_presents++;
+        fg_presents = 1;
+    } else {
+        rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img);
+        fg_presents = 1;
+    }
     cur_frame.ok = false;
     if (shot_path) {
         vk_wait_seq(seq);
-        uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
-        uint8_t *px = shot.ptr;
-        bool bgr = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
-        for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
-        for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
-        vk_save_png(shot_path, px, w, h);
+        save_shot_pixels(shot_path, shot.ptr, g_vk.sc_extent.width, g_vk.sc_extent.height);
     }
 }
 
@@ -1077,18 +1351,41 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) 
 // ================================================================== game presentation (metal.m backend_present)
 // Draws the game's image into the window with the widescreen crop, then the overlay menu.
 extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]);
+extern void vk_post_mark_reshade(void);  // (exec.c: the grade runs inside vk_present_draw now)
 extern bool g_debug_frame;  // (exec.c; set in present_hooks, read in the render thread's present)
 void renderer_submit(void);
 void renderer_set_scale(float sx, float sy);
 uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
-static uint64_t frames, total_frames, g_frame_counter;
+static uint64_t total_frames;
 uint64_t renderer_present_count(void) { return total_frames; }  // (the game thread's frame: the HLE hooks')
 // The frame whose work is being translated (rqueue.h rq_frame): "once per frame" state of the translation. Without the
 // render thread, total_frames.
 uint64_t renderer_exec_frame(void) { return rq_current_item() ? rq_frame() : total_frames; }
-uint64_t vk_frame_counter(void) { return renderer_exec_frame(); }  // (the translation's: g_frame_counter == total_frames)
+uint64_t vk_frame_counter(void) { return renderer_exec_frame(); }  // (the translation's: total_frames)
+
+// One [interp] line a second: the presents the seam made against the game frames, the average game frame time and the
+// worst gap (two refresh intervals or more is a stall: the presenter or the recorder held this thread). A hang shows
+// as no line at all.
+static void interp_measure_note_frame(uint64_t now_ns) {
+    if (!interp_measure_on()) return;
+    if (!im_t0) im_t0 = now_ns;
+    if (im_prev_frame_ns) {
+        uint64_t gap = now_ns - im_prev_frame_ns;
+        if (gap > im_gap_ns) im_gap_ns = gap;
+    }
+    im_prev_frame_ns = now_ns;
+    im_frames++;
+    if (now_ns - im_t0 < 1000000000ull) return;
+    double s = (now_ns - im_t0) / 1e9;
+    uint64_t stall_ns = interp_measure_hz >= 24 ? 2000000000ull / (uint64_t)interp_measure_hz : 50000000ull;
+    LOG("[interp] measure: %llu presents, %llu game frames, %.2f presents/frame, avg frame time %.2f ms, worst gap %.2f ms (%s)\n",
+        (unsigned long long)im_presents, (unsigned long long)im_frames, (double)im_presents / (double)im_frames,
+        s * 1e3 / (double)im_frames, im_gap_ns / 1e6, im_gap_ns > stall_ns ? "stall" : "no stall");
+    im_presents = im_frames = im_gap_ns = 0;
+    im_t0 = now_ns;
+}
 static float g_shot_crop[4] = {0, 0, 1, 1};
 static double last_fps_time;
 static NvnTexture *g_last_presented;
@@ -1106,9 +1403,9 @@ void backend_represent(void) {
 
 // (LARECOMP_VK_PROF) the present's time by part, per frame in the fps line ("present/frame"): submit = the frame's
 // last work submitted, acquire = frame slot + window image (waits included), scale = output scale / widescreen /
-// dynamic resolution, blit = the game image into the window (FSR / blit / AA recording), overlay = menu_render (ImGui),
-// end = the window image's submission + vkQueuePresentKHR, rest = test hooks and the fps line
-enum { PP_SUBMIT, PP_ACQUIRE, PP_SCALE, PP_BLIT, PP_OVERLAY, PP_END, PP_REST, PP_N };
+// dynamic resolution, reshade = the preset's pass (recording), blit = the game image into the window (FSR / blit / AA
+// recording), overlay = menu_render (ImGui), end = the window image's submission + vkQueuePresentKHR, rest = test hooks and the fps line
+enum { PP_SUBMIT, PP_ACQUIRE, PP_SCALE, PP_RESHADE, PP_BLIT, PP_OVERLAY, PP_END, PP_REST, PP_N };
 static int pp_on = -1;
 static uint64_t pp_ns[PP_N], pp_frames, pp_t;
 static void pp_mark(int part) {
@@ -1117,13 +1414,14 @@ static void pp_mark(int part) {
     pp_ns[part] += t - pp_t;
     pp_t = t;
 }
+void vk_post_mark_reshade(void) { pp_mark(PP_RESHADE); }  // (the grade runs inside vk_present_draw now; this mark closes its span)
 static const char *pp_text(void) {
-    static char s[192];
+    static char s[224];
     s[0] = 0;
     if (!pp_on || !pp_frames) return s;
     double f = (double)pp_frames * 1e6;
-    snprintf(s, sizeof s, " | present/frame submit %.3f acquire %.3f scale %.3f blit %.3f overlay %.3f end %.3f rest %.3f ms",
-             pp_ns[PP_SUBMIT] / f, pp_ns[PP_ACQUIRE] / f, pp_ns[PP_SCALE] / f, pp_ns[PP_BLIT] / f, pp_ns[PP_OVERLAY] / f,
+    snprintf(s, sizeof s, " | present/frame submit %.3f acquire %.3f scale %.3f reshade %.3f blit %.3f overlay %.3f end %.3f rest %.3f ms",
+             pp_ns[PP_SUBMIT] / f, pp_ns[PP_ACQUIRE] / f, pp_ns[PP_SCALE] / f, pp_ns[PP_RESHADE] / f, pp_ns[PP_BLIT] / f, pp_ns[PP_OVERLAY] / f,
              pp_ns[PP_END] / f, pp_ns[PP_REST] / f);
     memset(pp_ns, 0, sizeof pp_ns);
     pp_frames = 0;
@@ -1133,6 +1431,32 @@ static const char *pp_text(void) {
 // The GPU side of a present (the render thread when it's on, rqueue.c): the present pass, the overlay, shots.
 // frame: the number of this present (the game thread's frame when it was queued).
 void backend_present_now(NvnTexture *t, uint64_t frame) {
+    interp_init();
+    // Frame generation (plan todo 10): the mode and pacing decision before the picture is begun, from this frame's
+    // events - a re-present (the menu's loop, a loading screen: the same picture again), the menu being open, the
+    // dynamic-resolution factor having stepped - and the display's refresh. The events that repeat (the menu) only
+    // reset the maker's history; the frame shows the real picture, never a made one.
+    static const NvnTexture *fg_last_tex;
+    static uint64_t fg_last_frame = UINT64_MAX;
+    static double fg_last_dyn = -1;
+    bool represent = t == fg_last_tex && frame == fg_last_frame;
+    bool menu = menu_is_open();
+    double dyn = output_scale_dynamic_factor();  // (the factor output_scale() left at the last present)
+    if (represent) framegen_sched_reset("a re-present shows the real frame");
+    if (menu) framegen_sched_reset("the menu is open");
+    if (fg_last_dyn >= 0 && dyn != fg_last_dyn) framegen_sched_reset("the dynamic resolution stepped");
+    fg_last_tex = t, fg_last_frame = frame, fg_last_dyn = dyn;
+    int game_hz = rt_fps_target();
+    if (game_hz < 24) game_hz = 60;  // (FPS_AUTO / Unlocked: the game's own 60 Hz cadence)
+    FrameGenFrameIn fgi = {.setting = g_settings.framegen, .display_hz = interp_display_hz(), .game_hz = game_hz,
+                           .blocked = represent || menu, .scene_reset = false};
+    fg_frame = framegen_sched_begin_frame(&fgi);
+    if (fg_frame.why && fg_frame.why != fg_last_why) {
+        LOG("[framegen] %s\n", fg_frame.why);
+        fg_last_why = fg_frame.why;
+    }
+    fg_presents = 0;
+    im_in_present = true;
     if (pp_on < 0) pp_on = getenv("LARECOMP_VK_PROF") != NULL;
     if (pp_on) pp_t = SDL_GetTicksNS();
     TexBackend *b = vk_tex(t, true);
@@ -1272,10 +1596,13 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     prev_present = now;
     pp_mark(PP_REST);  // (the fps line itself is not counted)
     if (now - last_fps_time >= fps_iv) {
+        // (fg_account.h: the made frames since the last line are the FPS counter's share only; the pacer and dynamic
+        // resolution never see them - plan todo 14. A measure duplicate is not a made frame.)
+        uint64_t made = fg_made_presents_take();
         extern const char *game_level_name(void);
         if (last_fps_time > 0)
             LOG("[vk] t=%.1f frame %llu %.1f fps max %.0fms level %s (%s%s)\n", now, (unsigned long long)frame,
-                frames / (now - last_fps_time), max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
+                (frames + made) / (now - last_fps_time), max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
         max_gap = 0;
         frames = 0;
         last_fps_time = now;
@@ -1285,12 +1612,16 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     static double mem_at = 60.0, mem_iv = -1;
     if (mem_iv < 0) { const char *e = getenv("LARECOMP_VK_MEMLOG"); mem_iv = e && atof(e) >= 1 ? atof(e) : 600.0; if (mem_iv < 600.0) mem_at = mem_iv; }
     if (now >= mem_at) { vk_log_memory("playing"); mem_at = now + mem_iv; }
+    if (interp_measure_on()) interp_measure_note_frame(SDL_GetTicksNS());
+    // (fg_account.h, once a game frame: its presents, the real one included; the idle release counts made frames)
+    fg_present_note(interp_measure_on() && fg_presents > 0 ? 1 : fg_presents);
+    framegen_sched_note_present(fg_presents > 1 && !interp_measure_on());
+    im_in_present = false;
 }
 
 // The game thread's side of a present: the frame counters and the per-frame hooks (input, pacing, test hooks).
 static void present_hooks(void) {
     total_frames++;
-    g_frame_counter++;
     pace_frame();  // (pace.c: the game's 30 fps mode when frames don't fit 60)
     extern void input_frame(uint64_t frame);
     input_frame(total_frames);
@@ -1435,6 +1766,7 @@ void ui_window_init(void) {
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     pick_device();
     create_device();
+    framegen_sched_init();  // (after the device: the maker probes and LARECOMP_INTERP, before the first swapchain)
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();

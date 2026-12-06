@@ -6,6 +6,7 @@
 #include "option_rows.h"
 
 extern "C" const char *support_kofi_url(void) { return "https://ko-fi.com/ramaas8"; }
+extern "C" const char *support_texpack_url(void) { return "https://www.henrikomagnifico.com/zelda-skyward-sword-4k"; }
 
 extern "C" void support_draw(float scale) {
     opt_begin("##support", scale);

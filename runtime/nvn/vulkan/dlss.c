@@ -1,11 +1,14 @@
 // SKY-28: the optional NVIDIA DLSS / DLAA engine on the shared temporal chain. Ported from Longshot's vk_dlss.cpp
 // (the owner's code, MIT here), reduced to this chain's inputs. NVIDIA's NGX SDK is not in this repo (its license):
 // a build with LARECOMP_NGX_SDK compiles the engine in; without it only the stubs at the end are here. The DLSS
-// runtime (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.<version>) is looked for in LARECOMP_VK_DLSS_DIR, then the
-// exe's folder and its ngx/ subfolder; the x86-64 releases ship it beside the exe. NGX's core (_nvngx.dll; Linux
-// libnvidia-ngx.so.1) comes with NVIDIA's driver and must never sit beside the game.
+// runtime (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.<version>) and Frame Generation's (nvngx_dlssg.dll; Linux
+// libnvidia-ngx-dlssg.so.<version>) are looked for in LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder;
+// the x86-64 releases ship them beside the exe. NGX's core (_nvngx.dll; Linux libnvidia-ngx.so.1) comes with NVIDIA's
+// driver and must never sit beside the game.
 #include "dlss.h"
 
+#include "../../hle/nv_core_find.h"
+#include "../../hle/nv_driver_version.h"
 #include "../../paths.h"
 #include "../../rt.h"
 
@@ -23,6 +26,7 @@
 
 #ifdef LARECOMP_NGX
 
+#include <nvsdk_ngx_defs_dlssg.h>  // (FrameGeneration_Available and the DLSS-G runtime's parameters: not in nvsdk_ngx_defs.h)
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_vk.h>
@@ -39,6 +43,8 @@ typedef struct {
     int f_mode;
     bool tried, ngx;
     DlssWhy why;
+    DlssgWhy dlssg;  // DLSSG_NOT_CHECKED until dlssg_probe, once dlss_init has the device
+    bool dlssg_tried;
     wchar_t wdirs[2][1024];
     const wchar_t *wpaths[2];
     int npaths;
@@ -77,11 +83,11 @@ static bool dir_from_env_or_exe(char *out, size_t n, const char *sub)
     return true;
 }
 
-static bool runtime_present(const char *dir)
+static bool runtime_present(const char *dir, const char *name)
 {
 #ifdef _WIN32
     char p[1200];
-    snprintf(p, sizeof p, "%s\\%s", dir, dlss_runtime_name());
+    snprintf(p, sizeof p, "%s\\%s", dir, name);
     FILE *f = fopen(p, "rb");
     if (f) { fclose(f); return true; }
     return false;
@@ -91,10 +97,20 @@ static bool runtime_present(const char *dir)
     if (!d) return false;
     bool found = false;
     for (struct dirent *de; !found && (de = readdir(d));)
-        found = !strncmp(de->d_name, dlss_runtime_name(), strlen(dlss_runtime_name()));
+        found = !strncmp(de->d_name, name, strlen(name));
     closedir(d);
     return found;
 #endif
+}
+
+// The folders NGX looks for its runtimes in: LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder.
+static int runtime_dirs(char dirs[2][1024])
+{
+    int nd = 0;
+    if (dir_from_env_or_exe(dirs[nd], 1024, NULL)) nd++;
+    char ngx[1100];
+    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx")) snprintf(dirs[nd++], 1024, "%s", ngx);
+    return nd;
 }
 
 // A path for NGX, which takes wide strings. Linux: NGX turns them back into bytes in the "C" locale, which fails past
@@ -126,25 +142,19 @@ static DlssWhy probe(void)
     vkGetPhysicalDeviceProperties(g.phys, &props);
     if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
 #ifdef _WIN32
-    wchar_t sysdir[MAX_PATH];
-    UINT syslen = GetSystemDirectoryW(sysdir, MAX_PATH);
-    if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
-    wchar_t core[MAX_PATH + 32];
-    swprintf(core, MAX_PATH + 32, L"%s\\_nvngx.dll", sysdir);
-    if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    // (a missing core is not a driver-version verdict: NVIDIA's driver install lacks it, and the text says so; recent
+    // drivers keep it in the DriverStore and register that folder, not only System32)
+    if (!nv_core_present()) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (!core) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
     dlclose(core);
 #endif
     char dirs[2][1024];
-    int nd = 0;
-    if (dir_from_env_or_exe(dirs[nd], sizeof dirs[0], NULL)) nd++;
-    char ngx[1100];
-    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx")) snprintf(dirs[nd++], sizeof dirs[0], "%s", ngx);
+    int nd = runtime_dirs(dirs);
     g.npaths = 0;
     for (int i = 0; i < nd; i++) {
-        if (!runtime_present(dirs[i]) || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
+        if (!runtime_present(dirs[i], dlss_runtime_name()) || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
         g.wpaths[g.npaths] = g.wdirs[g.npaths];
         g.npaths++;
     }
@@ -182,8 +192,41 @@ static DlssWhy probe(void)
     else if (!available) g.why = DLSS_NEEDS_RTX;
     else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
     else g.why = DLSS_OK, g.ngx = true;
-    if (g.why == DLSS_NEEDS_DRIVER) LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer\n", major, minor);
+    if (g.why == DLSS_NEEDS_DRIVER)  // (the installed driver, decoded, next to NGX's minimum: a 617.14 report shows which)
+        LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer (installed %u.%u.%u)\n", major, minor,
+            nv_driver_major(props.driverVersion), nv_driver_minor(props.driverVersion), nv_driver_patch(props.driverVersion));
     return g.why;
+}
+
+// Whether DLSS Frame Generation could run here. NVIDIA's own answer is authoritative for the GPU, the driver and
+// Windows' hardware GPU scheduling (none of those is queryable through Vulkan), but it never makes the engine available
+// on its own: its runtime must sit where NGX looks, and this reason starts as NOT_CHECKED before the device exists.
+static DlssgWhy dlssg_probe(void)
+{
+    if (!g.tried) return DLSSG_NOT_CHECKED;  // (dlss_init probes both, after the device is made)
+    if (g.dlssg_tried) return g.dlssg;
+    g.dlssg_tried = true;
+    // (the switch and the GPU / driver / NGX checks are DLSS's to make: g.why has them once probe() ran)
+    if (g.why == DLSS_SWITCH_OFF) return g.dlssg = DLSSG_SWITCH_OFF;
+    if (g.why == DLSS_NEEDS_DRIVER) return g.dlssg = DLSSG_NEEDS_DRIVER;
+    if (g.why == DLSS_NO_RUNTIME) return g.dlssg = DLSSG_NO_RUNTIME;
+    if (g.why != DLSS_OK) return g.dlssg = DLSSG_NEEDS_RTX40;  // (no NGX / an RTX 20-30: its reason is the GPU's)
+    int available = 0, needs_driver = 0;
+    unsigned major = 0, minor = 0;
+    NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_Available, &available);
+    NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_NeedsUpdatedDriver, &needs_driver);
+    NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_MinDriverVersionMajor, &major);
+    NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_MinDriverVersionMinor, &minor);
+    if (needs_driver) {
+        LOG("[temporal] dlss-g: needs NVIDIA's driver %u.%u or newer\n", major, minor);
+        return g.dlssg = DLSSG_NEEDS_DRIVER;
+    }
+    if (!available) return g.dlssg = DLSSG_NEEDS_RTX40;
+    char dirs[2][1024];
+    int nd = runtime_dirs(dirs);
+    for (int i = 0; i < nd; i++)
+        if (runtime_present(dirs[i], dlssg_runtime_name())) return g.dlssg = DLSSG_OK;
+    return g.dlssg = DLSSG_NO_RUNTIME;
 }
 
 // The quality mode whose recommended render size best matches ours (Longshot's mode_for, reduced).
@@ -300,6 +343,9 @@ void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys)
     g.inst = instance, g.dev = dev, g.phys = phys;
     probe();
     log_why_once();
+    DlssgWhy fg = dlssg_probe();
+    if (fg != DLSSG_OK) LOG("[temporal] dlss-g: unavailable: %s\n", dlssg_why_text(fg));
+    else LOG("[temporal] dlss-g\n");
 }
 
 void dlss_shutdown(void)
@@ -311,6 +357,8 @@ void dlss_shutdown(void)
 
 DlssWhy dlss_why(void) { return probe(); }
 bool dlss_available(void) { return probe() == DLSS_OK; }
+DlssgWhy dlssg_why(void) { return dlssg_probe(); }
+bool dlssg_available(void) { return dlssg_why() == DLSSG_OK; }
 const TemporalEngine *dlss_engine(void) { return dlss_available() ? &g_engine : NULL; }
 const TemporalEngine *dlaa_engine(void) { return dlss_available() ? &g_engine : NULL; }
 void dlss_set_frame(const DlssFrame *frame) { if (frame) g_frame = *frame; }
@@ -321,6 +369,8 @@ void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys) { (void
 void dlss_shutdown(void) {}
 DlssWhy dlss_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss: unavailable: %s\n", dlss_why_text(DLSS_NO_SDK)); } return DLSS_NO_SDK; }
 bool dlss_available(void) { return false; }
+DlssgWhy dlssg_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss-g: unavailable: %s\n", dlssg_why_text(DLSSG_NO_SDK)); } return DLSSG_NO_SDK; }
+bool dlssg_available(void) { return false; }
 const TemporalEngine *dlss_engine(void) { return NULL; }
 const TemporalEngine *dlaa_engine(void) { return NULL; }
 void dlss_set_frame(const DlssFrame *frame) { (void)frame; }

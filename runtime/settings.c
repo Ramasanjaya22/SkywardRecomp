@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "nvn/gpu_caps.h"  // the OS gate and the reason it answers with (settings_log_upscaler_clamp)
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,8 @@ static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "se
 const char *const g_screen_filters[N_SCREEN_FILTERS] = {"Off", "Grayscale", "Vivid", "4K Mod (Civer)"};
 // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
 static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "grayscale", "vivid", "civer"};  // (else: off)
+// Saved value names/positions frozen in tools/test_settings_keys.py: append only.
+static const char *const k_latency_keys[] = {"off", "anti_lag", "reflex"};  // (LATENCY_OFF, LATENCY_ANTI_LAG, LATENCY_REFLEX)
 
 Settings g_settings = {
     .aspect = ASPECT_UNLOCKED,
@@ -43,6 +46,9 @@ Settings g_settings = {
     .gyro_aim = true,
     .gyro_sens = 1.0f,
     .motion_bias = {0, 0, 0},
+    .dsu_enabled = false,
+    .dsu_host = "127.0.0.1",
+    .dsu_port = 26760,
     .reverb = true,
     .movie_audio = true,
     .rumble = true,
@@ -54,6 +60,10 @@ Settings g_settings = {
     .vsync = false,
     .fullscreen_monitor = 0,
     .anti_lag = true,
+    .latency = LATENCY_ANTI_LAG,  // (the anti_lag default: Anti-Lag 2 on, Reflex never by default)
+    .framegen = FRAMEGEN_OFF,
+    .texpack = true,  // (a pack in <data root>/textures replaces matching game textures)
+    .texpack_max = 0,  // (Full: pack PNGs upload at their own size)
     .anisotropy = 16,
     .inv_keys = true,
     .tracker = true,
@@ -150,7 +160,7 @@ void settings_resolve_defaults(bool integrated) {
     if (g_settings.upscaler_auto) g_settings.upscaler = g_default_upscaler;
     if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
     LOG("[settings] %s GPU: upscaler %s (%s), resolution %s (%s), anti-aliasing %s\n", integrated ? "integrated" : "discrete / other",
-        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" : "metalfx",
+        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" : g_settings.upscaler == UPSCALE_FSR_AA ? "fsr_aa" : g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" : "metalfx",
         g_settings.upscaler_auto ? "default" : "chosen", res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
@@ -165,21 +175,31 @@ void settings_set_gpu(const char *name, bool integrated, unsigned long long vram
     LOG("[settings] gpu %s: %llu MB, tier %s\n", name, vram_mb, g_gpu_tier_names[g_gpu_tier]);
 }
 
-void settings_apply_recommended(int t) {
+void settings_apply_recommended(int t, int best_temporal) {
     Settings *s = &g_settings;
-    s->upscaler_auto = true, s->upscaler = g_default_upscaler;
+    bool temporal = t == GPU_TIER_HIGH && best_temporal >= 0;  // (the best engine this GPU runs: FSR 4 / 3.1 or DLSS)
+    s->upscaler_auto = !temporal, s->upscaler = temporal ? best_temporal : g_default_upscaler;
     s->res_auto = true, s->res_mode = g_default_res_mode;
-    s->antialias = t == GPU_TIER_LOW ? AA_OFF : AA_SMAA;
+    s->antialias = t == GPU_TIER_LOW || temporal ? AA_OFF : AA_SMAA;  // (a temporal upscaler anti-aliases itself)
     s->shadow_quality = t == GPU_TIER_HIGH ? SHADOW_HIGH : SHADOW_DEFAULT;
     s->ao_quality = t == GPU_TIER_HIGH ? AO_HIGH : AO_SWITCH;
     s->anisotropy = t == GPU_TIER_LOW ? 4 : t == GPU_TIER_MID ? 8 : 16;
+}
+
+void settings_apply_pending(int best_temporal) {
+    if (!g_settings.recommended_pending) return;
+    g_settings.recommended_pending = false;
+    settings_apply_recommended(g_gpu_tier, best_temporal);
+    LOG("[settings] recommended video settings for tier %s applied (upscaler %d)\n", g_gpu_tier_names[g_gpu_tier], g_settings.upscaler);
+    settings_save();
 }
 
 static Settings g_defaults;  // g_settings as built, before the file: what the menu's "Reset this page" goes back to
 
 void settings_reset_video(void) {  // (the window's own state - fullscreen, monitor, aspect - is left as it is)
     Settings *d = &g_defaults, *s = &g_settings;
-    s->anisotropy = d->anisotropy, s->anti_lag = d->anti_lag, s->antialias = d->antialias;
+    s->anisotropy = d->anisotropy, s->anti_lag = d->anti_lag, s->latency = d->latency, s->framegen = d->framegen;
+    s->antialias = d->antialias;
     s->ao_quality = d->ao_quality, s->blur_removal = d->blur_removal, s->fps_target = d->fps_target;
     s->hide_hero_icon = d->hide_hero_icon, s->lod_bias = d->lod_bias, s->screen_filter = d->screen_filter;
     s->shadow_quality = d->shadow_quality, s->sharpen = d->sharpen, s->vsync = d->vsync;
@@ -213,6 +233,36 @@ void settings_reset_controls(void) {  // (what the player measured - stick centr
     s->rumble = d->rumble, s->rumble_strength = d->rumble_strength, s->zr_attack = d->zr_attack;
 }
 
+static int framegen_parse(const char *val) {  // 0 Off, 1 Auto, 2..8 fixed; 3x accepted, >8 clamps; text -> Off
+    if (!strcmp(val, "off")) return FRAMEGEN_OFF;
+    if (!strcmp(val, "auto")) return FRAMEGEN_AUTO;
+    char *end;
+    long n = strtol(val, &end, 10);
+    if (*end == 'x') end++;  // (a hand-written "3x")
+    while (*end == ' ' || *end == '\t') end++;
+    if (end == val || *end || n < 0) {
+        if (end == val || *end) LOG("[settings] framegen %s: not a number, Off\n", val);
+        return FRAMEGEN_OFF;
+    }
+    if (n == 0) return FRAMEGEN_OFF;
+    if (n == 1) return FRAMEGEN_AUTO;
+    return n > FRAMEGEN_MAX ? FRAMEGEN_MAX : (int)n;
+}
+
+// The ini keeps the stored value (never rewritten by a load); the renderer and the menu use the gate's answer for it.
+// One line, once, naming both sides and the table's reason, so a Vulkan-only value read on macOS is explicable from the
+// log rather than only from the picture. gpu_caps_gate() is the one owner of the answer; this only says it.
+void settings_log_upscaler_clamp(void) {
+    static bool logged;
+    if (logged) return;
+    GpuEngine stored = (GpuEngine)g_settings.upscaler;
+    GpuEngine used = gpu_caps_gate(stored);
+    if (used == stored) return;
+    logged = true;
+    LOG("[settings] upscaler %s kept: %s; using %s\n", gpu_caps_key(stored),
+        gpu_caps_reason_text(gpu_caps_why(stored)), gpu_caps_key(used));
+}
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -229,7 +279,7 @@ void settings_load(void) {
     if (!f) return;
     char line[256];
     bool tip_key = false, aspect_key = false, look_key = false;
-    bool have_lstick = false, have_rstick = false;
+    bool have_lstick = false, have_rstick = false, have_latency = false;
     int old_stick_deadzone = -1;  // (v0.8.4 had one deadzone for both sticks, in percent)
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -245,8 +295,18 @@ void settings_load(void) {
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "texpack")) g_settings.texpack = atoi(val) != 0;
+        else if (!strcmp(key, "texpack_max")) {  // (1024 / 2048: a PNG cap; anything else is Full = 0)
+            int n = atoi(val);
+            g_settings.texpack_max = n == 1024 || n == 2048 ? n : 0;
+        }
         else if (!strcmp(key, "fullscreen_monitor")) g_settings.fullscreen_monitor = atoi(val);
         else if (!strcmp(key, "anti_lag")) g_settings.anti_lag = atoi(val) != 0;
+        else if (!strcmp(key, "latency")) {  // (the new axis; a file from before it has only anti_lag)
+            for (int i = 0; i < 3; i++)
+                if (!strcmp(val, k_latency_keys[i])) g_settings.latency = i, have_latency = true;
+        }
+        else if (!strcmp(key, "framegen")) g_settings.framegen = framegen_parse(val);
         else if (!strcmp(key, "fps")) {  // (auto, 30, 60, 90, 120, unlocked: anything else is auto)
             int n = atoi(val);
             g_settings.fps_target = !strcmp(val, "unlocked") ? FPS_UNLOCKED
@@ -270,7 +330,8 @@ void settings_load(void) {
             g_settings.upscaler_auto = !strcmp(val, "auto");
             if (!g_settings.upscaler_auto) g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR
                 : !strcmp(val, "fsr") ? UPSCALE_FSR : !strcmp(val, "fsr1") ? UPSCALE_FSR1
-                : !strcmp(val, "dlss") ? UPSCALE_DLSS : !strcmp(val, "dlaa") ? UPSCALE_DLAA : UPSCALE_SHARP;
+                : !strcmp(val, "dlss") ? UPSCALE_DLSS : !strcmp(val, "dlaa") ? UPSCALE_DLAA
+                : !strcmp(val, "fsr_aa") ? UPSCALE_FSR_AA : UPSCALE_SHARP;
             else g_settings.upscaler = g_default_upscaler;
         }
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
@@ -302,6 +363,9 @@ void settings_load(void) {
         else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
         else if (!strcmp(key, "gyro_aim")) g_settings.gyro_aim = atoi(val) != 0;
         else if (!strcmp(key, "gyro_sens")) g_settings.gyro_sens = (float)atof(val);
+        else if (!strcmp(key, "dsu_enabled")) g_settings.dsu_enabled = atoi(val) != 0;
+        else if (!strcmp(key, "dsu_host")) strlcpy(g_settings.dsu_host, val, sizeof g_settings.dsu_host);
+        else if (!strcmp(key, "dsu_port")) g_settings.dsu_port = atoi(val);
         else if (!strcmp(key, "motion_bias"))
             sscanf(val, "%f,%f,%f", &g_settings.motion_bias[0], &g_settings.motion_bias[1], &g_settings.motion_bias[2]);
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
@@ -329,6 +393,7 @@ void settings_load(void) {
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else if (!strcmp(key, "look_asked")) g_settings.look_asked = atoi(val) != 0, look_key = true;
+        else if (!strcmp(key, "recommended_pending")) g_settings.recommended_pending = atoi(val) != 0;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -373,6 +438,8 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    if (have_latency) g_settings.anti_lag = g_settings.latency == LATENCY_ANTI_LAG;  // (the new key wins)
+    else g_settings.latency = g_settings.anti_lag ? LATENCY_ANTI_LAG : LATENCY_OFF;  // (migrate the old bool)
     if (old_stick_deadzone >= 0 && !have_lstick && !have_rstick)  // (the one deadzone both sticks shared: keep it)
         g_settings.lstick_deadzone = g_settings.rstick_deadzone = old_stick_deadzone / 100.0f;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
@@ -410,6 +477,8 @@ void settings_load(void) {
     if (!isfinite(g_settings.gyro_sens)) g_settings.gyro_sens = 1.0f;
     if (g_settings.gyro_sens < 0.1f) g_settings.gyro_sens = 0.1f;
     if (g_settings.gyro_sens > 2.0f) g_settings.gyro_sens = 2.0f;
+    if (g_settings.dsu_port < 1 || g_settings.dsu_port > 65535) g_settings.dsu_port = 26760;  // (a hand-edited port)
+    if (!g_settings.dsu_host[0]) snprintf(g_settings.dsu_host, sizeof g_settings.dsu_host, "127.0.0.1");
     for (int i = 0; i < 3; i++)
         if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
@@ -420,11 +489,16 @@ void settings_load(void) {
         if (*cheat_speeds[i] > 2.0f) *cheat_speeds[i] = 2.0f;
     }
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
+    settings_log_upscaler_clamp();
 }
 
 void settings_save(void) {
     FILE *f = fopen(SETTINGS_FILE, "w");
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
+    // The old anti_lag toggle and the new latency axis stayed one choice until the Latency row replaces it.
+    int legacy_antilag = g_settings.latency == LATENCY_REFLEX ? 0 : g_settings.anti_lag;
+    int saved_latency = g_settings.latency == LATENCY_REFLEX ? LATENCY_REFLEX
+                        : legacy_antilag ? LATENCY_ANTI_LAG : LATENCY_OFF;
     fprintf(f, "# SkywardRecomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
@@ -438,7 +512,8 @@ void settings_save(void) {
     fprintf(f, "lod_bias = %.2f\n", g_settings.lod_bias);
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
                                    g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_FSR ? "fsr" :
-                                   g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" : "bilinear");
+                                   g_settings.upscaler == UPSCALE_DLSS ? "dlss" : g_settings.upscaler == UPSCALE_DLAA ? "dlaa" :
+                                   g_settings.upscaler == UPSCALE_FSR_AA ? "fsr_aa" : "bilinear");
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpen = %d\n", g_settings.sharpen);
     fprintf(f, "shadows = %s\n", g_settings.shadow_quality == SHADOW_HIGH ? "high" : "default");
@@ -508,7 +583,7 @@ void settings_save(void) {
     bind_settings_save(f);
     fprintf(f, "vsync = %d\n", g_settings.vsync);
     fprintf(f, "fullscreen_monitor = %d\n", g_settings.fullscreen_monitor);
-    fprintf(f, "anti_lag = %d\n", g_settings.anti_lag);
+    fprintf(f, "anti_lag = %d\n", legacy_antilag);
     // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
     fprintf(f, "cheat_stamina = %d\ncheat_invincible = %d\ncheat_skyward_strike = %d\ncheat_hit_range = %d\n",
             g_settings.cheat_stamina, g_settings.cheat_invincible, g_settings.cheat_skyward_strike, g_settings.cheat_hit_range);
@@ -516,5 +591,13 @@ void settings_save(void) {
             g_settings.cheat_moonjump, g_settings.cheat_loftwing, g_settings.cheat_beetle);
     fprintf(f, "cheat_move_speed = %.2f\ncheat_run_speed = %.2f\ncheat_game_speed = %.2f\n",
             g_settings.cheat_move_speed, g_settings.cheat_run_speed, g_settings.cheat_game_speed);
+    fprintf(f, "texpack = %d\n", g_settings.texpack);
+    fprintf(f, "texpack_max = %d\n", g_settings.texpack_max);
+    // Saved value names/positions frozen in tools/test_settings_keys.py: append only.
+    if (g_settings.framegen >= 2) fprintf(f, "framegen = %d\n", g_settings.framegen);
+    else fprintf(f, "framegen = %s\n", g_settings.framegen == FRAMEGEN_AUTO ? "auto" : "off");
+    fprintf(f, "latency = %s\n", k_latency_keys[saved_latency]);
+    fprintf(f, "dsu_enabled = %d\ndsu_host = %s\ndsu_port = %d\n", g_settings.dsu_enabled, g_settings.dsu_host, g_settings.dsu_port);
+    fprintf(f, "recommended_pending = %d\n", g_settings.recommended_pending);
     fclose(f);
 }

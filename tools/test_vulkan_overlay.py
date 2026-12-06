@@ -39,8 +39,11 @@ harness = r'''
 #define VK_CHECK(x) do { VkResult r_ = (x); assert(r_ == VK_SUCCESS); } while (0)
 static struct { VkDevice dev; uint32_t qfam; VkFormat sc_format; VkExtent2D sc_extent; VkImageView sc_views[8]; } g_vk = {
     (VkDevice)0x10, 0, VK_FORMAT_B8G8R8A8_UNORM, {1280, 800}, {(VkImageView)0x100, (VkImageView)0x101}};
-typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary; uint64_t id; } Frame;
+typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, presenter, ui_drawn; uint64_t id; } Frame;
 static Frame cur_frame;
+static void *presenter;  // (device.c's presenter pointer: the overlay block only reads it while cur_frame.presenter)
+static VkImageView presenter_ui_view(const void *p) { (void)p; return g_vk.sc_views[0]; }
+static VkImageView presenter_picture_view(const void *p) { (void)p; return g_vk.sc_views[1]; }
 static int slot;
 static bool recorder_on;
 static uint64_t pending = 1, completed, waited_for;
@@ -120,6 +123,8 @@ static void frame_begin(void) {  // (vk_frame_begin)
     cur_frame.ok = true;
     cur_frame.id++;
     cur_frame.secondary = false;
+    cur_frame.presenter = false;
+    cur_frame.ui_drawn = false;
     cur_frame.image = (uint32_t)(cur_frame.id & 1);
 }
 static void frame_end(void) { pending++; cur_frame.ok = false; }  // (vk_frame_end: the window submission)

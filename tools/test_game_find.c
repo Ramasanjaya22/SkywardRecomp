@@ -255,6 +255,14 @@ int main(int argc, char **argv) {
         CHECK(strstr(text, "no game data"), "F: package without data:\n%s", text);
     }
 
+    // X: decrypted packages (.dnsp) and cartridge images (.dxci) are packages too (issue #36), found like a .nsp / .xci
+    path_of(p, sizeof p, "X_dnsp", "game.dnsp"); pfs0(p, BASE, 4, 0);
+    path_of(p, sizeof p, "X_dnsp", ""); find(p, &g);
+    CHECK(ends_with(g.nsp, "/X_dnsp/game.dnsp"), "X: picked '%s'", g.nsp);
+    path_of(p, sizeof p, "X_dxci", "game.dxci"); xci(p, 0);
+    path_of(p, sizeof p, "X_dxci", ""); find(p, &g);
+    CHECK(ends_with(g.nsp, "/X_dxci/game.dxci"), "X2: picked '%s'", g.nsp);
+
     // G: empty folder, and a folder of unrelated files only
     path_of(p, sizeof p, "G_empty", ""); mkdirs(p); find(p, &g);
     CHECK(!g.nsp[0] && !g.exefs[0] && !g.romfs[0] && !g.unusable, "G: empty folder finds nothing");

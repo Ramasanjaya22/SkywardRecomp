@@ -1,6 +1,7 @@
 #include <sys/mman.h>
 #include "paths.h"
 #include "settings.h"
+#include "gpu_caps.h"  // the upscaler this OS runs (gpu_caps_selected_*), one owner with the menu
 #include "ui/menu.h"
 // Metal renderer for the NVN layer: window, textures, command execution, presentation.
 #include <sys/stat.h>
@@ -846,6 +847,9 @@ static const char *present_src =
 
 void backend_init(void) {
     while (!atomic_load(&ui_ready)) usleep(1000);
+    // The stored upscaler may have been saved on another OS; the gate's answer is what this backend runs, and one log
+    // line says so (settings load usually wrote it already; the guard keeps it to one).
+    settings_log_upscaler_clamp();
     queue = [dev newCommandQueue];
     extern int metalfx_temporal_probe(void);  // (SKY-29: the log line says whether this GPU has the temporal scaler)
     metalfx_temporal_probe();
@@ -964,7 +968,7 @@ static NSUInteger g_fx_iw, g_fx_ih, g_fx_ow, g_fx_oh;
 static MTLPixelFormat g_fx_fmt;
 static id<MTLTexture> metalfx_upscale(id<MTLCommandBuffer> cb, id<MTLTexture> in, float fx, float fy, double ow_d, double oh_d) {
     (void)cb;
-    if (g_settings.upscaler != UPSCALE_METALFX) return nil;
+    if (!gpu_caps_selected_is(GPU_ENGINE_METALFX)) return nil;
     static int supported = -1;
     if (supported < 0) {
         supported = [MTLFXSpatialScalerDescriptor supportsDevice:dev] ? 1 : 0;

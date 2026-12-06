@@ -34,6 +34,9 @@ FROZEN_KEYS = (
     "cheat_stamina", "cheat_invincible", "cheat_skyward_strike", "cheat_hit_range",
     "cheat_moonjump", "cheat_loftwing", "cheat_beetle",
     "cheat_move_speed", "cheat_run_speed", "cheat_game_speed",
+    "texpack", "texpack_max",
+    "framegen", "latency",
+    "dsu_enabled", "dsu_host", "dsu_port",
 )
 
 # Saved strings per key, in write order. Table names are C tables in
@@ -42,7 +45,7 @@ FROZEN_KEYS = (
 FROZEN_VALUES = {
     "aspect": ("original", "unlocked"),
     "fps": ("unlocked", "auto"),
-    "upscaler": ("auto", "metalfx", "fsr1", "bilinear"),
+    "upscaler": ("auto", "metalfx", "fsr1", "bilinear", "fsr_aa"),
     "antialias": ("smaa", "off"),
     "shadows": ("high", "default"),
     "ambient_occlusion": ("high", "off", "switch"),
@@ -58,11 +61,14 @@ FROZEN_VALUES = {
     "letters": ("off", "explored", "map"),
     "k_enemy_colour_keys": ("off", "seed", "load"),
     "k_screen_filter_keys": ("off", "grayscale", "vivid", "civer"),
+    # Frame generation: Off and Auto are names, 2..8 are written as numbers (pinned by the round-trip test).
+    "framegen": ("off", "auto"),
+    "k_latency_keys": ("off", "anti_lag", "reflex"),
 }
 
 TABLES = frozenset((
     "g_language_codes", "k_enemy_colour_keys", "k_screen_filter_keys",
-    "prompts", "letters",
+    "k_latency_keys", "prompts", "letters",
 ))
 
 # The loader maps any other value to these; they never appear in a

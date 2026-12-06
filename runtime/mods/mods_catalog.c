@@ -181,8 +181,26 @@ bool mods_catalog_fetch(ModsCatalog *c, const char *root, char *err, size_t err_
     return true;
 }
 
-// ---------------------------------------------------------------- one mod's file (install only)
-bool mods_catalog_resolve_parts(int id, ModsParts *out, char *first_name, size_t first_size, char *err,
+// ---------------------------------------------------------------- Linkle (pinned files)
+const ModsLinkleMod mods_linkle[MODS_LINKLE_N] = {
+    {646616, "Linkle of the Sky", "Natalie_Inkwell", "Linkle's model in place of Link's",
+     {{"V2 feminine", 1699895},
+      {"Hyrule Warriors", 1729175}},
+     2, NULL, NULL, 0},
+    {636393, "Female Protagonist Dialogue Mod", "Natalie_Inkwell", "Dialogue that speaks of the hero as a girl",
+     {{NULL, 1627523}}, 1, NULL, NULL, 0},
+    // The GameBanana file is only an empty folder; the voice bank is the mod page's Google Drive file.
+    {676564, "RayStormThunder's Female Voice Mod", "Natalie_Inkwell", "A female voice for the hero (2 GB download)",
+     {{NULL, 1699452}}, 1,
+     "https://drive.usercontent.google.com/download?id=1Jzcaw6g-FQdIjQz5YQWnmsIYjAZHwikH&export=download&confirm=t",
+     "romfs/Sound/WZSound.brsar", 2077238528ull},
+};
+
+// Resolve one mod's downloadable file set. `want_file_id` pins one file (a mod with several, like a model with
+// variants); 0 keeps the old rule, the newest complete set wins. A multi-part rar arrives as one entry per part,
+// in part order. `first_name` receives the first part's file name (what the unpacker opens). Reuses the same parser
+// as the list. On failure err is a plain reason.
+bool mods_catalog_resolve_parts(int id, int want_file_id, ModsParts *out, char *first_name, size_t first_size, char *err,
                                 size_t err_size) {
     if (err && err_size) err[0] = 0;
     if (!out || !first_name || !first_size) return false;
@@ -259,6 +277,7 @@ bool mods_catalog_resolve_parts(int id, ModsParts *out, char *first_name, size_t
                 if (c[k].ts > ts) ts = c[k].ts;
             }
         if (count != maxp) continue;  // a part is missing or duplicated: not installable
+        if (want_file_id && c[i].file_id != want_file_id) continue;  // the player picked one file of the mod
         if (best_head < 0 || ts >= best_ts) best_head = i, best_ts = ts;
     }
     if (best_head < 0) {

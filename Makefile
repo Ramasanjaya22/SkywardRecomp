@@ -75,9 +75,23 @@ GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/mods/*.c) $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) \
             runtime/platform/$(PLATFORM).c
+# ReShade FX (third_party/reshade_fx, BSD-3-Clause): the vendored parser, preprocessor and SPIR-V generator has its own
+# source list and object path, so the runtime's globs stay as they are. Vulkan platforms only: the pass that will use it
+# is Vulkan, and Metal has no path. It includes <spirv.hpp> the way Vulkan-Headers lays it out (spirv/unified1).
+FX_HDRS  := $(wildcard third_party/reshade_fx/source/*.hpp) third_party/reshade_fx/source/effect_symbol_table_intrinsics.inl
+ifeq ($(PLATFORM),macos)
+FX_SRC   :=
+else
+FX_SRC   := $(wildcard third_party/reshade_fx/source/*.cpp)
+# (SH_DENYWR for _fsopen/_wfsopen: the vendored Windows branches include no <share.h>, which MinGW needs, so include it
+# first as Longshot's build does; the rest is Vulkan-Headers' spirv/unified1 layout for <spirv.hpp>)
+FX_FLAGS := -I$(if $(filter windows,$(PLATFORM)),$(if $(findstring CLANGARM64,$(MSYSTEM)),/clangarm64,/ucrt64),/usr)/include/spirv/unified1 \
+            $(if $(filter windows,$(PLATFORM)),-include share.h)
+endif
+FX_OBJ   := $(patsubst third_party/%.cpp,$(B)/third_party/%.o,$(FX_SRC))
 RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/mods/*.h) \
             $(wildcard runtime/nvn/*.h) $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
-            $(wildcard runtime/ui/*.h) runtime/hle/ss_cheats.h
+            $(wildcard runtime/nvn/vulkan/reshade/*.h) $(wildcard runtime/ui/*.h) runtime/hle/ss_cheats.h $(FX_HDRS)
 UI_SRC   := $(wildcard runtime/ui/*.mm)
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
@@ -113,7 +127,8 @@ SHADERC  ?= $(shell pkg-config --libs shaderc 2>/dev/null || echo -lshaderc)
 # -rdynamic: crash backtraces name host functions (runtime/platform/linux.c)
 LDFLAGS  := -fuse-ld=lld -rdynamic $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
             -lvulkan $(SHADERC) -lpthread -ldl -lm -lz -lcurl -larchive
-BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
+# (the globs do not recurse: the ported ReShade runtime has its own subdirectory)
+BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp) $(wildcard runtime/nvn/vulkan/reshade/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
@@ -130,7 +145,7 @@ GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 LDFLAGS  := -fuse-ld=lld $(if $(filter aarch64,$(ARCH)),-stdlib=libc++) -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
             -lvulkan-1 -lws2_32 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lz -larchive -lwinhttp -lwinpthread \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows -Wl$(comma)--strip-debug)  # release: no console window (log -> skywardrecomp.log + skywardrecomp-backup-*.log), no debug info
-BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
+BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp) $(wildcard runtime/nvn/vulkan/reshade/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 # The icon resource is skipped on ARM64: the x64 windres has no aarch64 COFF target, and skipping keeps cross and
 # native builds identical (the icon is cosmetic).
@@ -179,7 +194,8 @@ RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(PATHMAP)
 # NVIDIA DLSS (SKY-28): export LARECOMP_NGX_SDK=<folder with include/ and lib/nvsdk_ngx_s.lib> to compile the engine
-# in and link NVIDIA's static loader (never committed: NVIDIA's license). Unset: dlss.c's stubs, nothing extra links.
+# in and link NVIDIA's static loader (never committed: NVIDIA's license). The same folder holds Frame Generation's runtime
+# (nvngx_dlssg.dll; tools/fetch_ngx.sh), copied beside the exe with DLSS's by `make dist` below. Unset: dlss.c's stubs.
 ifeq ($(PLATFORM),windows)
 NGX_SDK ?= $(LARECOMP_NGX_SDK)
 ifneq ($(NGX_SDK),)
@@ -208,6 +224,9 @@ endif
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(PATHMAP) \
             $(if $(and $(filter windows,$(PLATFORM)),$(filter aarch64,$(ARCH))),-stdlib=libc++)
 $(B)/rt/nvn/vulkan/ngx_msvc_rt.o: CXXFLAGS += $(NGX_CXX)  # (empty without LARECOMP_NGX_SDK)
+# The ported ReShade runtime includes the vendored parser's headers by name (effect_module.hpp, ...): its source folder
+# is on the include path for these objects only.
+$(B)/rt/nvn/vulkan/reshade/%.o: CXXFLAGS += -Ithird_party/reshade_fx/source
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) tools-venv
 
@@ -278,6 +297,12 @@ $(B)/rt/%.o: runtime/%.cpp $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(OSFLAGS) -c $< -o $@
 
+# Vendored ReShade FX: its own tree and object path ($(B)/third_party/), separate from $(B)/rt/. Its warnings are
+# upstream's: report them, never edit third_party/reshade_fx (PROVENANCE.md).
+$(B)/third_party/%.o: third_party/%.cpp $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(OSFLAGS) $(FX_FLAGS) -c $< -o $@
+
 $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -fobjc-arc -c $< -o $@
@@ -285,7 +310,7 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(NGX_EXTRA_DEPS)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(FX_OBJ) $(NGX_EXTRA_DEPS)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@
@@ -386,9 +411,14 @@ dist:
 	cp third_party/fonts/Baloo2/OFL.txt "$(DIST)/Baloo2-OFL.txt"
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
+	cp third_party/fonts/MaterialDesignIcons/materialdesignicons-subset.ttf "$(DIST)/MaterialDesignIcons-subset.ttf"  # (launcher icons, Pictogrammers Free License)
+	cp third_party/fonts/MaterialDesignIcons/LICENSE "$(DIST)/MaterialDesignIcons-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
-	# NVIDIA DLSS (tools/fetch_ngx.sh): its runtime next to the exe, where dlss.c looks, with NVIDIA's license
-	$(if $(NGX_SDK),cp "$(NGX_SDK)/nvngx_dlss.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
+	# NVIDIA DLSS and Frame Generation (tools/fetch_ngx.sh): their runtimes next to the exe, where dlss.c looks, with
+	# NVIDIA's license. Without LARECOMP_NGX_SDK the zip has no DLSS at all: say so, not only when a player misses it.
+	@$(if $(filter-out aarch64,$(ARCH)),$(if $(NGX_SDK),,echo "WARNING: LARECOMP_NGX_SDK is not set: this build ships no NVIDIA DLSS / DLSS Frame Generation (run tools/fetch_ngx.sh build/ngx-sdk, then make dist LARECOMP_NGX_SDK=$$PWD/build/ngx-sdk)"))
+	$(if $(NGX_SDK),[ -f "$(NGX_SDK)/nvngx_dlssg.dll" ] || { echo "LARECOMP_NGX_SDK=$(NGX_SDK) has no nvngx_dlssg.dll (DLSS Frame Generation): re-run tools/fetch_ngx.sh $(NGX_SDK)"; exit 1; }; \
+	    cp "$(NGX_SDK)/nvngx_dlss.dll" "$(NGX_SDK)/nvngx_dlssg.dll" "$(DIST)/" && cp "$(NGX_SDK)/LICENSE.txt" "$(DIST)/NVIDIA-DLSS-LICENSE.txt")
 	# AMD FSR 3.1 / 4 (tools/fetch_fsr.sh; AMD ships x64 DLLs only): its signed DLLs next to the exe, where fsr.c looks
 	$(if $(filter aarch64,$(ARCH)),,$(if $(wildcard build/amd_fidelityfx_loader_vk.dll),cp build/amd_fidelityfx_loader_vk.dll build/amd_fidelityfx_upscaler_vk.dll build/AMD-FidelityFX-LICENSE.md "$(DIST)/"))
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
@@ -441,12 +471,12 @@ gen-helper: build/rando-venv/.ok build/rando-venv/.gen-ok
 
 # The game package extractor, the same way (tools/skywardextract.spec): build/helper/skywardextract/, shipped as
 # skywardextract/ next to the exe. The start screen's setup runs it on a picked .nsp (runtime/ui/launcher.mm,
-# extract_nsp). Needs the cryptography package in the venv.
+# extract_nsp). Needs the cryptography package in the venv. Not patched with pe_no_cfg.py (#40): only the
+# generator runs unicorn; the extractor exe stays as PyInstaller wrote it.
 extract-helper: build/rando-venv/.ok build/rando-venv/.extract-ok
 	$(if $(filter windows,$(PLATFORM)),USERPROFILE="$$(cygpath -w ~ 2>/dev/null || echo $$HOME)") \
 	$(RANDO_VPY) -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller \
 	    tools/skywardextract.spec
-	$(if $(filter windows,$(PLATFORM)),$(RANDO_VPY) tools/pe_no_cfg.py build/helper/skywardextract/skywardextract.exe)
 	@du -sh build/helper/skywardextract
 
 build/rando-venv/.extract-ok: build/rando-venv/.ok

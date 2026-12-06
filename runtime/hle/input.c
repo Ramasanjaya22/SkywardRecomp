@@ -17,6 +17,7 @@
 #include "../stick.h"
 #include "../motion.h"
 #include "sixaxis_motion.h"
+#include "../dsu.h"
 #include "../input_bind.h"
 #include "zr_tap.h"
 #include "mouse_sword.h"
@@ -35,6 +36,7 @@ char g_window_shot_request[256];  // the input script's shot step: the next fram
 static _Atomic uint64_t key_buttons, pad_buttons;
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
 static void gyro_poll(void);  // (SKY-64, defined below recompute_pad)
+static void dsu_flick_poll(void);  // (issue #48, defined below gyro_poll)
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
@@ -243,6 +245,7 @@ static void recompute_pad(void) {
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;
     pad_buttons = b;
+    dsu_flick_poll();  // (before the early return: a DSU server works with no controller plugged in)
     if (!pad || host_test) { pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0; return; }
     int32_t lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
     int32_t ly = -(int32_t)SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
@@ -285,6 +288,23 @@ static void gyro_poll(void) {
     atomic_store(&gyro_fx, fx);
     atomic_store(&gyro_fy, fy);
     atomic_store(&gyro_flick_until, SDL_GetTicks() + MS_FLICK_MS);
+}
+
+// DSU (runtime/dsu.c, issue #48): a DSU server's gyro makes the same flick as the pad's own gyro. The pad's gyro wins when
+// it is in use; Motion controls must be on (the flick is read only then).
+static void dsu_flick_poll(void) {
+    const uint64_t now = SDL_GetTicks();
+    dsu_poll(now);
+    if (gyro.sensor || !g_settings.motion_controls) return;
+    double pitch, yaw;
+    if (!dsu_motion(&pitch, &yaw, now)) return;
+    int dir = motion_swing_dir(pitch, yaw, 150.0 * g_settings.motion_sens / 100.0);
+    if (!dir) return;
+    int32_t fx, fy;
+    motion_dir_vec(dir, &fx, &fy);
+    atomic_store(&gyro_fx, fx);
+    atomic_store(&gyro_fy, fy);
+    atomic_store(&gyro_flick_until, now + MS_FLICK_MS);
 }
 
 // "Calibrate motion": the gyro's resting values, averaged over ~0.25 s of samples (SDL's rad/s, the unit the bias is
