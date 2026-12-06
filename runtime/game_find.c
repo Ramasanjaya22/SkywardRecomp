@@ -37,6 +37,10 @@ static int has_ext(const char *name, const char *ext) {
     return n > e && ieq(name + n - e, ext);
 }
 
+// The package formats: .nsp / .dnsp (PFS0; .dnsp is decrypted, so it needs no prod.keys) and .xci / .dxci (cartridge images).
+static int is_xci_ext(const char *name) { return has_ext(name, ".xci") || has_ext(name, ".dxci"); }
+static int is_package_ext(const char *name) { return has_ext(name, ".nsp") || has_ext(name, ".dnsp") || is_xci_ext(name); }
+
 static int is_dir(const char *p) {
     struct stat st;
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
@@ -70,7 +74,7 @@ static int hex_run(const char *s, size_t n) {
 // is checked here, and the game it holds is confirmed when it is opened for extraction.
 int game_nsp_classify(const char *path, char *why, size_t why_size) {
 #define BAD(...) do { snprintf(why, why_size, __VA_ARGS__); fclose(f); return GAME_NSP_BAD; } while (0)
-    if (has_ext(path, ".xci")) {
+    if (is_xci_ext(path)) {
         FILE *f = fopen(path, "rb");
         if (!f) { snprintf(why, why_size, "can't be opened (permissions, or the file is in use)"); return GAME_NSP_BAD; }
         unsigned char h[4];
@@ -218,7 +222,7 @@ static void walk(Walk *w, const char *dir, int depth) {
         if (n[0] == '.') continue;
         snprintf(p, sizeof p, "%s/%s", dir, n);
         g->files++;
-        if (has_ext(n, ".nsp") || has_ext(n, ".xci")) {
+        if (is_package_ext(n)) {
             if (!is_file(p)) continue;
             g->nsp_seen++;
             char why[200];
@@ -289,7 +293,7 @@ static void find_in(const char *dir, GameFindExefsCheck check, GameFind *g) {
     Walk *w = (Walk *)calloc(1, sizeof *w);
     if (!w) return;
     w->g = g;
-    if (is_file(dir) && (has_ext(dir, ".nsp") || has_ext(dir, ".xci"))) {  // (the package itself was picked)
+    if (is_file(dir) && is_package_ext(dir)) {  // (the package itself was picked)
         char why[200];
         g->nsp_seen = 1;
         int k = game_nsp_classify(dir, why, sizeof why);
