@@ -1462,6 +1462,15 @@ static int content_extent(int e, bool scalable, float sc, float al) {
 }
 
 static bool heap_whole_userptr(void);
+static NvnTexture *linear_rt_dirty[8];
+static int n_linear_rt_dirty;
+
+static void linear_rt_note(NvnTexture *t) {
+    for (int i = 0; i < n_linear_rt_dirty; i++)
+        if (linear_rt_dirty[i] == t) return;
+    if (n_linear_rt_dirty < 8) linear_rt_dirty[n_linear_rt_dirty++] = t;
+}
+
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
@@ -1520,6 +1529,7 @@ static void begin_pass(void) {
         pass_color[i] = VK_FORMAT_UNDEFINED;
         if (!t) continue;
         renderer_mark_gpu_owned(t);
+        if ((t->flags & 0x10) && t->addr >= HEAP_BASE && t->width == 256 && t->height == 144) linear_rt_note(t);
         VkImageView v = vk_view(t, &st.rt.cview[i], st.rt.has_cview[i], true, TEXTYPE_2D);
         TexBackend *b = t->backend;
         if (!v) continue;
@@ -5416,6 +5426,7 @@ void vk_exec_reset(void) {
     if (vc_page_gpu) memset(vc_page_gpu, 0, HEAP_MAX / VC_PAGE);
     vc_epoch++;
     snap_reset();  // (overlap: the storage copies' ring follows the heap, decided again once it is set up)
+    n_linear_rt_dirty = 0;
     st_defaults();
 }
 
@@ -6486,7 +6497,10 @@ static void draw_(CmdRec *r, bool indexed) {
     if (ss_need(SS_FF, ss.ff == ff)) { ss.ff = ff; rec_CmdSetFrontFace(cb, ff); }
     VkPrimitiveTopology tp = native ? topo : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     if (ss_need(SS_TOPO, ss.topo == tp)) { ss.topo = tp; rec_CmdSetPrimitiveTopology(cb, tp); }
-    VkBool32 pre = st.prim_restart && native && (mode == 3 || mode == 5);
+    bool list_mode = mode == 0 || mode == 1 || mode == 4;
+    bool hw_list_restart = g_vk.list_restart && (!indexed || (uint32_t)r->x[1] == 0 ||
+        ((uint32_t)r->x[1] == 1 ? (st.restart_index & 0xFFFFu) == 0xFFFFu : st.restart_index == 0xFFFFFFFFu));
+    VkBool32 pre = st.prim_restart && native && (mode == 3 || mode == 5 || (list_mode && hw_list_restart));
     if (ss_need(SS_PRE, ss.pre == pre)) { ss.pre = pre; rec_CmdSetPrimitiveRestartEnable(cb, pre); }
     {
         float f[3] = {0, 0, 0};
@@ -6665,13 +6679,44 @@ static void draw_(CmdRec *r, bool indexed) {
         if (native && itype != 0) {
             uint32_t isz = itype == 1 ? 2 : 4;
             itype_vk = itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-            icount = count;
-            if (iaddr % isz == 0 && guest_direct(1, iaddr, (uint64_t)count * isz, &ib.buf, &ib.off)) {
-                scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
+            if (st.prim_restart && list_mode && !hw_list_restart) {
+                // Fallback when VK_EXT_primitive_topology_list_restart is absent or restart_index is custom:
+                // strip restart indices and any trailing incomplete primitive before each restart.
+                uint32_t step = mode == 4 ? 3 : mode == 1 ? 2 : 1;
+                ib = vk_transient((uint64_t)count * isz + 4, 4);
+                uint32_t n = 0, k = 0;
+                if (isz == 2) {
+                    const uint16_t *s = src;
+                    uint16_t *w = ib.ptr, rst = (uint16_t)restart;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint16_t v = s[i];
+                        if (v == rst) { n -= k; k = 0; continue; }
+                        w[n++] = v;
+                        if (++k == step) k = 0;
+                        if (v > max_index) max_index = v;
+                    }
+                } else {
+                    const uint32_t *s = src;
+                    uint32_t *w = ib.ptr;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint32_t v = s[i];
+                        if (v == restart) { n -= k; k = 0; continue; }
+                        w[n++] = v;
+                        if (++k == step) k = 0;
+                        if (v > max_index) max_index = v;
+                    }
+                }
+                n -= k;
+                icount = n;
             } else {
-                ib = vk_transient_copy(src, (uint64_t)count * isz + 4, 4);
-                if (isz == 2) { const uint16_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != (uint16_t)restart) max_index = s[i]; }
-                else { const uint32_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != restart) max_index = s[i]; }
+                icount = count;
+                if (iaddr % isz == 0 && guest_direct(1, iaddr, (uint64_t)count * isz, &ib.buf, &ib.off)) {
+                    scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
+                } else {
+                    ib = vk_transient_copy(src, (uint64_t)count * isz + 4, 4);
+                    if (isz == 2) { const uint16_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != (uint16_t)restart) max_index = s[i]; }
+                    else { const uint32_t *s = src; for (uint32_t i = 0; i < count; i++) if (s[i] > max_index && s[i] != restart) max_index = s[i]; }
+                }
             }
         } else if (native) {  // 8-bit indices: widen to 16
             ib = vk_transient((uint64_t)count * 2 + 4, 4);
@@ -6846,6 +6891,55 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
                            .imageOffset = {rg[0], rg[1], array ? 0 : rg[2]},
                            .imageExtent = {(uint32_t)rg[3], (uint32_t)rg[4], array ? 1 : nz}};
     rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+}
+
+static void linear_rt_sync(void) {
+    if (!n_linear_rt_dirty) return;
+    for (int i = 0; i < n_linear_rt_dirty; i++) {
+        NvnTexture *t = linear_rt_dirty[i];
+        if (!nvn_texture_known(t) || !t->addr || t->addr < HEAP_BASE) continue;
+        TexBackend *b = t->backend;
+        const FormatInfo *fi = nvn_format_info(t->format);
+        if (!b || !b->image || !fi || fi->bpb != 4) continue;
+        vk_end_pass();
+        float tsx, tsy;
+        renderer_texture_scale(t, &tsx, &tsy);
+        VkCommandBuffer cb = vk_cmd();
+        vk_full_barrier(cb);
+        VkImage srcimg = b->image;
+        VmaAllocation small_mem = NULL;
+        if ((tsx != 1 || tsy != 1) && !renderer_format_is_depth(t->format)) {
+            VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = b->format,
+                                    .extent = {t->width, t->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                    .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+            VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &srcimg, &small_mem, NULL));
+            vk_image_init_layout(cb, srcimg, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                              .srcOffsets = {{0, 0, 0}, {(int32_t)lroundf(t->width * tsx), (int32_t)lroundf(t->height * tsy), 1}},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {(int32_t)t->width, (int32_t)t->height, 1}}};
+            rec_CmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, srcimg, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+            vk_full_barrier(cb);
+        }
+        uint64_t row = (uint64_t)t->width * 4;
+        uint64_t total = row * t->height;
+        VkSpan out = vk_readback(total);
+        VkBufferImageCopy c = {.bufferOffset = out.off, .bufferRowLength = t->width, .bufferImageHeight = t->height,
+                               .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                               .imageExtent = {t->width, t->height, 1}};
+        rec_CmdCopyImageToBuffer(cb, srcimg, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+        wait_why = "linear RT readback";
+        renderer_flush();
+        uint64_t stride = t->stride ? t->stride : row;
+        if (stride == row) {
+            memcpy((void *)(uintptr_t)t->addr, out.ptr, total);
+        } else {
+            for (uint32_t y = 0; y < t->height; y++)
+                memcpy((uint8_t *)(uintptr_t)t->addr + y * stride, (const uint8_t *)out.ptr + y * row, row);
+        }
+        if (small_mem) vmaDestroyImage(g_vk.vma, srcimg, small_mem);
+    }
+    n_linear_rt_dirty = 0;
 }
 
 static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
@@ -8362,6 +8456,7 @@ static void exec_list(uint64_t handle, int depth) {
             guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
             break;
         case CMD_FENCE_SYNC: {
+            linear_rt_sync();
             static int fence_flush = -1;
             if (fence_flush < 0) fence_flush = getenv("LARECOMP_FENCE_FLUSH") ? 1 : 0;
             if (fence_flush) renderer_flush();

@@ -43,6 +43,8 @@ Settings g_settings = {
     .stick_center = {0, 0, 0, 0},
     .motion_controls = false,
     .motion_sens = 100,
+    .gyro_aim = true,
+    .gyro_sens = 1.0f,
     .motion_bias = {0, 0, 0},
     .reverb = true,
     .movie_audio = true,
@@ -213,7 +215,7 @@ void settings_reset_controls(void) {  // (what the player measured - stick centr
     s->bg_input = d->bg_input, s->dpad_move = d->dpad_move, s->free_cam = d->free_cam;
     s->free_cam_sens = d->free_cam_sens, s->lstick_deadzone = d->lstick_deadzone, s->rstick_deadzone = d->rstick_deadzone;
     s->stick_outer_range = d->stick_outer_range, s->menu_confirm = d->menu_confirm, s->move_360 = d->move_360;
-    s->motion_controls = d->motion_controls, s->motion_sens = d->motion_sens, s->prompts = d->prompts;
+    s->motion_controls = d->motion_controls, s->motion_sens = d->motion_sens, s->gyro_aim = d->gyro_aim, s->gyro_sens = d->gyro_sens, s->prompts = d->prompts;
     s->mouse_camera = d->mouse_camera, s->mouse_combat = d->mouse_combat, s->mouse_deadzone = d->mouse_deadzone;
     s->mouse_diag_snap = d->mouse_diag_snap, s->mouse_rmb_bash = d->mouse_rmb_bash, s->mouse_sens = d->mouse_sens;
     s->rumble = d->rumble, s->rumble_strength = d->rumble_strength, s->zr_attack = d->zr_attack;
@@ -347,6 +349,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
         else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
+        else if (!strcmp(key, "gyro_aim")) g_settings.gyro_aim = atoi(val) != 0;
+        else if (!strcmp(key, "gyro_sens")) g_settings.gyro_sens = (float)atof(val);
         else if (!strcmp(key, "motion_bias"))
             sscanf(val, "%f,%f,%f", &g_settings.motion_bias[0], &g_settings.motion_bias[1], &g_settings.motion_bias[2]);
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
@@ -454,6 +458,9 @@ void settings_load(void) {
     }
     if (g_settings.motion_sens < 50) g_settings.motion_sens = 50;
     if (g_settings.motion_sens > 300) g_settings.motion_sens = 300;
+    if (!isfinite(g_settings.gyro_sens)) g_settings.gyro_sens = 1.0f;
+    if (g_settings.gyro_sens < 0.1f) g_settings.gyro_sens = 0.1f;
+    if (g_settings.gyro_sens > 2.0f) g_settings.gyro_sens = 2.0f;
     for (int i = 0; i < 3; i++)
         if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
@@ -508,7 +515,7 @@ void settings_save(void) {
     fprintf(f, "stick_outer_range = %.2f\n", g_settings.stick_outer_range);
     fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
             g_settings.stick_center[2], g_settings.stick_center[3]);
-    fprintf(f, "motion_controls = %d\nmotion_sens = %d\n", g_settings.motion_controls, g_settings.motion_sens);
+    fprintf(f, "motion_controls = %d\nmotion_sens = %d\ngyro_aim = %d\ngyro_sens = %.2f\n", g_settings.motion_controls, g_settings.motion_sens, g_settings.gyro_aim, g_settings.gyro_sens);
     fprintf(f, "motion_bias = %.4f,%.4f,%.4f\n", g_settings.motion_bias[0], g_settings.motion_bias[1], g_settings.motion_bias[2]);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);

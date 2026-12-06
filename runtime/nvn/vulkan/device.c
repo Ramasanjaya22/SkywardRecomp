@@ -425,6 +425,9 @@ static void create_device(void) {
     bool coop_ext = has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     if (coop_ext) ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
 #endif
+#ifdef VK_EXT_primitive_topology_list_restart
+    bool list_restart_ext = has_ext(ep, ne, VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME);
+#endif
 #ifdef __linux__
     // the guest heap as driver memory mapped at HEAP_BASE (exec.c backend_guest_heap_prepare)
     g_vk.dmabuf = has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
@@ -473,7 +476,16 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
+#ifdef VK_EXT_primitive_topology_list_restart
+    VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT have_lr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT};
+    if (list_restart_ext) have_lr.pNext = have.pNext, have.pNext = &have_lr;
+#endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+#ifdef VK_EXT_primitive_topology_list_restart
+    g_vk.list_restart = list_restart_ext && have_lr.primitiveTopologyListRestart;
+    if (g_vk.list_restart) ext[n_ext++] = VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME;
+#endif
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
     g_vk.fifo_latest = fifo_latest_ext && have_fifo.presentModeFifoLatestReady;
     if (g_vk.fifo_latest)
@@ -531,15 +543,19 @@ static void create_device(void) {
                  !vids_ext ? "no VK_EXT_vertex_input_dynamic_state" : "vertexInputDynamicState not supported");
     }
 #ifdef VK_EXT_graphics_pipeline_library
-    {   // LARECOMP_VK_GPL_PROBE=1: library builds timed after shader preparation (exec.c gpl_probe); nothing else uses it
+    // Enable GPL when supported (without running the probe unless asked): Mesa RADV 26.3.x leaves its internal
+    // ps_epilogs table NULL without it and segfaults in radv_CmdDrawIndexed on discard + gl_FragDepth + partial writeMask.
+    bool enable_gpl = gpl_ext && have_gpl.graphicsPipelineLibrary;
+    {   // LARECOMP_VK_GPL_PROBE=1: library builds timed after shader preparation (exec.c gpl_probe)
         const char *e = getenv("LARECOMP_VK_GPL_PROBE");
         if (e && atoi(e)) {
-            g_vk.gpl_probe = gpl_ext && have_gpl.graphicsPipelineLibrary;
-            if (g_vk.gpl_probe) {
-                ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
-                ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
-            } else LOG("[gpl] probe: the driver has no graphics pipeline library; skipped\n");
+            g_vk.gpl_probe = enable_gpl;
+            if (!g_vk.gpl_probe) LOG("[gpl] probe: the driver has no graphics pipeline library; skipped\n");
         }
+    }
+    if (enable_gpl) {
+        ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
+        ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
     }
 #else
     if (getenv("LARECOMP_VK_GPL_PROBE") && atoi(getenv("LARECOMP_VK_GPL_PROBE"))) LOG("[gpl] probe: this build's Vulkan headers have no graphics pipeline library; skipped\n");
@@ -599,6 +615,12 @@ static void create_device(void) {
         .presentModeFifoLatestReady = VK_TRUE};
     if (g_vk.fifo_latest) en_fifo.pNext = f.pNext, f.pNext = &en_fifo;
 #endif
+#ifdef VK_EXT_primitive_topology_list_restart
+    VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT en_lr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT,
+        .primitiveTopologyListRestart = VK_TRUE};
+    if (g_vk.list_restart) en_lr.pNext = f.pNext, f.pNext = &en_lr;
+#endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT en_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE};
     if (g_vk.vids) en_vids.pNext = f.pNext, f.pNext = &en_vids;
@@ -610,7 +632,7 @@ static void create_device(void) {
 #ifdef VK_EXT_graphics_pipeline_library
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT en_gpl = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
-    if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
+    if (enable_gpl) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
 #ifdef VK_KHR_cooperative_matrix
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR en_coop = {
