@@ -14,6 +14,13 @@ app with a Vulkan renderer (Metal on macOS). Derived from [LAS Recomp](https://g
 > You must supply your own legally obtained copy of the game; the build generates C code locally from your files,
 > and that output (`generated/`, `extracted/`, `input/`) is git-ignored and must never be shared.
 
+## Highlights
+
+- **Henriko Magnifico's 4K texture pack** is supported: install the zip you downloaded from the **Textures** page and the
+  game's textures are replaced with the 4K ones (Vulkan renderer; see Texture packs below).
+- His **ReShade presets** run on the game picture, and **NVIDIA DLSS / DLAA** and **AMD FSR 3.1 / 4** are built in.
+- **Keyboard + mouse**, a **mods manager** (including Linkle of the Sky), 21:9 ultrawide and 30 to 120 fps.
+
 ## How to play
 
 You need your own *Skyward Sword HD* **1.0.0 base game** (`01002DA013484000`, `v0`, no update): its `.nsp` or `.xci`
