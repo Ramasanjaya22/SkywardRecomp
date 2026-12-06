@@ -1478,13 +1478,20 @@ void mods_tab_draw(float sc) {
         // Linkle: the mods that make the hero a girl (model, dialogue, voice), one click each or all at once.
         if (ImGui::CollapsingHeader("Linkle - play as a girl##linkle", ImGuiTreeNodeFlags_DefaultOpen)) {
             static int linkle_file = 0;  // the model's variant
-            bool have[MODS_LINKLE_N], busy[MODS_LINKLE_N], all = true;
+            bool have[MODS_LINKLE_N], busy[MODS_LINKLE_N], cur[MODS_LINKLE_N], all = true;
+            int have_file[MODS_LINKLE_N] = {0};  // the enabled install's file id (the model's installed variant)
             for (int k = 0; k < MODS_LINKLE_N; k++) {
                 have[k] = false;
                 for (int i = 0; i < snap.installed_n; i++)
-                    if (snap.installed[i].id == mods_linkle[k].id) have[k] = true;
+                    if (snap.installed[i].id == mods_linkle[k].id) {
+                        have[k] = true;
+                        if (snap.installed[i].enabled && snap.installed[i].file_id) have_file[k] = snap.installed[i].file_id;
+                    }
                 busy[k] = mods_manager_active(mods_linkle[k].id);
-                all = all && (have[k] || busy[k]);
+                // a multi-file mod (the model) is only "in" when the selected variant is the installed one
+                cur[k] = mods_linkle[k].files_n > 1 ? (have[k] && have_file[k] == mods_linkle[k].files[linkle_file].file_id)
+                                                   : have[k];
+                all = all && (cur[k] || busy[k]);
             }
             if (ImGui::BeginTable("##linkle_table", 3,
                                   ImGuiTableFlags_RowBg | ImGuiTableFlags_NoBordersInBody |
@@ -1511,9 +1518,9 @@ void mods_tab_draw(float sc) {
                         }
                     }
                     ImGui::TableNextColumn();
-                    if (have[k]) ImGui::TextColored(PAL_OK_V4, "Installed");
-                    else if (busy[k]) ImGui::TextDisabled("Installing...");
-                    else if (ImGui::Button("Install", ImVec2(96 * sc, 0))) mods_manager_install_linkle(k, linkle_file);
+                    if (busy[k]) ImGui::TextDisabled("Installing...");
+                    else if (cur[k]) ImGui::TextColored(PAL_OK_V4, "Installed");
+                    else if (ImGui::Button(have[k] && L.files_n > 1 ? "Replace" : "Install", ImVec2(96 * sc, 0))) mods_manager_install_linkle(k, linkle_file);
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -1521,7 +1528,7 @@ void mods_tab_draw(float sc) {
             ImGui::BeginDisabled(all);
             if (ImGui::Button("Install all##linkle"))
                 for (int k = 0; k < MODS_LINKLE_N; k++)
-                    if (!have[k] && !busy[k]) mods_manager_install_linkle(k, linkle_file);
+                    if (!cur[k] && !busy[k]) mods_manager_install_linkle(k, linkle_file);
             ImGui::EndDisabled();
             ImGui::Separator();
         }

@@ -562,6 +562,17 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
         if (err && err_size) snprintf(err, err_size, "the mod's install record couldn't be written");
         return false;
     }
+    if (source_id) {  // variants of one mod (the Linkle models) land in separate folders but share romfs paths:
+                      // the fs scan loads only the first enabled, so switch the other copies off
+        ModsInstalledList list = {0};
+        if (mods_installed_load(root, &list)) {
+            for (int i = 0; i < list.n; i++)
+                if (list.items[i].source_id == source_id && strcmp(list.items[i].name, m.name) &&
+                    list.items[i].type == MODS_TYPE_ROMFS && list.items[i].enabled)
+                    mods_install_set_enabled(root, list.items[i].name, false, NULL, 0);
+        }
+        mods_installed_free(&list);
+    }
     return true;
 }
 
