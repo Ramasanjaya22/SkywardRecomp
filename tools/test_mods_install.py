@@ -222,10 +222,12 @@ def main():
         assert all((data / 'textures' / n).exists() for n in updated)
         assert not any((data / 'mods' / ('off_' + big_name) / n).exists() for n in updated)
 
-        # Remove drops the record and the sidecar but keeps the pack's files (moved to off_<name>), never deleting them.
+        # Remove drops the record and the sidecar but keeps the pack's files (moved to cache/removed), never deleting them.
         assert run(exe, 'remove', data, big_name) == (0, 'OK')
         assert not any((data / 'textures' / n).exists() for n in big_names)
-        assert all((data / 'mods' / ('off_' + big_name) / n).exists() for n in updated)
+        assert not (data / 'mods' / ('off_' + big_name)).exists()
+        kept = list((data / 'cache' / 'removed').glob(big_name + '-tex-*'))
+        assert len(kept) == 1 and all((kept[0] / n).exists() for n in updated), kept
         assert not (data / 'mods' / 'manifests' / f'{big_name}.txt').exists()
         assert not (data / 'mods' / 'manifests' / f'{big_name}.files').exists()
 

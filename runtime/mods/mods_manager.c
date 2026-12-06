@@ -9,6 +9,7 @@
 #include "platform.h"
 #include "../reshade_import.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <errno.h>
@@ -161,6 +162,19 @@ static bool unpack_into(Job *j, const char *archive, const char *dst, char *err,
 
 // Every install writes into one staging folder, mods/.staging/<id> (local files: local-<slot>). It is removed on every
 // exit path, so a cancelled or failed install leaves nothing half-built for Installed to list.
+// A catalog download's part file: "<id>-<file>.arc" for a single archive (its format is sniffed, not named), else the
+// server's own name for the part, folder-free. The saved copy under cache/downloads uses the same names.
+static void catalog_part_name(int id, const ModsParts *parts, int i, char *out, size_t n) {
+    if (parts->n == 1) {
+        snprintf(out, n, "%d-%d.arc", id, parts->parts[0].file_id);
+        return;
+    }
+    const char *bs = parts->parts[i].name;
+    for (const char *c = bs; *c; c++)
+        if (*c == '/' || *c == '\\') bs = c + 1;
+    snprintf(out, n, "%s", bs);
+}
+
 static void *install_worker(void *arg) {
     Job *j = (Job *)arg;
     char title[160], url[512], local[1100], raw_path[256], err[256] = {0};
@@ -232,19 +246,30 @@ static void *install_worker(void *arg) {
             ok = mods_catalog_resolve_parts(id, file_id, &parts, first, sizeof first, err, sizeof err);
         }
         mkdir(parts_dir, 0755);
+        // The archive is kept under cache/downloads/mods/<id>-<file>, so an install (or a reinstall) after a removal
+        // needs no second download. A saved copy is used only when every part is there at its full size.
+        char cdir[P];
+        snprintf(cdir, sizeof cdir, "%s/cache/downloads/mods/%d-%d", g.root, id, parts.parts[0].file_id);
+        bool from_cache = ok && id > 0 && parts.n > 0;
+        for (int i = 0; from_cache && i < parts.n; i++) {
+            char name[256], path[P];
+            catalog_part_name(id, &parts, i, name, sizeof name);
+            snprintf(path, sizeof path, "%s/%s", cdir, name);
+            struct stat sb;
+            if (stat(path, &sb) || sb.st_size <= 0 || (parts.parts[i].size && (uint64_t)sb.st_size != parts.parts[i].size))
+                from_cache = false;
+        }
+        if (from_cache) job_status(j, "Using the saved download");
         const char *part_paths[MODS_MAX_PARTS] = {0};
         char parts_buf[MODS_MAX_PARTS][P];
         uint64_t base = 0;
         for (int i = 0; ok && i < parts.n; i++) {
-            const char *bs = parts.parts[i].name;
-            for (const char *c = bs; *c; c++)
-                if (*c == '/' || *c == '\\') bs = c + 1;  // the server's name, folder-free
+            char name[256];
+            catalog_part_name(id, &parts, i, name, sizeof name);  // (the server's name, folder-free)
             char *dst = parts_buf[i];
-            if (parts.n == 1)  // format is sniffed, not named
-                snprintf(dst, P, "%s/%d-%d.arc", parts_dir, id, parts.parts[0].file_id);
-            else
-                snprintf(dst, P, "%s/%s", parts_dir, bs);
+            snprintf(dst, P, "%s/%s", from_cache ? cdir : parts_dir, name);
             part_paths[i] = dst;
+            if (from_cache) continue;
             char st[96];
             if (parts.n > 1) snprintf(st, sizeof st, "Downloading part %d of %d...", i + 1, parts.n);
             else snprintf(st, sizeof st, "Downloading...");
@@ -252,6 +277,23 @@ static void *install_worker(void *arg) {
             PartProg pg = {j, base, parts.size};
             ok = fetch_part(parts.parts[i].url, dst, parts.parts[i].size, &pg, err, sizeof err);
             base += parts.parts[i].size;
+        }
+        // Keep what was downloaded (moved out of the staging folder before it is deleted)
+        bool have_cache = from_cache;
+        if (ok && !from_cache && id > 0 && parts.n > 0) {
+            char dl[P];
+            snprintf(dl, sizeof dl, "%s/cache", g.root), mkdir(dl, 0755);
+            snprintf(dl, sizeof dl, "%s/cache/downloads", g.root), mkdir(dl, 0755);
+            snprintf(dl, sizeof dl, "%s/cache/downloads/mods", g.root), mkdir(dl, 0755);
+            plat_remove_tree(cdir);  // an older copy that didn't match: replaced by this one
+            if (rename(parts_dir, cdir) == 0) {
+                have_cache = true;
+                for (int i = 0; i < parts.n; i++) {
+                    char name[256];
+                    catalog_part_name(id, &parts, i, name, sizeof name);
+                    snprintf(parts_buf[i], P, "%s/%s", cdir, name);
+                }
+            }
         }
         if (ok && parts.n > 1) {
             // A multi-part rar is one archive split across files; libarchive does not follow the volumes, so join
@@ -263,6 +305,7 @@ static void *install_worker(void *arg) {
             snprintf(zip, sizeof zip, "%s", part_paths[0]);
         }
         if (ok) ok = unpack_into(j, zip, extract, err, sizeof err);
+        if (!ok && have_cache) plat_remove_tree(cdir);  // a download that won't unpack is not kept: the next try fetches it
         if (ok) {
             job_status(j, "Installing...");
             ok = install_staged(g.root, extract, title, id, parts.parts[0].file_id, 1, err, sizeof err);
@@ -432,6 +475,14 @@ void mods_manager_request_thumbs(const int *ids, int n) {
     pthread_attr_destroy(&attr);
 }
 
+// Forget which thumbnails were asked for, so the next request fetches them again (the textures went with the device).
+void mods_manager_reset_thumbs(void) {
+    pthread_mutex_lock(&g.lock);
+    g.thumb_n = 0;
+    memset(g.thumb_ids, 0, sizeof g.thumb_ids);
+    pthread_mutex_unlock(&g.lock);
+}
+
 bool mods_manager_thumbs_pending(void) {
     pthread_mutex_lock(&g.lock);
     bool pending = g.thumb_running > 0;
@@ -567,10 +618,48 @@ void mods_manager_toggle(const char *name, bool enabled) {
     pthread_mutex_unlock(&g.lock);
 }
 
-void mods_manager_remove(const char *name) {
+// The saved downloads (cache/downloads): their size, and clearing them. Clearing waits while an install is running,
+// since that install may be moving its archive into the cache.
+static uint64_t tree_bytes(const char *dir, int depth) {
+    DIR *d = depth > 8 ? NULL : opendir(dir);
+    if (!d) return 0;
+    uint64_t total = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char p[1100];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        struct stat sb;
+        if (stat(p, &sb)) continue;
+        total += S_ISDIR(sb.st_mode) ? tree_bytes(p, depth + 1) : (uint64_t)sb.st_size;
+    }
+    closedir(d);
+    return total;
+}
+
+uint64_t mods_download_cache_bytes(const char *root) {
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/cache/downloads", root ? root : ".");
+    return tree_bytes(dir, 0);
+}
+
+bool mods_download_cache_clear(const char *root) {
+    pthread_mutex_lock(&g.lock);
+    bool busy = false;
+    for (int i = 0; i < MODS_UI_MAX_JOBS; i++)
+        if (g.jobs[i].used && !g.jobs[i].finished) busy = true;
+    pthread_mutex_unlock(&g.lock);
+    if (busy) return false;
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/cache/downloads", root ? root : ".");
+    plat_remove_tree(dir);
+    return true;
+}
+
+void mods_manager_remove(const char *name, bool delete_files) {
     if (!g.ready) return;
     char err[256] = {0};
-    bool ok = mods_install_remove(g.root, name, err, sizeof err);
+    bool ok = mods_install_remove(g.root, name, delete_files, err, sizeof err);
     pthread_mutex_lock(&g.lock);
     if (ok) g.s.restart_pending = true, g.s.op.set = false;
     else op_failed(name, MODS_OP_REMOVE, err);
@@ -594,7 +683,7 @@ void mods_manager_retry_op(void) {
     pthread_mutex_unlock(&g.lock);
     if (!op.set) return;
     if (op.action == MODS_OP_ON || op.action == MODS_OP_OFF) mods_manager_toggle(op.name, op.action == MODS_OP_ON);
-    else if (op.action == MODS_OP_REMOVE) mods_manager_remove(op.name);
+    else if (op.action == MODS_OP_REMOVE) mods_manager_remove(op.name, false);  // a retry never deletes files
 }
 
 void mods_manager_dismiss_op(void) {

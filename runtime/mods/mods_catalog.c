@@ -185,11 +185,8 @@ bool mods_catalog_fetch(ModsCatalog *c, const char *root, char *err, size_t err_
 const ModsLinkleMod mods_linkle[MODS_LINKLE_N] = {
     {646616, "Linkle of the Sky", "Natalie_Inkwell", "Linkle's model in place of Link's",
      {{"V2 feminine", 1699895},
-      {"V1 androgynous", 1655891},
-      {"With bun", 1699896},
-      {"With beret", 1622262},
       {"Hyrule Warriors", 1729175}},
-     5, NULL, NULL, 0},
+     2, NULL, NULL, 0},
     {636393, "Female Protagonist Dialogue Mod", "Natalie_Inkwell", "Dialogue that speaks of the hero as a girl",
      {{NULL, 1627523}}, 1, NULL, NULL, 0},
     // The GameBanana file is only an empty folder; the voice bank is the mod page's Google Drive file.

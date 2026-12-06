@@ -82,7 +82,11 @@ bool mods_manager_note_pending(void);               // a finished install the UI
 void mods_manager_request_thumbs(const int *ids, int n);
 bool mods_manager_thumbs_pending(void);
 void mods_manager_toggle(const char *name, bool enabled);
-void mods_manager_remove(const char *name);
+void mods_manager_remove(const char *name, bool delete_files);  // false keeps the files (see mods_install_remove)
+void mods_manager_reset_thumbs(void);  // the next request_thumbs fetches again (after a device change)
+// Saved mod downloads under <root>/cache/downloads: their size, and clearing them (false while an install runs)
+uint64_t mods_download_cache_bytes(const char *root);
+bool mods_download_cache_clear(const char *root);
 void mods_manager_snapshot(ModsSnapshot *out);
 bool mods_manager_busy(void);
 

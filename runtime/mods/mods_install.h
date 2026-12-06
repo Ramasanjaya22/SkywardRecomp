@@ -69,7 +69,10 @@ bool mods_texture_pack_bytes(const char *root, const char *name, uint64_t *disk,
 bool mods_install_from_staging(const char *root, const char *staging, const char *title, int source_id, int file_id,
                                int replace, char *err, size_t err_size);
 bool mods_install_set_enabled(const char *root, const char *name, bool enabled, char *err, size_t err_size);
-bool mods_install_remove(const char *root, const char *name, char *err, size_t err_size);
+// Uninstall. delete_files false (the default everywhere in the UI): the mod's files are kept under <root>/cache/removed
+// so they can be restored by hand, and its downloaded archive stays in cache/downloads. true: the files are deleted from
+// disk, and so is the archive.
+bool mods_install_remove(const char *root, const char *name, bool delete_files, char *err, size_t err_size);
 // Removes what an interrupted install left: staging folders and half-copied <name>.installing folders. Run at startup.
 void mods_install_sweep(const char *root);
 

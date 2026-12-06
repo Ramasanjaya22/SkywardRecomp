@@ -12,6 +12,7 @@
 #include <string.h>
 #include <strings.h>  // strcasecmp (the romfs folder name is matched case-insensitively)
 #include <sys/stat.h>
+#include <time.h>
 
 #define P 1024
 #define MAX_DEPTH 16
@@ -1061,11 +1062,18 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
             snprintf(legacy, sizeof legacy, "%s/mods/%s%s", root, enabled ? "off_" : "", m.name);
             if (is_dir(legacy)) src = legacy;
         }
+        // A record whose folder is gone from disk (in neither place): turning it off changes only the record; turning
+        // it on can't work, so the player is told to install it again.
+        bool no_files = !is_dir(src) && !is_dir(dst);
+        if (no_files && enabled) {
+            if (err && err_size) snprintf(err, err_size, "its files are missing from disk: remove it and install it again");
+            return false;
+        }
         char parent[P];
         snprintf(parent, sizeof parent, "%s", dst);
         char *sl = strrchr(parent, '/');
         if (sl) *sl = 0, mkdirs(parent);
-        ok = rename(src, dst) == 0;
+        ok = no_files || rename(src, dst) == 0;
         if (!ok) why = errno;
     } else ok = move_textures(root, &m, enabled, &why);
     if (!ok) {
@@ -1081,7 +1089,27 @@ bool mods_install_set_enabled(const char *root, const char *name, bool enabled, 
     return true;
 }
 
-bool mods_install_remove(const char *root, const char *name, char *err, size_t err_size) {
+// A removed mod's folder is moved under cache/removed, named so nothing already there is overwritten: it is kept, never
+// deleted, unless the player asks for that.
+static bool keep_aside(const char *root, const char *name, const char *dir, const char *tag, int *why) {
+    char parent[P], dst[P];
+    snprintf(parent, sizeof parent, "%s/cache/removed", root);
+    mkdirs(parent);
+    snprintf(dst, sizeof dst, "%s/%s-%s-%ld", parent, name, tag, (long)time(NULL));
+    if (rename(dir, dst) == 0) return true;
+    if (why) *why = errno;
+    return false;
+}
+
+// The downloaded archive of a catalog install, kept by the manager under cache/downloads/mods/<source>-<file>.
+static void remove_archive(const char *root, const ModsInstalled *m) {
+    if (m->source_id <= 0) return;  // a local file or folder: there is no download to remove
+    char dir[P];
+    snprintf(dir, sizeof dir, "%s/cache/downloads/mods/%d-%d", root, m->source_id, m->file_id);
+    plat_remove_tree(dir);
+}
+
+bool mods_install_remove(const char *root, const char *name, bool delete_files, char *err, size_t err_size) {
     if (err && err_size) err[0] = 0;
     char path[P];
     ModsInstalled m;
@@ -1089,19 +1117,33 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         if (err && err_size) snprintf(err, err_size, "that mod isn't installed");
         return false;
     }
+    int why = 0;
     if (m.type == MODS_TYPE_ROMFS) {
-        char p[P];
-        mod_dir(root, m.name, 0, p, sizeof p);
-        plat_remove_tree(p);
-        mod_dir(root, m.name, 1, p, sizeof p);
-        plat_remove_tree(p);
+        for (int off = 0; off < 2; off++) {
+            char p[P];
+            mod_dir(root, m.name, off, p, sizeof p);
+            if (!is_dir(p)) continue;
+            if (delete_files) plat_remove_tree(p);
+            else if (!keep_aside(root, m.name, p, off ? "off" : "on", &why)) {
+                if (err && err_size) switch_error(why, err, err_size);
+                return false;
+            }
+        }
     } else {
-        // Only the install record goes: the pack's files stay in mods/off_<name>/ (a pack is often a gigabyte or more and
-        // slow to fetch again). They are put there first if it was on, and "Install from folder" can take them back.
-        int why = 0;
-        if (m.enabled && !move_textures(root, &m, false, &why)) {
-            if (err && err_size) switch_error(why, err, err_size);
+        // A texture pack's files are gathered in mods/off_<name> (as when it is off), then kept there or removed
+        int why_tex = 0;
+        if (m.enabled && !move_textures(root, &m, false, &why_tex)) {
+            if (err && err_size) switch_error(why_tex, err, err_size);
             return false;
+        }
+        char off[P];
+        snprintf(off, sizeof off, "%s/mods/off_%s", root, m.name);
+        if (is_dir(off)) {
+            if (delete_files) plat_remove_tree(off);
+            else if (!keep_aside(root, m.name, off, "tex", &why)) {
+                if (err && err_size) switch_error(why, err, err_size);
+                return false;
+            }
         }
     }
     if (is_file(path) && remove(path)) {
@@ -1109,6 +1151,7 @@ bool mods_install_remove(const char *root, const char *name, char *err, size_t e
         return false;
     }
     remove_file_list(root, m.name);
+    if (delete_files) remove_archive(root, &m);
     return true;
 }
 

@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[1], "remove") && argc == 4) {
-        bool ok = mods_install_remove(argv[2], argv[3], err, sizeof err);
+        bool ok = mods_install_remove(argv[2], argv[3], false, err, sizeof err);
         printf("%s", ok ? "OK" : err);
         return ok ? 0 : 1;
     }
