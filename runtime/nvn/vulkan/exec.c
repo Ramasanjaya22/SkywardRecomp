@@ -6754,20 +6754,21 @@ static void draw_(CmdRec *r, bool indexed) {
                 ib = vk_transient((uint64_t)count * isz + 4, 4);
                 uint32_t n = 0, k = 0;
                 if (isz == 2) {
-                    const uint16_t *s = src;
+                    const uint8_t *s = src;
                     uint16_t *w = ib.ptr, rst = (uint16_t)restart;
                     for (uint32_t i = 0; i < count; i++) {
-                        uint16_t v = s[i];
+                        uint16_t v = (uint16_t)(s[i * 2] | (s[i * 2 + 1] << 8));
                         if (v == rst) { n -= k; k = 0; continue; }
                         w[n++] = v;
                         if (++k == step) k = 0;
                         if (v > max_index) max_index = v;
                     }
                 } else {
-                    const uint32_t *s = src;
+                    const uint8_t *s = src;
                     uint32_t *w = ib.ptr;
                     for (uint32_t i = 0; i < count; i++) {
-                        uint32_t v = s[i];
+                        uint32_t v = (uint32_t)s[i * 4] | ((uint32_t)s[i * 4 + 1] << 8) |
+                                     ((uint32_t)s[i * 4 + 2] << 16) | ((uint32_t)s[i * 4 + 3] << 24);
                         if (v == restart) { n -= k; k = 0; continue; }
                         w[n++] = v;
                         if (++k == step) k = 0;
