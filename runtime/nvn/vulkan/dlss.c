@@ -7,6 +7,7 @@
 // driver and must never sit beside the game.
 #include "dlss.h"
 
+#include "../../hle/nv_core_find.h"
 #include "../../hle/nv_driver_version.h"
 #include "../../paths.h"
 #include "../../rt.h"
@@ -141,13 +142,9 @@ static DlssWhy probe(void)
     vkGetPhysicalDeviceProperties(g.phys, &props);
     if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
 #ifdef _WIN32
-    wchar_t sysdir[MAX_PATH];
-    UINT syslen = GetSystemDirectoryW(sysdir, MAX_PATH);
-    // (a missing core is not a driver-version verdict: NVIDIA's driver install lacks it, and the text says so)
-    if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
-    wchar_t core[MAX_PATH + 32];
-    swprintf(core, MAX_PATH + 32, L"%s\\_nvngx.dll", sysdir);
-    if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
+    // (a missing core is not a driver-version verdict: NVIDIA's driver install lacks it, and the text says so; recent
+    // drivers keep it in the DriverStore and register that folder, not only System32)
+    if (!nv_core_present()) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
