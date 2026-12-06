@@ -36,7 +36,7 @@ with your Switch's `prod.keys`, or a folder with its `exefs` and `romfs`.
 
 ## Demo
 
-<p align="center"><video src="https://github.com/Ramasanjaya22/SkywardRecomp/raw/main/docs/media/skyward-showcase.mp4" controls muted width="100%"><a href="https://youtu.be/9IO_0E08EZA"><img alt="Watch the demo on YouTube" src="docs/media/thumbnail.jpg"></a></video></p>
+[![Watch the demo on YouTube](docs/media/thumbnail.jpg)](https://youtu.be/9IO_0E08EZA)
 
 ▶ [Watch the 1-minute demo on YouTube](https://youtu.be/9IO_0E08EZA)
 
