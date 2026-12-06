@@ -175,14 +175,23 @@ void settings_set_gpu(const char *name, bool integrated, unsigned long long vram
     LOG("[settings] gpu %s: %llu MB, tier %s\n", name, vram_mb, g_gpu_tier_names[g_gpu_tier]);
 }
 
-void settings_apply_recommended(int t) {
+void settings_apply_recommended(int t, int best_temporal) {
     Settings *s = &g_settings;
-    s->upscaler_auto = true, s->upscaler = g_default_upscaler;
+    bool temporal = t == GPU_TIER_HIGH && best_temporal >= 0;  // (the best engine this GPU runs: FSR 4 / 3.1 or DLSS)
+    s->upscaler_auto = !temporal, s->upscaler = temporal ? best_temporal : g_default_upscaler;
     s->res_auto = true, s->res_mode = g_default_res_mode;
-    s->antialias = t == GPU_TIER_LOW ? AA_OFF : AA_SMAA;
+    s->antialias = t == GPU_TIER_LOW || temporal ? AA_OFF : AA_SMAA;  // (a temporal upscaler anti-aliases itself)
     s->shadow_quality = t == GPU_TIER_HIGH ? SHADOW_HIGH : SHADOW_DEFAULT;
     s->ao_quality = t == GPU_TIER_HIGH ? AO_HIGH : AO_SWITCH;
     s->anisotropy = t == GPU_TIER_LOW ? 4 : t == GPU_TIER_MID ? 8 : 16;
+}
+
+void settings_apply_pending(int best_temporal) {
+    if (!g_settings.recommended_pending) return;
+    g_settings.recommended_pending = false;
+    settings_apply_recommended(g_gpu_tier, best_temporal);
+    LOG("[settings] recommended video settings for tier %s applied (upscaler %d)\n", g_gpu_tier_names[g_gpu_tier], g_settings.upscaler);
+    settings_save();
 }
 
 static Settings g_defaults;  // g_settings as built, before the file: what the menu's "Reset this page" goes back to
@@ -384,6 +393,7 @@ void settings_load(void) {
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else if (!strcmp(key, "look_asked")) g_settings.look_asked = atoi(val) != 0, look_key = true;
+        else if (!strcmp(key, "recommended_pending")) g_settings.recommended_pending = atoi(val) != 0;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -588,5 +598,6 @@ void settings_save(void) {
     else fprintf(f, "framegen = %s\n", g_settings.framegen == FRAMEGEN_AUTO ? "auto" : "off");
     fprintf(f, "latency = %s\n", k_latency_keys[saved_latency]);
     fprintf(f, "dsu_enabled = %d\ndsu_host = %s\ndsu_port = %d\n", g_settings.dsu_enabled, g_settings.dsu_host, g_settings.dsu_port);
+    fprintf(f, "recommended_pending = %d\n", g_settings.recommended_pending);
     fclose(f);
 }

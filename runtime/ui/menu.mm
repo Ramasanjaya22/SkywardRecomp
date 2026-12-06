@@ -408,7 +408,7 @@ static void tab_display(void) {
                  "and ambient occlusion. The screen filter and the window are left as they are.",
                  g_gpu_tier_names[g_gpu_tier]);
         if (opt_choice("Quality preset", &tier, g_gpu_tier_names, 3, g_gpu_tier, d, false))
-            settings_apply_recommended(tier), settings_save();
+            settings_apply_recommended(tier, gpu_caps_best_temporal()), settings_save();
     }
     opt_section("Display");
     const char *aspects[] = {"Unlocked", "Original 16:9"};

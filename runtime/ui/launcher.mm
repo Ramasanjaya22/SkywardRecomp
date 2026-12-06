@@ -2443,7 +2443,7 @@ static bool look_prompt(float s) {
         if (ImGui::Button("Vivid", ImVec2(bw, 48 * s))) pick = 2;  // (g_screen_filters[2])
         if (pick >= 0) {
             g_settings.screen_filter = pick;
-            settings_apply_recommended(g_gpu_tier);
+            g_settings.recommended_pending = true;  // (this GPU is not known yet: the game applies the preset when it is)
             g_settings.look_asked = true;
             settings_save();
             ImGui::CloseCurrentPopup();

@@ -103,7 +103,8 @@ typedef struct {
     int tracker_filters; // its filter bar (runtime/ui/tracker_overlay.mm bits), -1 = the defaults; no menu row
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
-    bool look_asked;     // the start screen's one-time "original or Vivid?" question was answered (also applies the recommended video settings)
+    bool look_asked;     // the start screen's one-time "original or Vivid?" question was answered (also queues the recommended video settings)
+    bool recommended_pending;  // the recommended video settings wait for the GPU: the start screen runs before it is known (settings_apply_pending)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every presented frame (SS has no in-play signal yet: hle/warp.c)
@@ -176,7 +177,9 @@ extern int g_gpu_tier;
 extern const char *const g_gpu_tier_names[3];  // "Low", "Mid", "High"
 // Puts the video rows that cost GPU time (anti-aliasing, shadows, ambient occlusion, anisotropy, resolution, upscaler)
 // at what this GPU's tier handles; the screen filter and the window's own state stay as they are.
-void settings_apply_recommended(int tier);  // GPU_TIER_*
+void settings_apply_recommended(int tier, int best_temporal);  // GPU_TIER_*; best_temporal: UPSCALE_DLSS / UPSCALE_FSR the GPU runs, or -1
+// Applies the recommended settings once, when the start screen queued them (recommended_pending) and the GPU is known.
+void settings_apply_pending(int best_temporal);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

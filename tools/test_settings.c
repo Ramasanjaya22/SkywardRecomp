@@ -20,6 +20,23 @@ int main(int argc, char **argv) {
         settings_save();  // (still "auto")
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "recommended")) {  // issue #46: the High preset takes the best temporal engine
+        settings_load();
+        assert(g_settings.recommended_pending);  // (the start screen queued it)
+        settings_resolve_defaults(false);
+        g_gpu_tier = GPU_TIER_HIGH;
+        settings_apply_pending(UPSCALE_FSR);  // (a High card that runs FSR 4: it gets it, and its own anti-aliasing)
+        assert(!g_settings.recommended_pending);
+        assert(g_settings.upscaler == UPSCALE_FSR && !g_settings.upscaler_auto && g_settings.antialias == AA_OFF);
+        assert(g_settings.shadow_quality == SHADOW_HIGH && g_settings.ao_quality == AO_HIGH && g_settings.anisotropy == 16);
+        settings_apply_recommended(GPU_TIER_HIGH, -1);  // (no temporal engine here: the default upscaler and SMAA)
+        assert(g_settings.upscaler == g_default_upscaler && g_settings.upscaler_auto && g_settings.antialias == AA_SMAA);
+        settings_apply_recommended(GPU_TIER_MID, UPSCALE_DLSS);  // (only High takes the temporal engine)
+        assert(g_settings.upscaler == g_default_upscaler && g_settings.antialias == AA_SMAA);
+        settings_apply_pending(UPSCALE_FSR);  // (nothing queued now: unchanged)
+        assert(g_settings.upscaler == g_default_upscaler);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "res-auto")) {  // "resolution = auto" / none: 1x on every GPU (settings.c g_default_res_mode)
         settings_load();
         assert(g_settings.res_auto);

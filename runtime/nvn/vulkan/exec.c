@@ -1352,6 +1352,9 @@ void vk_exec_init(void) {
     gpu_caps_set_available(GPU_ENGINE_FSR_AA, fsr_state == FSR_OK, gpu_why_of_fsr(fsr_state));
     gpu_caps_set_available(GPU_ENGINE_DLSS, dlss_state == DLSS_OK, gpu_why_of_dlss(dlss_state));
     gpu_caps_set_available(GPU_ENGINE_DLAA, dlss_state == DLSS_OK, gpu_why_of_dlss(dlss_state));
+    // The start screen's "original or Vivid?" answer queued the recommended video settings; the GPU and its engines are
+    // known only now, so a High card gets FSR 4 / DLSS instead of the Mid defaults the start screen would have used.
+    settings_apply_pending(gpu_caps_best_temporal());
     // A saved engine this device cannot run keeps its stored value (the menu shows it with the reason, the renderer
     // falls back to the plain path): say it once, so a missing runtime is diagnosable from the log, not only the menu.
     static bool kept_logged;

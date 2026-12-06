@@ -75,6 +75,10 @@ bool gpu_caps_set_available(GpuEngine id, bool available, GpuWhy why) {
     return false;
 }
 
+int gpu_caps_best_temporal(void) {
+    return gpu_caps_available(GPU_ENGINE_DLSS) ? UPSCALE_DLSS : gpu_caps_available(GPU_ENGINE_FSR) ? UPSCALE_FSR : -1;
+}
+
 const char *gpu_caps_name(GpuEngine id) {
     const GpuCapsRow *r = gpu_caps_row(id);
     return r ? r->name : "";

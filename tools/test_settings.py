@@ -169,6 +169,12 @@ with tempfile.TemporaryDirectory() as directory:
         if mode == 'upscaler-auto':
             assert 'upscaler = auto\n' in ini.read_text()
         count += 1
+    # issue #46: the start screen queues the recommended settings (it runs before the GPU is known); the game applies them
+    ini = directory / 'test.ini'
+    ini.write_text('recommended_pending = 1\n')
+    subprocess.run([str(exe), 'recommended'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+    assert 'recommended_pending = 0\n' in ini.read_text()  # (applied once: saved as done)
+    count += 1
     # The macOS gate's clamp: a Vulkan-only value saved on another OS is kept (the ini is not rewritten) and MetalFX
     # runs; one line names the stored key, the table's reason text and the value used. Settings load writes it, and the
     # Metal backend's gate-time call must not repeat it. The same value runs unchanged where there is no gate.

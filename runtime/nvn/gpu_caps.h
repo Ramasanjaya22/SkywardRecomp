@@ -73,6 +73,9 @@ GpuWhy gpu_caps_why(GpuEngine id);      // GPU_WHY_COUNT for an engine without a
 // available engine is normalized to GPU_WHY_OK, so its reason never contradicts its bit.
 bool gpu_caps_set_available(GpuEngine id, bool available, GpuWhy why);
 
+// The best temporal upscaler this device runs: UPSCALE_DLSS, else UPSCALE_FSR, else -1 (the recommended High preset)
+int gpu_caps_best_temporal(void);
+
 const char *gpu_caps_name(GpuEngine id);       // the row's display name, or "" without a row
 const char *gpu_caps_key(GpuEngine id);        // the row's ini value name, or "" without a row
 const char *gpu_caps_reason_text(GpuWhy why);  // never NULL or empty
