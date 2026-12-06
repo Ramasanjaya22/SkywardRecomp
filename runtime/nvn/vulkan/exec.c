@@ -1834,7 +1834,7 @@ static struct { bool valid, stale, flip, minus_one, has_jitter; TexBackend *colo
 // The world draw's depth for ReShade: motion_run() clears mot_cap.valid before the present, and a preset sampling
 // DEPTH still grades then. The present does not consume it: a re-present of the same picture grades it again.
 static bool reshade_depth_fresh;
-static uint64_t reshade_depth_seq;  // the submission that captured it (reshade_depth_in_window: one frame of latency)
+static uint64_t reshade_depth_frame;  // the game frame it was captured in: a frame submits several times
 // The stored AMD temporal engine (FSR 3.1 / 4 or FSR Native AA) when this device can run it: gpu_caps owns that
 // question, so an unavailable value is kept in the ini but does not run (no silent swap to FSR 1).
 static bool fsr_wanted(void) { return gpu_caps_selected_path() == GPU_PATH_AMD_TEMPORAL; }
@@ -1850,7 +1850,7 @@ static void motion_capture(const float *u, float vx, float vy, float vw, float v
                            TexBackend *depth) {
     mot_cap.valid = true; mot_cap.stale = false;
     reshade_depth_fresh = true;
-    reshade_depth_seq = vk_pending_seq();
+    reshade_depth_frame = vk_frame_counter();
     mot_cap.color = color; mot_cap.depth = depth;
     memcpy(mot_cap.view, u, sizeof mot_cap.view);
     for (int i = 0; i < 16; i++) mot_cap.vp[i] = u[32 + i];
@@ -2367,7 +2367,16 @@ static bool translate_program_now(Prog *p) {
         return false;
     }
     if (!p->fi->msl) {
-        LOG("[shader] FS translate failed: %s\n", p->fi->error);
+        LOG("[shader] FS translate failed: %s (vs %llx fs %llx)\n", p->fi->error, (unsigned long long)p->code[0], (unsigned long long)p->code[1]); // DIAG(linkle)
+        {  // DIAG(linkle2): the failing FS's first words, to decode the bindless index setup offline
+            static int nd;
+            if (nd++ < 4 && p->code[1] && p->cmax[1] > 0x10) {
+                const uint64_t *fw = (const uint64_t *)(uintptr_t)p->code[1];
+                uint64_t lim = p->cmax[1] & ~7ull;
+                if (lim > 0x100) lim = 0x100;
+                for (uint64_t o = 0; o < lim; o += 8) LOG("[diagfs] +%03llx %016llx\n", (unsigned long long)o, (unsigned long long)fw[o / 8]);
+            }
+        }
         p->xwhy = (uint8_t)xw_intern(p->fi->error);
         p->xfail = true;
         atomic_store(&p->state, 2);
@@ -3006,7 +3015,7 @@ static int nsnaps;
 // bound uniform buffer k - 3). 0 (no texture) when the buffer is unbound or the word lies past its end.
 static uint64_t bindless_handle(int stage, uint32_t cbuf, uint32_t offset) {
     if (stage < 0 || stage > 5 || (offset & 3)) return 0;
-    if (cbuf == 0) {
+    if (cbuf == 0 || cbuf == 2) {  // cbuf 2 carries the driver-constants handle table in bindless programs (offset 0x20 + 8*idx)
         uint32_t s = (offset - 0x20) / 8;
         return offset < 0x20 || s >= 32 ? 0 : (uint32_t)(st.tex[stage][s] >> (offset & 4 ? 32 : 0));
     }
@@ -3990,7 +3999,7 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
-    if (k == 0) {
+    if (k == 0 || k == 2) {  // cbuf 2 reads the driver constants in bindless programs (see bindless_handle)
         if (stage != 5 && cbuf_lean()) {  // (the size as below)
             uint64_t size = si->cbuf_size[0] > 0x800 ? 0x800 : (si->cbuf_size[0] ? si->cbuf_size[0] : 256);
             return ubo_span(drv_dedupe(stage, size), size);
@@ -6168,6 +6177,50 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
         k->prog->prep_vh ? "prepared" : "not prepared", progs, nprep, best ? diff : " (none)", line);
 }
 
+// DIAG(linkle2): name a translation-failed draw (first 3 per program): content hashes, draw args, guest state at the
+// drop point in draw_(), vertex buffers, render targets and bound fragment textures (with texpatch ids).
+static void diag_skipped_draw(const CmdRec *r, bool indexed) {
+    static struct { uint64_t fs; int n; } seen[32];
+    static int total;
+    uint64_t fsaddr = st.program->stages[1].code_addr;
+    int slot = -1;
+    for (int i = 0; i < 32; i++) if (seen[i].fs == fsaddr) { slot = i; break; }
+    if (slot < 0) {
+        if (total >= 240) return;
+        for (int i = 0; i < 32; i++) if (!seen[i].fs) { slot = i; break; }
+        if (slot < 0) return;
+        seen[slot].fs = fsaddr;
+    }
+    if (seen[slot].n >= 3) return;
+    seen[slot].n++; total++;
+    LOG("[diag] dropped #%d of %d: vh=%016llx fh=%016llx vs=%llx fs=%llx %s mode=%llu count=%llu inst=%llu %s=%llu",
+        total, seen[slot].n,
+        (unsigned long long)shader_stage_hash(&st.program->stages[0]), (unsigned long long)shader_stage_hash(&st.program->stages[1]),
+        (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)fsaddr,
+        indexed ? "idx" : "arr", (unsigned long long)r->x[0], (unsigned long long)r->x[2],
+        (unsigned long long)(indexed ? r->x[6] : r->x[4]), indexed ? "itype" : "first", (unsigned long long)r->x[1]);
+    if (indexed) LOG(" iaddr=%llx basev=%lld", (unsigned long long)r->x[3], (long long)(int32_t)r->x[4]);
+    LOG(" vp %.0f %.0f %.0f %.0f poly %02x%02x ds %02x%02x%02x blend %#x chmask %08x nattrib %d attrs",
+        st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3],
+        st.poly[0], st.poly[1], st.ds[0], st.ds[1], st.ds[2], st.color_state[0], st.channel_mask, st.nattrib);
+    for (int i = 0; i < st.nattrib && i < 32; i++) LOG(" %x", (unsigned)st.attrib[i]);
+    for (int s = 0; s < 4; s++) if (st.vbuf[s].addr) LOG(" vb%d=%llx+%llu", s, (unsigned long long)st.vbuf[s].addr, (unsigned long long)st.vbuf[s].size);
+    LOG(" rt%d", st.rt.ncolor);
+    for (int i = 0; i < st.rt.ncolor && i < 8; i++) if (st.rt.color[i]) LOG(" %ux%u/f%#x", st.rt.color[i]->width, st.rt.color[i]->height, st.rt.color[i]->format);
+    if (st.rt.depth) LOG(" d%#x", st.rt.depth->format);
+    for (int s = 0; s < 32; s++) {
+        uint64_t h = st.tex[1][s];
+        uint32_t tic = (uint32_t)(h & 0xFFFFF);
+        if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) continue;
+        const NvnTexture *t = ((const NvnTexEntry *)st.tpool->entries)[tic].tex;
+        if (t) {
+            const TexBackend *b = (const TexBackend *)t->backend;
+            LOG(" t%d=%llx %ux%u f%#x tp%d", s, (unsigned long long)h, t->width, t->height, t->format, b ? b->tp : -99);
+        }
+    }
+    LOG("\n");
+}
+
 static void draw_(CmdRec *r, bool indexed);
 static void draw(CmdRec *r, bool indexed) {
     PROF_T0();
@@ -6203,7 +6256,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (st.rt.ncolor && st.rt.color[0] && (st.color_state[0] & 1) && dual_src_kind(st.blend[0])) fkey.rt_kind[1] = 3;
     Prog *pr = get_program(st.program, &vkey, &fkey);
     pr = program_ready(pr);
-    if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
+    if (!pr || atomic_load(&pr->state) != 1) { if (pr && atomic_load(&pr->state) == 2) diag_skipped_draw(r, indexed); /* DIAG(linkle) */ SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
     g_mirror_w = 0;
     {   // mirror mode (runtime/hle/mirror.c; as renderer.m): the scene's composite into the window image is mirrored
         extern bool mirror_draw(bool composite);
@@ -6252,6 +6305,28 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     if (g_debug_frame) debug_draw(pr, r, indexed);
+    {  // DIAG(linkle4): once per FS that has bindless slots, log how each slot resolves on a real draw (no F9 needed)
+        static uint64_t seen_bl[64];
+        static int nbl;
+        bool any_bl = false;
+        for (int i = 0; i < pr->fi->ntex; i++) if (pr->fi->tex[i].bindless) { any_bl = true; break; }
+        if (any_bl) {
+            bool seen = false;
+            for (int i = 0; i < nbl; i++) if (seen_bl[i] == g_cur_fs_hash) { seen = true; break; }
+            if (!seen && nbl < 64) {
+                seen_bl[nbl++] = g_cur_fs_hash;
+                for (int i = 0; i < pr->fi->ntex; i++) {
+                    const ShaderTexture *stx = &pr->fi->tex[i];
+                    if (!stx->bindless) continue;
+                    NvnTexture *t = shader_texture_object(1, stx);
+                    LOG("[diagbl] fs=%016llx cnt=%llu slot%d cb%u off%#x h=%llx obj=%ux%u f%#x type%d\n",
+                        (unsigned long long)g_cur_fs_hash, (unsigned long long)r->x[2], i, stx->bindless_cbuf,
+                        stx->bindless_offset, (unsigned long long)shader_texture_handle(1, stx),
+                        t ? t->width : 0, t ? t->height : 0, t ? t->format : 0, stx->type);
+                }
+            }
+        }
+    }
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
     resolve_feedback(pr);
@@ -6703,6 +6778,10 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
     for (int i = 0; i < pr->fi->ntex && i < 64; i++) {  // fragment textures: guest size / format, allocation, scale
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
         const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
+        if (pr->fi->tex[i].bindless)  // DIAG(linkle3): the bindless slot's cbuf/offset/handle as resolved now
+            LOG("[draw]   tex%d bindless cb%u off%#x h=%llx type%d shadow%d\n", i, pr->fi->tex[i].bindless_cbuf,
+                pr->fi->tex[i].bindless_offset, (unsigned long long)shader_texture_handle(1, &pr->fi->tex[i]),
+                pr->fi->tex[i].type, pr->fi->tex[i].shadow);
         if (!t) { LOG("[draw]   tex%d: none\n", i); continue; }
         LOG("[draw]   tex%d: %p %ux%u f%#x lv %u -> %ux%u scale %.4f %.4f%s\n", i, (void *)t, t->width, t->height, t->format,
             b ? b->levels : 0, b ? b->width : 0, b ? b->height : 0, b ? b->sx : 0, b ? b->sy : 0, b && b->scalable ? " scalable" : "");
@@ -7848,13 +7927,6 @@ static void reshade_grade_regions(const float crop[4], float fx, float fy, bool 
 }
 // reshade grade regions: end
 
-// reshade depth window: begin
-// A re-present of the same picture (loading screens) keeps its frame's depth; Longshot allows one frame of latency.
-static bool reshade_depth_in_window(uint64_t captured, uint64_t now) {
-    return captured != 0 && now >= captured && now - captured <= 1;
-}
-// reshade depth window: end
-
 static bool reshade_depth_now;        // the depth taken for this present (see reshade_depth_view)
 static TexBackend reshade_scratch;    // the picture's graded copy (the present samples it instead of the picture)
 static TexBackend reshade_depth_img;  // the world depth's crop, at the picture's size, for a preset sampling DEPTH
@@ -7874,7 +7946,20 @@ static void reshade_free_image(TexBackend *s) {
 // every graded frame. It is allocated here but not filled; NULL when this present has no usable world depth (a depth
 // texture without the DEPTH aspect, R32_SFLOAT-as-depth, is refused, as before).
 static VkImageView reshade_depth_view(uint32_t w, uint32_t h) {
-    if (!reshade_depth_now || !mot_cap.depth) return VK_NULL_HANDLE;
+    if (!reshade_depth_now || !mot_cap.depth) {
+        // Why a DEPTH preset gets no depth this present (once per two seconds): the gate above is otherwise silent.
+        static uint64_t said_at;
+        uint64_t t = SDL_GetTicksNS();
+        if (t - said_at > 2000000000ull) {
+            said_at = t;
+            LOG("[vk] ReShade: no world depth for this present (fresh %d, seq %d in window %d, mot_cap.depth %p, valid %d, stale %d, fmt %#x, samples %u)\n",
+                (int)reshade_depth_fresh, (int)reshade_depth_frame,
+                (int)(reshade_depth_now), (void *)mot_cap.depth,
+                mot_cap.depth ? (int)mot_cap.valid : 0, mot_cap.depth ? (int)mot_cap.stale : 0,
+                mot_cap.depth ? mot_cap.depth->format : 0, mot_cap.depth ? (unsigned)mot_cap.depth->samples : 0);
+        }
+        return VK_NULL_HANDLE;
+    }
     if (mot_cap.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(mot_cap.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return VK_NULL_HANDLE;
     TexBackend *d = &reshade_depth_img;
     if (d->image && (d->width != w || d->height != h || d->format != mot_cap.depth->format)) reshade_free_image(d);
@@ -7918,7 +8003,14 @@ static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend
     }
     // This frame's world draw, or the frame before (motion_run clears mot_cap.valid before the present; a re-present
     // keeps the captured depth). Not consumed here: a later re-present of the same picture can still take it.
-    reshade_depth_now = reshade_depth_fresh && reshade_depth_in_window(reshade_depth_seq, vk_pending_seq());
+    {
+        extern uint64_t vk_frame_counter(void);
+        // Per game frame, not per submission: one frame hands the recorder several submissions, so a window of one
+        // submission never spans the world draw to the present.
+        const uint64_t frame_now = vk_frame_counter();
+        reshade_depth_now = reshade_depth_fresh && reshade_depth_frame && frame_now >= reshade_depth_frame &&
+                            frame_now - reshade_depth_frame <= 1;
+    }
     uint32_t cw = (uint32_t)lroundf(scene->width * fx), ch = (uint32_t)lroundf(scene->height * fy);  // (the contents' size)
     if (cw > scene->width) cw = scene->width;
     if (ch > scene->height) ch = scene->height;
@@ -7951,6 +8043,16 @@ static TexBackend *reshade_grade(VkCommandBuffer cb, TexBackend *pic, TexBackend
     // call also allocates the picture-sized depth image, so the blit below always has its destination).
     static bool provider_set;
     if (!provider_set) { las_reshade_set_depth_provider(reshade_depth_view); provider_set = true; }
+    {
+        // The grade's geometry, once per size or crop change: black bars at the edges are a crop mismatch here.
+        static uint32_t lw, lh, lpw, lph;
+        static int lup;
+        if (lw != (uint32_t)w || lh != (uint32_t)h || lpw != pic->width || lph != pic->height || lup != (int)upscaled) {
+            lw = (uint32_t)w, lh = (uint32_t)h, lpw = pic->width, lph = pic->height, lup = (int)upscaled;
+            LOG("[vk] ReShade: grade %dx%d from %ux%u crop %.4f %.4f %.4f %.4f upscaled %d\n", w, h, pic->width,
+                pic->height, crop[0], crop[1], crop[2], crop[3], (int)upscaled);
+        }
+    }
     if (!las_reshade_ready(s)) { vk_frame_resume(); return pic; }
     vk_full_barrier(cb);
     const VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

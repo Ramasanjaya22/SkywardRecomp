@@ -110,6 +110,64 @@ extern "C" void visuals_draw(float scale) {
         ImGui::PopTextWrapPos();
     }
 
+    // Tuning: the picked preset's own numbers, for the effects whose look most wants a hand. A value is written back
+    // into the preset's section and the preset reloaded on release (a reload recompiles the effect).
+    if (on && remembered >= 0) {
+        struct Knob { const char *section, *key, *label, *desc; float lo, hi; };
+        static const Knob knobs[] = {
+            {"qUINT_mxao.fx", "MXAO_SSAO_AMOUNT", "AO strength", "Shadowing in corners and creases.", 0.0f, 3.0f},
+            {"qUINT_mxao.fx", "MXAO_SSIL_AMOUNT", "Indirect light", "Light the AO pass bounces into the picture.", 0.0f, 8.0f},
+            {"qUINT_ssr.fx", "SSR_REFLECTION_INTENSITY", "Reflections", "Screen-space reflection strength.", 0.0f, 2.0f},
+            {"RadiantGI.fx", "samples", "GI samples", "RadiantGI's ray count: higher is smoother, costs more.", 8.0f, 128.0f},
+            {"RadiantGI.fx", "GI_Ray_Length", "GI ray length", "How far RadiantGI's rays reach.", 0.5f, 5.0f},
+            {"RadiantGI.fx", "Target_Lighting", "GI brightness", "RadiantGI's target lighting level.", 0.1f, 2.0f},
+        };
+        static char loaded_name[256];
+        static std::string preset_text;
+        char want[256];
+        snprintf(want, sizeof want, "%s.ini", names[remembered + 1]);
+        if (strcmp(loaded_name, want)) {
+            char path[1200];
+            snprintf(path, sizeof path, "%s/reshade/presets/%s", root, want);
+            preset_text.clear();
+            if (FILE *f = fopen(path, "rb")) {
+                char buf[65536];
+                size_t n = fread(buf, 1, sizeof buf - 1, f);
+                buf[n] = 0;
+                preset_text.assign(buf, n);
+                fclose(f);
+            }
+            snprintf(loaded_name, sizeof loaded_name, "%s", want);
+        }
+        bool any = false;
+        for (const Knob &k : knobs) {
+            const size_t sec = preset_text.find(std::string("[") + k.section + "]");
+            if (sec == std::string::npos) continue;
+            const size_t end = preset_text.find("\n[", sec + 1);
+            const std::string key = std::string(k.key) + "=";
+            const size_t at = preset_text.find("\n" + key, sec);
+            if (at == std::string::npos || (end != std::string::npos && at > end)) continue;
+            float value = strtof(preset_text.c_str() + at + 1 + key.size(), nullptr);
+            if (!any) opt_section("Tuning"), any = true;
+            opt_slider(k.label, &value, k.lo, k.hi, (k.hi - k.lo) / 100.0f, value, "%.2f", k.desc);
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                char number[32];
+                snprintf(number, sizeof number, "%.2f", value);
+                const size_t line_end = preset_text.find('\n', at + 1);
+                preset_text.replace(at + 1 + key.size(),
+                                    (line_end == std::string::npos ? preset_text.size() : line_end) - (at + 1 + key.size()),
+                                    number);
+                char path[1200];
+                snprintf(path, sizeof path, "%s/reshade/presets/%s", root, want);
+                if (FILE *f = fopen(path, "wb")) {
+                    fwrite(preset_text.data(), 1, preset_text.size(), f);
+                    fclose(f);
+                }
+                g_select_failed = !las_reshade_select(want);
+                visuals_rescan(true);
+            }
+        }
+    }
     opt_section("Files");
     if (opt_action("Rescan presets", "", "Reads the presets folder again.")) visuals_rescan(true);
     if (!can_act) opt_disable_next();

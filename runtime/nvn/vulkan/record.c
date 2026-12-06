@@ -737,6 +737,7 @@ void rec_CmdSetBlendConstants(VkCommandBuffer cb, const float c[4]) {
 // A bind through the resolver (exec.c's Pipe): with WAIT_PIPES a pipeline still building is waited for here, so the
 // translating thread never skips a draw for it; one whose build failed binds nothing, and the draws until the next
 // graphics bind are dropped (as the translating thread drops them when it skips).
+static void *drop_obj;  // DIAG(linkle): the pipeline object whose build failed at the last graphics bind
 static bool unbound;  // (R; T when the recorder is off: the same thread then)
 CMD_ARGS(CmdBindPipeline, VkPipelineBindPoint bp; VkPipeline p; void *obj;)
 static void CmdBindPipeline_run(const void *p) {
@@ -751,7 +752,7 @@ static void CmdBindPipeline_run(const void *p) {
             ADD(r_pipe_wait_ns, NOW() - t0);
         }
     }
-    if (a->bp == VK_PIPELINE_BIND_POINT_GRAPHICS) unbound = !pipe;
+    if (a->bp == VK_PIPELINE_BIND_POINT_GRAPHICS) { unbound = !pipe; if (!pipe) drop_obj = a->obj; } // DIAG(linkle)
     if (pipe) vkCmdBindPipeline(a->cb, a->bp, pipe);
 }
 void rec_CmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline p) {
@@ -770,16 +771,19 @@ void rec_CmdBindPipelineObj(VkCommandBuffer cb, VkPipelineBindPoint bp, void *ob
     commit();
     ENQ_END();
 }
-static bool draw_dropped(void) {
+static bool draw_dropped(uint32_t count, uint32_t first, int32_t base) {
     if (!unbound) return false;
-    if (!atomic_fetch_add_explicit(&r_dropped, 1, memory_order_relaxed)) LOG("[vk] recorder: a pipeline failed to build: its draws are dropped\n");
+    uint64_t n = atomic_fetch_add_explicit(&r_dropped, 1, memory_order_relaxed);
+    if (!n) LOG("[vk] recorder: a pipeline failed to build: its draws are dropped\n");
+    if (n < 16) LOG("[diag] recorder dropped draw #%llu obj=%p count=%u first=%u base=%d\n", // DIAG(linkle)
+                    (unsigned long long)n, drop_obj, count, first, base);
     return true;
 }
 
 CMD_ARGS(CmdDraw, uint32_t count, inst, first, first_inst;)
 static void CmdDraw_run(const void *p) {
     const CmdDrawArgs *a = p;
-    if (!draw_dropped()) vkCmdDraw(a->cb, a->count, a->inst, a->first, a->first_inst);
+    if (!draw_dropped(a->count, a->first, 0)) vkCmdDraw(a->cb, a->count, a->inst, a->first, a->first_inst);
 }
 void rec_CmdDraw(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, uint32_t first_inst) {
     CmdDrawArgs a = {cb, count, inst, first, first_inst};
@@ -792,7 +796,7 @@ void rec_CmdDraw(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t fir
 CMD_ARGS(CmdDrawIndexed, uint32_t count, inst, first; int32_t base; uint32_t first_inst;)
 static void CmdDrawIndexed_run(const void *p) {
     const CmdDrawIndexedArgs *a = p;
-    if (!draw_dropped()) vkCmdDrawIndexed(a->cb, a->count, a->inst, a->first, a->base, a->first_inst);
+    if (!draw_dropped(a->count, a->first, a->base)) vkCmdDrawIndexed(a->cb, a->count, a->inst, a->first, a->base, a->first_inst);
 }
 void rec_CmdDrawIndexed(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst) {
     CmdDrawIndexedArgs a = {cb, count, inst, first, base, first_inst};

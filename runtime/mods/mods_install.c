@@ -589,6 +589,9 @@ static bool mod_from_dir(const char *root, const char *dir_name, const char *dir
     memset(m, 0, sizeof *m);
     snprintf(m->name, sizeof m->name, "%s", name);
     snprintf(m->title, sizeof m->title, "%s", name);
+    char *end;
+    long id = strtol(name, &end, 10);  // "<GameBanana id>-<title>", as safe_name writes it
+    if (end != name && *end == '-' && id > 0) m->source_id = (int)id;
     m->type = MODS_TYPE_ROMFS;
     m->enabled = !off;
     return true;
@@ -878,6 +881,17 @@ bool mods_install_from_staging(const char *root, const char *staging, const char
             return false;
         }
         mods_order_move(root, m.name, -2);  // the mod just installed wins over older ones, as a player expects
+        if (source_id) {  // variants of one mod (the Linkle models) land in separate folders but share romfs paths:
+                          // switch the other enabled copies off so only the new variant loads
+            ModsInstalledList list = {0};
+            if (mods_installed_load(root, &list)) {
+                for (int i = 0; i < list.n; i++)
+                    if (list.items[i].source_id == source_id && strcmp(list.items[i].name, m.name) &&
+                        list.items[i].type == MODS_TYPE_ROMFS && list.items[i].enabled)
+                        mods_install_set_enabled(root, list.items[i].name, false, NULL, 0);
+            }
+            mods_installed_free(&list);
+        }
         return true;
     }
     m.type = MODS_TYPE_TEXTURES;

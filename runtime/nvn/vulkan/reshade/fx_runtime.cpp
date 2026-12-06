@@ -193,11 +193,12 @@ struct Resource {
 };
 
 // A uniform ReShade supplies itself; the block's memory stays mapped so each frame replaces the value.
-enum class SourceKind { frametime, framecount, random, unsupported };
+enum class SourceKind { frametime, framecount, random, pingpong, key, unsupported };
 struct SourceUniform {
     uint32_t offset = 0;
     bool is_float = false;
     SourceKind kind = SourceKind::frametime;
+    uint32_t count = 1;        // vector components (a float2 pingpong uniform fills both)
     int32_t min = 0, max = 0;  // a "random" uniform's bounds
 };
 struct UniformBlock {
@@ -382,18 +383,21 @@ bool make_uniforms(Program& p, const FxEffect& effect, const FxPresetSection* va
         SourceUniform s;
         s.kind = kind == "frametime" ? SourceKind::frametime
                  : kind == "framecount" ? SourceKind::framecount
-                 : kind == "random" ? SourceKind::random
+                 : kind == "random" ? SourceKind::random : kind == "pingpong" ? SourceKind::pingpong
+                                      : kind == "key" ? SourceKind::key
                                       : SourceKind::unsupported;
         if (s.kind == SourceKind::unsupported) {
             error = "Unsupported ReShade source \"" + kind + "\" for " + u.name;
             return false;
         }
-        if (!u.type.is_numeric() || u.type.is_array() || u.type.is_matrix() || u.type.rows != 1 ||
-            u.offset + 4 > bytes.size()) {
+        if ((!u.type.is_numeric() && u.type.base != reshadefx::type::t_bool) || u.type.is_array() ||
+            u.type.is_matrix() || u.type.rows < 1 || u.type.rows > 4 ||
+            u.offset + 4 * (uint32_t)u.type.rows > bytes.size()) {
             error = "Unsupported type for ReShade source uniform " + u.name;
             return false;
         }
         s.offset = u.offset;
+        s.count = (uint32_t)u.type.rows;
         s.is_float = u.type.is_floating_point();
         for (const auto& annotation : u.annotations)
             if (annotation.name == "min") s.min = annotation.value.as_int[0];
@@ -972,6 +976,18 @@ void update_sources(Program& p) {
                 else write(value);
                 break;
             }
+            case SourceKind::pingpong:
+                // ReShade's pingpong source alternates 0 and 1 every frame (every component of a vector uniform).
+                for (uint32_t c = 0; c < source.count; ++c) {
+                    if (source.is_float) write(static_cast<float>(frame & 1));
+                    else write(static_cast<uint32_t>(frame & 1));
+                }
+                break;
+            case SourceKind::key:
+                // A shader's own toggle key reads as not pressed: menus here live in the app, not in the effect.
+                if (source.is_float) write(0.0f);
+                else write(static_cast<uint32_t>(0));
+                break;
             case SourceKind::unsupported: break;
             }
         }
