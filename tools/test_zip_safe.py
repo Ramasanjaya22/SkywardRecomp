@@ -40,6 +40,8 @@ def normal_zip(path):
         z.writestr('readme.txt', 'hello mod')
         z.writestr('data/file.bin', bytes(range(256)) * 4)
         z.writestr('stored.txt', b'stored payload', compress_type=zipfile.ZIP_STORED)
+        # all its compressed bytes fit one read, its output many: the last read must not end the stream early
+        z.writestr('data/zeros.bin', bytes(1 << 20), compress_type=zipfile.ZIP_DEFLATED)
 
 
 def main():
@@ -58,6 +60,7 @@ def main():
         assert (staging / 'readme.txt').read_text() == 'hello mod'
         assert (staging / 'data' / 'file.bin').read_bytes() == bytes(range(256)) * 4
         assert (staging / 'stored.txt').read_bytes() == b'stored payload'
+        assert (staging / 'data' / 'zeros.bin').read_bytes() == bytes(1 << 20)
 
         # Path traversal, absolute path and nested ".." never leave the staging folder.
         for name, entry in [('traversal', '../evil.txt'), ('absolute', '/abs.txt'),

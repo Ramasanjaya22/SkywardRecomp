@@ -176,7 +176,8 @@ static const char *stream_entry(FILE *f, const ZipEntry *e, FILE *out) {
             }
             zs.next_out = buf;
             zs.avail_out = sizeof buf;
-            int ret = inflate(&zs, remaining ? Z_NO_FLUSH : Z_FINISH);
+            // (not Z_FINISH on the last read: when the output outgrows buf it returns Z_BUF_ERROR, not Z_OK)
+            int ret = inflate(&zs, Z_NO_FLUSH);
             size_t have = sizeof buf - zs.avail_out;
             // More than the central directory promised: the size the caps were checked against was a lie
             if (produced + have > e->usize) { why = "the zip archive is damaged"; break; }
