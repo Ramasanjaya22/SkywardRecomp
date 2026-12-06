@@ -105,7 +105,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     ImVec2 p = ImGui::GetCursorScreenPos();
     const char *reason = g_next_disabled ? g_next_reason : NULL;
     bool restart = g_next_restart;
-    float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * (reason ? 1.9f : 1.47f);
+    float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * (reason ? 1.8f : 1.36f);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, PAL_CLEAR_V4);  // (the row's own border shows the selection)
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
