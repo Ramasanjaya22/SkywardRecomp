@@ -85,7 +85,9 @@ else
 FX_SRC   := $(wildcard third_party/reshade_fx/source/*.cpp)
 # (SH_DENYWR for _fsopen/_wfsopen: the vendored Windows branches include no <share.h>, which MinGW needs, so include it
 # first as Longshot's build does; the rest is Vulkan-Headers' spirv/unified1 layout for <spirv.hpp>)
-FX_FLAGS := -I$(if $(filter windows,$(PLATFORM)),$(if $(findstring CLANGARM64,$(MSYSTEM)),/clangarm64,/ucrt64),$(or $(DEPS),/usr))/include/spirv/unified1 \
+# (Linux: the system's headers, and the deps prefix's own when the AppImage build brought them: tools/linux/build_deps.sh)
+FX_FLAGS := -I$(if $(filter windows,$(PLATFORM)),$(if $(findstring CLANGARM64,$(MSYSTEM)),/clangarm64,/ucrt64),/usr)/include/spirv/unified1 \
+            $(if $(and $(DEPS),$(filter-out windows,$(PLATFORM))),-I$(DEPS)/include/spirv/unified1) \
             $(if $(filter windows,$(PLATFORM)),-include share.h)
 endif
 FX_OBJ   := $(patsubst third_party/%.cpp,$(B)/third_party/%.o,$(FX_SRC))
