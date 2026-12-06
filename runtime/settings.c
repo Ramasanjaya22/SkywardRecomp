@@ -44,6 +44,9 @@ Settings g_settings = {
     .motion_controls = false,
     .motion_sens = 100,
     .motion_bias = {0, 0, 0},
+    .dsu_enabled = false,
+    .dsu_host = "127.0.0.1",
+    .dsu_port = 26760,
     .reverb = true,
     .movie_audio = true,
     .rumble = true,
@@ -347,6 +350,9 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
         else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
+        else if (!strcmp(key, "dsu_enabled")) g_settings.dsu_enabled = atoi(val) != 0;
+        else if (!strcmp(key, "dsu_host")) strlcpy(g_settings.dsu_host, val, sizeof g_settings.dsu_host);
+        else if (!strcmp(key, "dsu_port")) g_settings.dsu_port = atoi(val);
         else if (!strcmp(key, "motion_bias"))
             sscanf(val, "%f,%f,%f", &g_settings.motion_bias[0], &g_settings.motion_bias[1], &g_settings.motion_bias[2]);
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
@@ -454,6 +460,8 @@ void settings_load(void) {
     }
     if (g_settings.motion_sens < 50) g_settings.motion_sens = 50;
     if (g_settings.motion_sens > 300) g_settings.motion_sens = 300;
+    if (g_settings.dsu_port < 1 || g_settings.dsu_port > 65535) g_settings.dsu_port = 26760;  // (a hand-edited port)
+    if (!g_settings.dsu_host[0]) snprintf(g_settings.dsu_host, sizeof g_settings.dsu_host, "127.0.0.1");
     for (int i = 0; i < 3; i++)
         if (!isfinite(g_settings.motion_bias[i])) g_settings.motion_bias[i] = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
@@ -572,5 +580,6 @@ void settings_save(void) {
     if (g_settings.framegen >= 2) fprintf(f, "framegen = %d\n", g_settings.framegen);
     else fprintf(f, "framegen = %s\n", g_settings.framegen == FRAMEGEN_AUTO ? "auto" : "off");
     fprintf(f, "latency = %s\n", k_latency_keys[saved_latency]);
+    fprintf(f, "dsu_enabled = %d\ndsu_host = %s\ndsu_port = %d\n", g_settings.dsu_enabled, g_settings.dsu_host, g_settings.dsu_port);
     fclose(f);
 }

@@ -81,6 +81,9 @@ typedef struct {
     bool motion_controls;  // gyro swings the sword (runtime/motion.h; a controller with sensors)
     int motion_sens;       // swing threshold: percent of 150 deg/s (50..300)
     float motion_bias[3];  // the gyro's resting values (gravity-free rotation bias), from "Calibrate motion"
+    bool dsu_enabled;      // a DSU (Cemuhook UDP) server's gyro swings the sword too (runtime/dsu.c; needs motion_controls)
+    char dsu_host[64];     // the DSU server's address ("127.0.0.1")
+    int dsu_port;          // its UDP port (26760 is Cemuhook's)
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
