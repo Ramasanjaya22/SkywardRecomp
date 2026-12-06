@@ -36,6 +36,7 @@ FROZEN_KEYS = (
     "cheat_move_speed", "cheat_run_speed", "cheat_game_speed",
     "texpack", "texpack_max",
     "framegen", "latency",
+    "dsu_enabled", "dsu_host", "dsu_port",
 )
 
 # Saved strings per key, in write order. Table names are C tables in
