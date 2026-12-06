@@ -506,15 +506,19 @@ static void create_device(void) {
                  !vids_ext ? "no VK_EXT_vertex_input_dynamic_state" : "vertexInputDynamicState not supported");
     }
 #ifdef VK_EXT_graphics_pipeline_library
-    {   // LARECOMP_VK_GPL_PROBE=1: library builds timed after shader preparation (exec.c gpl_probe); nothing else uses it
+    // Enable GPL when supported (without running the probe unless asked): Mesa RADV 26.3.x leaves its internal
+    // ps_epilogs table NULL without it and segfaults in radv_CmdDrawIndexed on discard + gl_FragDepth + partial writeMask.
+    bool enable_gpl = gpl_ext && have_gpl.graphicsPipelineLibrary;
+    {   // LARECOMP_VK_GPL_PROBE=1: library builds timed after shader preparation (exec.c gpl_probe)
         const char *e = getenv("LARECOMP_VK_GPL_PROBE");
         if (e && atoi(e)) {
-            g_vk.gpl_probe = gpl_ext && have_gpl.graphicsPipelineLibrary;
-            if (g_vk.gpl_probe) {
-                ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
-                ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
-            } else LOG("[gpl] probe: the driver has no graphics pipeline library; skipped\n");
+            g_vk.gpl_probe = enable_gpl;
+            if (!g_vk.gpl_probe) LOG("[gpl] probe: the driver has no graphics pipeline library; skipped\n");
         }
+    }
+    if (enable_gpl) {
+        ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
+        ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
     }
 #else
     if (getenv("LARECOMP_VK_GPL_PROBE") && atoi(getenv("LARECOMP_VK_GPL_PROBE"))) LOG("[gpl] probe: this build's Vulkan headers have no graphics pipeline library; skipped\n");
@@ -591,7 +595,7 @@ static void create_device(void) {
 #ifdef VK_EXT_graphics_pipeline_library
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT en_gpl = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
-    if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
+    if (enable_gpl) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
 #ifdef VK_KHR_cooperative_matrix
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR en_coop = {
