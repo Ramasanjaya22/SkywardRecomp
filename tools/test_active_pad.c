@@ -30,6 +30,8 @@ Service *service_new(const char *n, ServiceHandler h, void *state) { abort(); }
 void ipc_return_object(IpcResp *r, Service *s) { abort(); }
 int game_in_play(void) { abort(); }
 int bind_label_family(void) { abort(); }
+void dsu_poll(uint64_t now_ms) { (void)now_ms; }  // (no DSU server in this test: input.c's flick poll finds no motion)
+bool dsu_motion(double *pitch_dps, double *yaw_dps, uint64_t now_ms) { (void)pitch_dps, (void)yaw_dps, (void)now_ms; return false; }
 int16_t g_bind_pad[BIND_PAD_COUNT], g_bind_key[BIND_KEY_COUNT];  // (A on the bottom button, as by default)
 
 static SDL_JoystickID attach(const char *name) {
