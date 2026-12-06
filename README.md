@@ -36,9 +36,9 @@ with your Switch's `prod.keys`, or a folder with its `exefs` and `romfs`.
 
 ## Demo
 
-[![Watch the demo on YouTube](docs/media/screenshot-1.png)](https://youtu.be/3KJOw7pbSQ0)
+[![Watch the demo on YouTube](docs/media/thumbnail.jpg)](https://youtu.be/9IO_0E08EZA)
 
-▶ [Watch the 2-minute demo on YouTube](https://youtu.be/3KJOw7pbSQ0)
+▶ [Watch the 1-minute demo on YouTube](https://youtu.be/9IO_0E08EZA)
 
 ## Screenshots
 
@@ -47,6 +47,8 @@ Running natively on Windows (Vulkan, 21:9 ultrawide).
 | | |
 |---|---|
 | ![Skyloft field](docs/media/screenshot-1.png) | ![Skyloft bell](docs/media/screenshot-2.png) |
+| ![Fighting a Deku Baba in Faron Woods](docs/media/shot-baba-fight.jpg) | ![Faron Woods meadow](docs/media/shot-pouch-meadow.jpg) |
+| ![In-game Visuals menu with ReShade presets](docs/media/shot-reshade-presets.jpg) | ![In-game Mods browser](docs/media/shot-mods-browser.jpg) |
 
 ## Mods
 
