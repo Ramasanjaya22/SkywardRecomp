@@ -1859,15 +1859,17 @@ void mods_tab_draw(float sc) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * sc, 8 * sc));
 
     // ---- pinned: tabs (left), Refresh (right)
-    if (pg.tab == 0) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
+    // (the "on" state is read before the click: the click may change pg.tab, and the Pop must match the Push)
+    bool on_browse = pg.tab == 0, on_installed = pg.tab == 1;
+    if (on_browse) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
     if (ImGui::Button("Browse##tab")) pg.tab = 0;
-    if (pg.tab == 0) ImGui::PopStyleColor();
+    if (on_browse) ImGui::PopStyleColor();
     ImGui::SameLine();
     char installed_label[64];
     snprintf(installed_label, sizeof installed_label, "Installed (%d)##tab", installed_mods);
-    if (pg.tab == 1) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
+    if (on_installed) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
     if (ImGui::Button(installed_label)) pg.tab = 1;
-    if (pg.tab == 1) ImGui::PopStyleColor();
+    if (on_installed) ImGui::PopStyleColor();
     ImGui::SameLine(ImGui::GetContentRegionMax().x - btn_w("Refresh##mods"));
     ImGui::BeginDisabled(snap.busy);
     if (ImGui::Button("Refresh##mods")) mods_manager_refresh();
@@ -1917,9 +1919,10 @@ void mods_tab_draw(float sc) {
         std::string seg_labels[4] = {"All##seg", "Enabled##seg", conflicts_label + "##seg", "Issues (" + std::to_string(issues) + ")##seg"};
         for (int s = 0; s < 4; s++) {
             if (s) ImGui::SameLine();
-            if (pg.filter == s) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
+            bool on = pg.filter == s;  // read before the click, which may change pg.filter
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, PAL_ACCENT_V4_A(0.30f));
             if (ImGui::Button(seg_labels[s].c_str())) pg.filter = s;
-            if (pg.filter == s) ImGui::PopStyleColor();
+            if (on) ImGui::PopStyleColor();
         }
         ImGui::SameLine();
         if (ImGui::Button("Install from file...##mods2")) SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f, 1, NULL, false);
