@@ -929,7 +929,7 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
         const char *key = key_text(role);
         // a key shows inside its keycap when the cap's text would be at least 9 px tall (else plain text, as before)
         float kw = (float)(sx1 - sx0 + 1), kh = (float)(sy1 - sy0 + 1);
-        bool keycap = key && (strlen(key) <= 3 ? fminf(kw, kh) * 0.80f : kw * 0.85f) * 0.60f >= 9.0f;
+        bool keycap = key && (strlen(key) <= 3 ? fminf(kw, kh) * 0.62f : kw * 0.75f) * 0.60f >= 9.0f;
         if (!draw_label(prompt_label(role), style, key, keycap, icon, cv, &symbol)) goto done;
         // paint the old label (and its anti-aliased fringe) over with the body colour
         for (int i = 0; i < n; i++) {
@@ -944,7 +944,7 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
                     int xx = x + dx, yy = y + dy;
                     in = xx >= 0 && yy >= 0 && xx < w && yy < h && S[yy * w + xx];
                 }
-            if (near && in) for (int k = 0; k < 4; k++) px[i * 4 + k] = (uint8_t)lroundf(body[k]);
+            if ((near || keycap) && in) for (int k = 0; k < 4; k++) px[i * 4 + k] = (uint8_t)lroundf(body[k]);  // (a keycap: the whole old art goes)
         }
         // fit the new label: text at the old label's height (narrower than the shape), symbols by the old label's size
         int cx0 = CV, cy0 = CV, cx1 = -1, cy1 = -1;
@@ -965,7 +965,7 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
             if (role == R_PLUS || role == R_MINUS) s = lw;  // ("-" has almost no height)
             s = fminf(s, fminf(iw, ih) * 0.62f);
             if (icon != PROMPT_MOUSE_NONE) s = fminf(iw, ih) * 0.80f;  // (a mouse is taller than wide: by the shape's size)
-            if (keycap) s = strlen(key) <= 3 ? fminf(iw, ih) * 0.80f : iw * 0.85f;  // (a keycap: square, or wide by its width)
+            if (keycap) s = strlen(key) <= 3 ? fminf(iw, ih) * 0.62f : iw * 0.75f;  // (a keycap: square, or wide by its width; the controller symbols' size)
             th = s * ch / fmaxf(cw, ch);
             tcx = (sx0 + sx1 + 1) / 2.0f, tcy = (sy0 + sy1 + 1) / 2.0f;
         } else {
