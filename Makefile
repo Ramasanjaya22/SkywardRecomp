@@ -469,12 +469,12 @@ gen-helper: build/rando-venv/.ok build/rando-venv/.gen-ok
 
 # The game package extractor, the same way (tools/skywardextract.spec): build/helper/skywardextract/, shipped as
 # skywardextract/ next to the exe. The start screen's setup runs it on a picked .nsp (runtime/ui/launcher.mm,
-# extract_nsp). Needs the cryptography package in the venv.
+# extract_nsp). Needs the cryptography package in the venv. Not patched with pe_no_cfg.py (#40): only the
+# generator runs unicorn; the extractor exe stays as PyInstaller wrote it.
 extract-helper: build/rando-venv/.ok build/rando-venv/.extract-ok
 	$(if $(filter windows,$(PLATFORM)),USERPROFILE="$$(cygpath -w ~ 2>/dev/null || echo $$HOME)") \
 	$(RANDO_VPY) -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller \
 	    tools/skywardextract.spec
-	$(if $(filter windows,$(PLATFORM)),$(RANDO_VPY) tools/pe_no_cfg.py build/helper/skywardextract/skywardextract.exe)
 	@du -sh build/helper/skywardextract
 
 build/rando-venv/.extract-ok: build/rando-venv/.ok
