@@ -10,7 +10,8 @@ typedef enum {
     DLSS_NO_SDK,       // built without NVIDIA's NGX SDK (LARECOMP_NGX_SDK)
     DLSS_NO_RUNTIME,   // DLSS runtime (nvngx_dlss.dll / libnvidia-ngx-dlss.so.*) not found beside the exe or in LARECOMP_VK_DLSS_DIR
     DLSS_NEEDS_RTX,    // NGX started but DLSS is not available (not an RTX GPU)
-    DLSS_NEEDS_DRIVER, // NVIDIA's driver is too old for DLSS
+    DLSS_NEEDS_DRIVER, // NVIDIA's driver is too old for DLSS (NGX's own verdict)
+    DLSS_NO_DRIVER_CORE, // NVIDIA's driver core (_nvngx.dll / libnvidia-ngx.so.1) is missing: not a version verdict
     DLSS_WHY_COUNT
 } DlssWhy;
 

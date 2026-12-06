@@ -7,6 +7,7 @@
 // driver and must never sit beside the game.
 #include "dlss.h"
 
+#include "../../hle/nv_driver_version.h"
 #include "../../paths.h"
 #include "../../rt.h"
 
@@ -142,13 +143,14 @@ static DlssWhy probe(void)
 #ifdef _WIN32
     wchar_t sysdir[MAX_PATH];
     UINT syslen = GetSystemDirectoryW(sysdir, MAX_PATH);
-    if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    // (a missing core is not a driver-version verdict: NVIDIA's driver install lacks it, and the text says so)
+    if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
     wchar_t core[MAX_PATH + 32];
     swprintf(core, MAX_PATH + 32, L"%s\\_nvngx.dll", sysdir);
-    if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (!core) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
     dlclose(core);
 #endif
     char dirs[2][1024];
@@ -193,7 +195,9 @@ static DlssWhy probe(void)
     else if (!available) g.why = DLSS_NEEDS_RTX;
     else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
     else g.why = DLSS_OK, g.ngx = true;
-    if (g.why == DLSS_NEEDS_DRIVER) LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer\n", major, minor);
+    if (g.why == DLSS_NEEDS_DRIVER)  // (the installed driver, decoded, next to NGX's minimum: a 617.14 report shows which)
+        LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer (installed %u.%u.%u)\n", major, minor,
+            nv_driver_major(props.driverVersion), nv_driver_minor(props.driverVersion), nv_driver_patch(props.driverVersion));
     return g.why;
 }
 

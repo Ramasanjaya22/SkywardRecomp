@@ -1309,6 +1309,7 @@ static GpuWhy gpu_why_of_dlss(DlssWhy why) {
     case DLSS_NO_RUNTIME: return GPU_WHY_NO_RUNTIME;
     case DLSS_NEEDS_RTX:
     case DLSS_NEEDS_DRIVER: return GPU_WHY_NEEDS_GPU;
+    case DLSS_NO_DRIVER_CORE: return GPU_WHY_NO_RUNTIME;
     default: return GPU_WHY_NOT_CHECKED;
     }
 }

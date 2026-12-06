@@ -13,6 +13,7 @@ const char *dlss_why_text(DlssWhy why)
 #endif
     case DLSS_NEEDS_RTX:    return "DLSS needs an NVIDIA RTX GPU";
     case DLSS_NEEDS_DRIVER: return "NVIDIA's driver is too old for DLSS";
+    case DLSS_NO_DRIVER_CORE: return "NVIDIA's driver files (_nvngx) are missing: reinstall the NVIDIA driver";
     default:                return "unknown";
     }
 }
