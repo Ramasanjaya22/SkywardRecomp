@@ -214,6 +214,8 @@ struct Program {
     bool depth = false;
     uint64_t uploaded_at = 0;
     size_t resource_bytes = 0;
+    uint64_t budget = 0;  // what the preset may add, taken once at its first resource (before any of its own)
+    bool budget_taken = false;
     VkDescriptorSetLayout uniforms{};
     std::vector<std::unique_ptr<Buffer>> buffers;
     std::vector<UniformBlock> uniform_blocks;
@@ -468,12 +470,14 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
     size_t bytes = 0;
     for (uint32_t level = 0; level < tex.levels; level++)  // the resource holds every level
         bytes += size_t(std::max(tex.width >> level, 1u)) * std::max(tex.height >> level, 1u) * bpp;
-    // The picture shares the device-local heap with the game: three quarters of it, or 6144 MB if the query failed.
-    static const uint64_t budget = [] {
-        const uint64_t b = vk_device_local_budget();
-        return b ? b : 6144ull << 20;
-    }();
-    if (p.resources.size() >= 64 || p.resource_bytes + bytes > budget) {
+    // The picture shares the device-local heap with the game: what is free of three quarters of it when this preset
+    // starts (taken before its first allocation), or 6144 MB if the heaps can't be read.
+    if (!p.budget_taken) {
+        const uint64_t free_now = vk_device_local_free();
+        p.budget = free_now == ~0ull ? (6144ull << 20) : free_now;
+        p.budget_taken = true;
+    }
+    if (p.resources.size() >= 64 || p.resource_bytes + bytes > p.budget) {
         error = "ReShade resources exceed the preset limit";
         return nullptr;
     }

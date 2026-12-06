@@ -85,20 +85,23 @@ static bool whole_import_fits(bool budget_ext, bool *probe) {
 }
 
 // reshade budget: begin
-// What ReShade's preset picture may allocate (reshade/fx_runtime.cpp): three quarters of the device-local heaps'
-// driver budget (VK_EXT_memory_budget) or size - the game and its own transient data live in the same heap.
-uint64_t vk_device_local_budget(void) {
-    static uint64_t cached;
-    if (cached) return cached;
+// What a ReShade preset picture may still add (reshade/fx_runtime.cpp): three quarters of the device-local heaps'
+// driver budget (VK_EXT_memory_budget) less what is in use now - the game's textures and transient data share the heap,
+// so a fixed share of the heap overcommitted VRAM. ~0 when the heaps can't be read.
+uint64_t vk_device_local_free(void) {
     VkPhysicalDeviceMemoryBudgetPropertiesEXT bp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bp};
     vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &mp2);
     const VkPhysicalDeviceMemoryProperties *mp = &mp2.memoryProperties;
-    uint64_t total = 0;
-    for (uint32_t i = 0; i < mp->memoryHeapCount; i++)
-        if (mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-            total += bp.heapBudget[i] && bp.heapBudget[i] < mp->memoryHeaps[i].size ? bp.heapBudget[i] : mp->memoryHeaps[i].size;
-    return cached = total - total / 4;
+    uint64_t total = 0, used = 0;
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++) {
+        if (!(mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        total += bp.heapBudget[i] && bp.heapBudget[i] < mp->memoryHeaps[i].size ? bp.heapBudget[i] : mp->memoryHeaps[i].size;
+        used += bp.heapUsage[i];
+    }
+    if (!total) return ~0ull;  // unknown: the caller uses its fallback
+    const uint64_t cap = total - total / 4;
+    return cap > used ? cap - used : 0;
 }
 // reshade budget: end
 
