@@ -2,6 +2,7 @@
 // to keep every one open until reboot and ran out of descriptors mid-play: saves then failed and seed-file reads came
 // back as zeros). Also: a file that can't be opened reads as zeros at once (logged, never a hang), and a save whose
 // working copy and scratch copy both can't be made (out of descriptors) is dropped without an error for the game.
+// A mod's file also replaces the game's when it is named without the extension or sits under a region folder.
 #include "test_host_fs.h"
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -97,6 +98,21 @@ int main(int argc, char **argv) {
     ov_fds_close();
     pthread_mutex_unlock(&g_ov_lock);
     assert(fs_overlay_open_fds() == 0 && open_fds() <= before);
+
+    // A mod's file for the game's: exact, without its extension (the voice mod's "Sound/WZSound" for
+    // "Sound/WZSound.brsar"), or under a region folder the game doesn't have ("US/Layout/DoButton.arc").
+    char mod[1200], p[1300], host[1500];
+    snprintf(mod, sizeof mod, "%s/mod", argv[1]);
+    const char *dirs[] = {"", "/Sound", "/US", "/US/Layout"};
+    for (int i = 0; i < 4; i++) snprintf(p, sizeof p, "%s%s", mod, dirs[i]), assert(!mkdir(p, 0755));
+    snprintf(p, sizeof p, "%s/Sound/WZSound", mod), put_file(p, 1, 4);
+    snprintf(p, sizeof p, "%s/US/Layout/DoButton.arc", mod), put_file(p, 2, 4);
+    g_mod_roots = malloc(sizeof *g_mod_roots);
+    g_mod_roots[0] = strdup(mod);
+    g_mod_n = 1;
+    assert(mods_romfs_override("Sound/WZSound.brsar", host, sizeof host) && first_byte(host) == 1);
+    assert(mods_romfs_override("Layout/DoButton.arc", host, sizeof host) && first_byte(host) == 2);
+    assert(!mods_romfs_override("Sound/demo/Demo02_01.brsar", host, sizeof host));
     puts("RomFS replacement files: open files bounded, reads correct, unopenable files read as zeros; a save with no "
-         "descriptors left is dropped cleanly - passed");
+         "descriptors left is dropped cleanly; mod files found without extension or under a region folder - passed");
 }

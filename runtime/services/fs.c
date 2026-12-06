@@ -316,12 +316,29 @@ static void mods_scan(void) {
     g_mod_n = n;
     free(roots);
 }
+// A mod that ships a region folder the game doesn't have ("US/Layout/DoButton.arc" against the game's
+// "Layout/DoButton.arc") still means that file: try the region prefixes when the exact path is absent.
+// So does the game's name without its extension ("Sound/WZSound" for "Sound/WZSound.brsar"): the female voice mod's
+// readme says to rename its file "WZSound", which drops ".brsar" where Windows shows extensions.
 static bool mods_romfs_override(const char *path, char *out, size_t cap) {
     if (g_mod_n < 0) mods_scan();
+    static const char *const regions[] = {"US/", "EU/", "JP/"};
+    bool regional = !strncmp(path, "US/", 3) || !strncmp(path, "EU/", 3) || !strncmp(path, "JP/", 3);
+    const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
+    int stem = dot && (!slash || dot > slash) ? (int)(dot - path) : 0;
     for (int i = 0; i < g_mod_n; i++) {
         snprintf(out, cap, "%s/%s", g_mod_roots[i], path);
         struct stat sb;
         if (!stat(out, &sb) && S_ISREG(sb.st_mode)) return true;
+        if (stem) {
+            snprintf(out, cap, "%s/%.*s", g_mod_roots[i], stem, path);
+            if (!stat(out, &sb) && S_ISREG(sb.st_mode)) return true;
+        }
+        if (regional) continue;
+        for (int r = 0; r < 3; r++) {
+            snprintf(out, cap, "%s/%s%s", g_mod_roots[i], regions[r], path);
+            if (!stat(out, &sb) && S_ISREG(sb.st_mode)) return true;
+        }
     }
     return false;
 }

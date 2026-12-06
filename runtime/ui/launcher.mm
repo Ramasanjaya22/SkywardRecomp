@@ -28,6 +28,7 @@
 #include "palette.h"
 #include "shell.h"
 #include "mods.h"
+#include "mods/mods_catalog.h"
 #include "mods/mods_install.h"
 #include "mods/mods_manager.h"
 #include "extract_current.h"
@@ -1464,9 +1465,9 @@ void mods_tab_draw(float sc) {
         const ModsJobUi &j = snap.jobs[i];
         if (!j.finished) continue;
         if (j.ok)
-            ImGui::TextColored(PAL_OK_V4, "Installed: %s — restart the game to use it.", j.title);
+            ImGui::TextColored(PAL_OK_V4, "Installed: %s - restart the game to use it.", j.title);
         else
-            ImGui::TextColored(PAL_ERR_V4, "Install failed: %s — %s", j.title,
+            ImGui::TextColored(PAL_ERR_V4, "Install failed: %s - %s", j.title,
                                j.err[0] ? j.err : "see the Mods page");
         ImGui::SameLine();
         if (ImGui::SmallButton((std::string("Dismiss##note") + std::to_string(j.slot)).c_str()))
@@ -1474,12 +1475,63 @@ void mods_tab_draw(float sc) {
     }
 
     if (page == 0) {
+        // Linkle: the mods that make the hero a girl (model, dialogue, voice), one click each or all at once.
+        if (ImGui::CollapsingHeader("Linkle - play as a girl##linkle", ImGuiTreeNodeFlags_DefaultOpen)) {
+            static int linkle_file = 0;  // the model's variant
+            bool have[MODS_LINKLE_N], busy[MODS_LINKLE_N], all = true;
+            for (int k = 0; k < MODS_LINKLE_N; k++) {
+                have[k] = false;
+                for (int i = 0; i < snap.installed_n; i++)
+                    if (snap.installed[i].id == mods_linkle[k].id) have[k] = true;
+                busy[k] = mods_manager_active(mods_linkle[k].id);
+                all = all && (have[k] || busy[k]);
+            }
+            if (ImGui::BeginTable("##linkle_table", 3,
+                                  ImGuiTableFlags_RowBg | ImGuiTableFlags_NoBordersInBody |
+                                      ImGuiTableFlags_SizingStretchProp)) {
+                ImGui::TableSetupColumn("Mod", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Version", ImGuiTableColumnFlags_WidthFixed, 240 * sc);
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 170 * sc);
+                for (int k = 0; k < MODS_LINKLE_N; k++) {
+                    const ModsLinkleMod &L = mods_linkle[k];
+                    ImGui::PushID(k);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextWrapped("%s", L.title);
+                    ImGui::PushFont(mods_small_font());
+                    ImGui::TextDisabled("%s - by %s", L.what, L.author);
+                    ImGui::PopFont();
+                    ImGui::TableNextColumn();
+                    if (L.files_n > 1) {
+                        ImGui::SetNextItemWidth(-1);
+                        if (ImGui::BeginCombo("##ver", L.files[linkle_file].label)) {
+                            for (int f = 0; f < L.files_n; f++)
+                                if (ImGui::Selectable(L.files[f].label, f == linkle_file)) linkle_file = f;
+                            ImGui::EndCombo();
+                        }
+                    }
+                    ImGui::TableNextColumn();
+                    if (have[k]) ImGui::TextColored(PAL_OK_V4, "Installed");
+                    else if (busy[k]) ImGui::TextDisabled("Installing...");
+                    else if (ImGui::Button("Install", ImVec2(96 * sc, 0))) mods_manager_install_linkle(k, linkle_file);
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::BeginDisabled(all);
+            if (ImGui::Button("Install all##linkle"))
+                for (int k = 0; k < MODS_LINKLE_N; k++)
+                    if (!have[k] && !busy[k]) mods_manager_install_linkle(k, linkle_file);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+        }
+
         // Search, the local-file actions and the category filter on one row.
         ImGui::SetNextItemWidth(ImGui::GetWindowWidth() * 0.34f);
         ImGui::InputTextWithHint("##mods_search", "Search mods", mods_search, sizeof mods_search);
         ImGui::SameLine();
         static const SDL_DialogFileFilter mod_f[] = {{"Mod archives (zip, 7z, rar)", "zip;7z;rar"}};
-        if (ImGui::Button("Install from file…##mods"))
+        if (ImGui::Button("Install from file...##mods"))
             SDL_ShowOpenFileDialog(picked_mod_file, NULL, ui_window(), mod_f, 1, NULL, false);
         ImGui::SameLine();
         if (ImGui::Button("Open folder##mods")) {
@@ -1552,7 +1604,7 @@ void mods_tab_draw(float sc) {
                 int tw = 0, th = 0;
                 ImTextureID thumb = snap.busy ? 0 : mod_thumb(m, tw, th, thumb_budget);
                 if (thumb) ImGui::Image(thumb, ImVec2(120 * sc, 68 * sc));
-                else ImGui::TextDisabled("—");
+                else ImGui::TextDisabled("-");
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s", m.title);
                 ImGui::PushFont(mods_small_font());
@@ -1560,13 +1612,13 @@ void mods_tab_draw(float sc) {
                 ImGui::PopFont();
                 ImGui::TableNextColumn();
                 ImGui::PushFont(mods_small_font());
-                ImGui::TextDisabled("%s", m.category[0] ? m.category : "—");
+                ImGui::TextDisabled("%s", m.category[0] ? m.category : "-");
                 ImGui::PopFont();
                 ImGui::TableNextColumn();
                 if (m.installed) {
                     ImGui::TextColored(PAL_OK_V4, "Installed");
                 } else if (mods_manager_active(m.id)) {
-                    ImGui::TextDisabled("Installing…");
+                    ImGui::TextDisabled("Installing...");
                 } else {
                     if (ImGui::Button((std::string("Install##") + std::to_string(hits[k])).c_str(),
                                       ImVec2(96 * sc, 0)))
