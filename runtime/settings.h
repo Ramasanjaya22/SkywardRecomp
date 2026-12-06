@@ -71,6 +71,8 @@ typedef struct {
     int32_t stick_center[4];  // resting values of the sticks (lx, ly, rx, ry; game sign: up = +y), from "Calibrate sticks"
     bool motion_controls;  // gyro swings the sword (runtime/motion.h; a controller with sensors)
     int motion_sens;       // swing threshold: percent of 150 deg/s (50..300)
+    bool gyro_aim;         // six-axis gyro aiming for bow, slingshot, beetle, first-person view
+    float gyro_sens;       // six-axis gyro aim sensitivity (0.1..2.0, runtime/hle/sixaxis_motion.h)
     float motion_bias[3];  // the gyro's resting values (gravity-free rotation bias), from "Calibrate motion"
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     bool skip_launcher; // Skip the start screen on launch; menu toggle restores it.

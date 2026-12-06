@@ -551,6 +551,16 @@ extern "C" void controls_tab_draw(float scale) {
             if (done_ok) memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
         }
         opt_indent(-1);
+        if (!gyro) opt_disable_next("No controller with a gyro");
+        if (opt_toggle("Gyro aim", &g_settings.gyro_aim, true,
+                       "Turn a controller with a gyro to aim the bow, slingshot, beetle, and first-person view."))
+            settings_save();
+        opt_indent(1);
+        if (!gyro || !g_settings.gyro_aim)
+            opt_disable_next(!gyro ? "No controller with a gyro" : "Needs Gyro aim");
+        opt_slider("Gyro aim sensitivity", &g_settings.gyro_sens, 0.1f, 2.0f, 0.1f, 1.0f, "%.2fx",
+                   "How far the aim moves when you turn a controller with a gyro.");
+        opt_indent(-1);
     }
     opt_section("Feedback");
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
