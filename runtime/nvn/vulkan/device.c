@@ -388,6 +388,9 @@ static void create_device(void) {
     bool coop_ext = has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     if (coop_ext) ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
 #endif
+#ifdef VK_EXT_primitive_topology_list_restart
+    bool list_restart_ext = has_ext(ep, ne, VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME);
+#endif
 #ifdef __linux__
     // the guest heap as driver memory mapped at HEAP_BASE (exec.c backend_guest_heap_prepare)
     g_vk.dmabuf = has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
@@ -436,7 +439,16 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
+#ifdef VK_EXT_primitive_topology_list_restart
+    VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT have_lr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT};
+    if (list_restart_ext) have_lr.pNext = have.pNext, have.pNext = &have_lr;
+#endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+#ifdef VK_EXT_primitive_topology_list_restart
+    g_vk.list_restart = list_restart_ext && have_lr.primitiveTopologyListRestart;
+    if (g_vk.list_restart) ext[n_ext++] = VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME;
+#endif
 #ifdef VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME
     g_vk.fifo_latest = fifo_latest_ext && have_fifo.presentModeFifoLatestReady;
     if (g_vk.fifo_latest)
@@ -561,6 +573,12 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
         .presentModeFifoLatestReady = VK_TRUE};
     if (g_vk.fifo_latest) en_fifo.pNext = f.pNext, f.pNext = &en_fifo;
+#endif
+#ifdef VK_EXT_primitive_topology_list_restart
+    VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT en_lr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT,
+        .primitiveTopologyListRestart = VK_TRUE};
+    if (g_vk.list_restart) en_lr.pNext = f.pNext, f.pNext = &en_lr;
 #endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT en_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE};
