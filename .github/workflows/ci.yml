@@ -56,8 +56,12 @@ jobs:
         run: python3 tools/test_settings_keys.py
       - name: Menu row labels (short, unique, not all capitals)
         run: python3 tools/test_menu_rows.py
+      - name: Preset saves keep comments and unknown keys
+        run: python3 tools/test_preset_patch.py
       - name: UI palette, type scale, contrast and scrim
         run: python3 tools/test_ui_palette.py
+      - name: UI pushes and pops its ImGui state evenly
+        run: python3 tools/test_ui_balance.py
       - name: Windowless setup for RecompLauncher (--prepare, no game files)
         run: DEPS="/opt/sdl3" python3 tools/test_prepare.py
       - name: Game-files delete guard (links, outside the data folder)
