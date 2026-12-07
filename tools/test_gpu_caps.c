@@ -84,6 +84,42 @@ int main(void) {
         const char *t = gpu_caps_reason_text((GpuWhy)w);
         CHECK(t && *t);
     }
+    // No two reasons share a text, and none falls to "unknown": one text for two causes made issue #34's reporters read
+    // "not found beside the game" for a missing NVIDIA driver core.
+    for (int a = 0; a < GPU_WHY_COUNT; a++) {
+        CHECK(strcmp(gpu_caps_reason_text((GpuWhy)a), "unknown") != 0);
+        for (int b = a + 1; b < GPU_WHY_COUNT; b++)
+            CHECK(strcmp(gpu_caps_reason_text((GpuWhy)a), gpu_caps_reason_text((GpuWhy)b)) != 0);
+    }
+    // DLSS's own reasons map into the table: only DLSS_OK is OK, none is left at "not checked" (a new DlssWhy that the
+    // mapping forgot would fall there), and the missing DLL and the missing driver core stay apart.
+    for (int w = 0; w < DLSS_WHY_COUNT; w++) {
+        GpuWhy g = gpu_why_of_dlss((DlssWhy)w);
+        CHECK((w == DLSS_OK) == (g == GPU_WHY_OK));
+        CHECK(g != GPU_WHY_NOT_CHECKED);
+    }
+    CHECK(gpu_why_of_dlss(DLSS_NO_RUNTIME) == GPU_WHY_NO_RUNTIME);
+    CHECK(gpu_why_of_dlss(DLSS_NO_DRIVER_CORE) == GPU_WHY_NO_DRIVER_CORE);
+    CHECK(gpu_why_of_dlss(DLSS_NO_RUNTIME) != gpu_why_of_dlss(DLSS_NO_DRIVER_CORE));
+    // A driver that is too old is not "the GPU does not support the engine", and a non-RTX GPU is not either:
+    // each DLSS verdict keeps its own reason and text (the ablation's recurring half-fix, pinned here).
+    CHECK(gpu_why_of_dlss(DLSS_NEEDS_DRIVER) == GPU_WHY_NEEDS_DRIVER);
+    CHECK(gpu_why_of_dlss(DLSS_NEEDS_RTX) == GPU_WHY_NEEDS_RTX);
+    CHECK(gpu_why_of_dlss(DLSS_NEEDS_RTX) != GPU_WHY_NEEDS_GPU);
+    CHECK(gpu_why_of_dlss(DLSS_NEEDS_DRIVER) != gpu_why_of_dlss(DLSS_NEEDS_RTX));
+    CHECK(strstr(gpu_caps_reason_text(GPU_WHY_NEEDS_DRIVER), "driver"));
+    CHECK(strstr(gpu_caps_reason_text(GPU_WHY_NEEDS_RTX), "RTX"));
+    CHECK(strcmp(gpu_caps_reason_text(GPU_WHY_NEEDS_RTX), gpu_caps_reason_text(GPU_WHY_NEEDS_GPU)) != 0);
+    // NGX's answer, with the folders that hold the runtime: the driver verdict wins when the runtime is somewhere;
+    // "available" is OK; "no" with the runtime nowhere is the missing runtime, not the GPU (nor the driver: issue #34,
+    // a current driver was told it was too old while nvngx_dlss.dll sat in no folder NGX looks); "no" with it somewhere stays the GPU.
+    CHECK(dlss_why_of_caps(true, false, 0) == DLSS_NO_RUNTIME);
+    CHECK(dlss_why_of_caps(true, true, 1) == DLSS_NEEDS_DRIVER);
+    CHECK(dlss_why_of_caps(false, true, 0) == DLSS_OK);
+    CHECK(dlss_why_of_caps(true, true, 0) == DLSS_OK);  // (available: NGX found a runtime itself)
+    CHECK(dlss_why_of_caps(false, false, 0) == DLSS_NO_RUNTIME);
+    CHECK(dlss_why_of_caps(false, false, 2) == DLSS_NEEDS_RTX);
+    CHECK(!strstr(gpu_caps_reason_text(GPU_WHY_NO_DRIVER_CORE), "beside the game"));
     CHECK(!gpu_caps_row((GpuEngine)999));
     CHECK(!gpu_caps_available((GpuEngine)999));
     CHECK(gpu_caps_why((GpuEngine)999) == GPU_WHY_COUNT);

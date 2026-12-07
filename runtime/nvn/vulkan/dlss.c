@@ -2,9 +2,9 @@
 // (the owner's code, MIT here), reduced to this chain's inputs. NVIDIA's NGX SDK is not in this repo (its license):
 // a build with LARECOMP_NGX_SDK compiles the engine in; without it only the stubs at the end are here. The DLSS
 // runtime (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.<version>) and Frame Generation's (nvngx_dlssg.dll; Linux
-// libnvidia-ngx-dlssg.so.<version>) are looked for in LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder;
-// the x86-64 releases ship them beside the exe. NGX's core (_nvngx.dll; Linux libnvidia-ngx.so.1) comes with NVIDIA's
-// driver and must never sit beside the game.
+// libnvidia-ngx-dlssg.so.<version>) are looked for in LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder,
+// then the data folder (where a player puts files the game uses); the x86-64 releases ship them beside the exe. NGX's
+// core (_nvngx.dll; Linux libnvidia-ngx.so.1) comes with NVIDIA's driver and must never sit beside the game.
 #include "dlss.h"
 
 #include "../../hle/nv_core_find.h"
@@ -45,8 +45,8 @@ typedef struct {
     DlssWhy why;
     DlssgWhy dlssg;  // DLSSG_NOT_CHECKED until dlssg_probe, once dlss_init has the device
     bool dlssg_tried;
-    wchar_t wdirs[2][1024];
-    const wchar_t *wpaths[2];
+    wchar_t wdirs[4][1024];
+    const wchar_t *wpaths[4];
     int npaths;
 } DlssLib;
 
@@ -103,13 +103,16 @@ static bool runtime_present(const char *dir, const char *name)
 #endif
 }
 
-// The folders NGX looks for its runtimes in: LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder.
-static int runtime_dirs(char dirs[2][1024])
+// The folders NGX looks for its runtimes in: LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder,
+// then the data folder (issue #34: players put the DLLs where the game's files are, not only beside the exe)
+static int runtime_dirs(char dirs[4][1024])
 {
     int nd = 0;
     if (dir_from_env_or_exe(dirs[nd], 1024, NULL)) nd++;
     char ngx[1100];
-    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx")) snprintf(dirs[nd++], 1024, "%s", ngx);
+    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx") && nd < 4) snprintf(dirs[nd++], 1024, "%s", ngx);
+    const char *root = rt_data_root();
+    if (root && *root && nd < 4) snprintf(dirs[nd++], 1024, "%s", root);
     return nd;
 }
 
@@ -142,29 +145,27 @@ static DlssWhy probe(void)
     vkGetPhysicalDeviceProperties(g.phys, &props);
     if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
 #ifdef _WIN32
-    // NGX's loader is only known to work with the core in System32. 0.8.7 also let a core found in the registered
-    // folder or the DriverStore through, and NGX's init crashed on an RTX 4080 / driver 617.42 (#51): such a core is
-    // reported and left alone until NGX is shown to load it. (a missing core is not a driver-version verdict: the text
-    // says so)
-    wchar_t sysdir[MAX_PATH];
-    UINT sysn = GetSystemDirectoryW(sysdir, MAX_PATH);
-    if (!sysn || sysn >= MAX_PATH || !nv_core_in_dir(sysdir)) {
-        LOG("[temporal] dlss: _nvngx.dll is not in System32%s\n",
-            nv_core_present() ? " (it is in the driver's own folder, which NGX is not given)" : "");
-        g.why = DLSS_NO_DRIVER_CORE;
-        return g.why;
-    }
-    LOG("[temporal] dlss: _nvngx.dll found in System32, starting NGX\n");  // (a crash right after this line is NGX's init)
+    // Recent drivers keep the core in their DriverStore package (registered under NGXCore), not System32 (#34).
+    // NGX's static loader loads _nvngx.dll by name and crashes its init when it cannot find it (#51, 0.8.7): checking
+    // it exists was not enough, its folder must join the DLL search path. The System32-only gate (0.8.8) stopped the
+    // crash by making DLSS unavailable on those drivers instead. (a missing core is not a driver-version verdict)
+    wchar_t coredir[MAX_PATH + 16];
+    if (!nv_core_dir(coredir, MAX_PATH + 16)) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
+    AddDllDirectory(coredir);  // (kept for the process: feature creation may load the core again, later)
+    LOG("[temporal] dlss: _nvngx.dll in %ls, starting NGX\n", coredir);  // (a crash right after this line is NGX's init)
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
     dlclose(core);
 #endif
-    char dirs[2][1024];
+    char dirs[4][1024];
     int nd = runtime_dirs(dirs);
     g.npaths = 0;
     for (int i = 0; i < nd; i++) {
-        if (!runtime_present(dirs[i], dlss_runtime_name()) || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
+        // (each folder searched is in the log, with the verdict: Longshot's vk_dlss.cpp names them too)
+        const bool present = runtime_present(dirs[i], dlss_runtime_name());
+        LOG("[temporal] dlss: %s %s in %s\n", dlss_runtime_name(), present ? "found" : "not found", dirs[i]);
+        if (!present || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
         g.wpaths[g.npaths] = g.wdirs[g.npaths];
         g.npaths++;
     }
@@ -199,10 +200,12 @@ static DlssWhy probe(void)
     NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
     NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &major);
     NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minor);
-    if (needs_driver) g.why = DLSS_NEEDS_DRIVER;
-    else if (!available) g.why = DLSS_NEEDS_RTX;
-    else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
-    else g.why = DLSS_OK, g.ngx = true;
+    // (g.npaths: the folders that hold the runtime. None, and NGX says no: the runtime is the likely reason, not the GPU)
+    g.why = dlss_why_of_caps(needs_driver, available, g.npaths);
+    if (g.why == DLSS_OK) {
+        if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
+        else g.ngx = true;
+    }
     if (g.why == DLSS_NEEDS_DRIVER)  // (the installed driver, decoded, next to NGX's minimum: a 617.14 report shows which)
         LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer (installed %u.%u.%u)\n", major, minor,
             nv_driver_major(props.driverVersion), nv_driver_minor(props.driverVersion), nv_driver_patch(props.driverVersion));
@@ -233,7 +236,7 @@ static DlssgWhy dlssg_probe(void)
         return g.dlssg = DLSSG_NEEDS_DRIVER;
     }
     if (!available) return g.dlssg = DLSSG_NEEDS_RTX40;
-    char dirs[2][1024];
+    char dirs[4][1024];
     int nd = runtime_dirs(dirs);
     for (int i = 0; i < nd; i++)
         if (runtime_present(dirs[i], dlssg_runtime_name())) return g.dlssg = DLSSG_OK;

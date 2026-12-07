@@ -25,14 +25,20 @@ int main(int argc, char **argv) {
         assert(g_settings.recommended_pending);  // (the start screen queued it)
         settings_resolve_defaults(false);
         g_gpu_tier = GPU_TIER_HIGH;
-        settings_apply_pending(UPSCALE_FSR);  // (a High card that runs FSR 4: it gets it, and its own anti-aliasing)
+        settings_apply_pending(UPSCALE_FSR);  // (a High card that runs FSR 4: Native AA at the display's size)
         assert(!g_settings.recommended_pending);
-        assert(g_settings.upscaler == UPSCALE_FSR && !g_settings.upscaler_auto && g_settings.antialias == AA_OFF);
+        assert(g_settings.upscaler == UPSCALE_FSR_AA && !g_settings.upscaler_auto && g_settings.antialias == AA_OFF);
+        assert(g_settings.fps_target == FPS_120 && g_settings.framegen == FRAMEGEN_AUTO);
         assert(g_settings.shadow_quality == SHADOW_HIGH && g_settings.ao_quality == AO_HIGH && g_settings.anisotropy == 16);
-        settings_apply_recommended(GPU_TIER_HIGH, -1);  // (no temporal engine here: the default upscaler and SMAA)
+        settings_apply_recommended(GPU_TIER_HIGH, UPSCALE_DLSS);  // (DLSS keeps its scaling mode; the frame rate is the same)
+        assert(g_settings.upscaler == UPSCALE_DLSS && g_settings.fps_target == FPS_120 && g_settings.framegen == FRAMEGEN_AUTO);
+        settings_apply_recommended(GPU_TIER_HIGH, -1);  // (no temporal engine here: the default upscaler, SMAA, the game's own rate)
         assert(g_settings.upscaler == g_default_upscaler && g_settings.upscaler_auto && g_settings.antialias == AA_SMAA);
+        assert(g_settings.fps_target == FPS_AUTO && g_settings.framegen == FRAMEGEN_OFF);
+        settings_apply_recommended(GPU_TIER_HIGH, UPSCALE_FSR);  // (then a player picks a lower tier: both reset)
         settings_apply_recommended(GPU_TIER_MID, UPSCALE_DLSS);  // (only High takes the temporal engine)
         assert(g_settings.upscaler == g_default_upscaler && g_settings.antialias == AA_SMAA);
+        assert(g_settings.fps_target == FPS_AUTO && g_settings.framegen == FRAMEGEN_OFF);
         settings_apply_pending(UPSCALE_FSR);  // (nothing queued now: unchanged)
         assert(g_settings.upscaler == g_default_upscaler);
         return 0;

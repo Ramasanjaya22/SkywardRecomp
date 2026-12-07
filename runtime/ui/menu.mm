@@ -403,9 +403,10 @@ static void tab_display(void) {
         static int tier = -1;
         if (tier < 0) tier = g_gpu_tier;
         char d[400];
-        snprintf(d, sizeof d, "Sets resolution, upscaler, anti-aliasing, shadows, ambient occlusion and anisotropic "
-                 "filtering in one go. This PC's graphics card is detected as %s. Low: lightest. High: sharpest shadows "
-                 "and ambient occlusion. The screen filter and the window are left as they are.",
+        snprintf(d, sizeof d, "Sets resolution, upscaler, anti-aliasing, shadows, ambient occlusion, anisotropic "
+                 "filtering and the frame rate in one go. This PC's graphics card is detected as %s. Low: lightest. "
+                 "High: sharpest, and on a card that runs AMD FSR or NVIDIA DLSS: 120 fps with frame generation on Auto. "
+                 "The screen filter and the window are left as they are.",
                  g_gpu_tier_names[g_gpu_tier]);
         if (opt_choice("Quality preset", &tier, g_gpu_tier_names, 3, g_gpu_tier, d, false))
             settings_apply_recommended(tier, gpu_caps_best_temporal()), settings_save();

@@ -26,8 +26,9 @@ extern "C" void difficulty_draw(float scale) {
                        "The game's text language, as its own system setting. Applies when the game restarts."))
             settings_save();
     }
-    if (opt_toggle("Mirror mode", &g_settings.mirror_mode, false, "Mirrors the game world."))
-        settings_save();
+    // (Mirror mode is hidden: with it on, the world flipped/displaced as dynamic resolution hunted (issue #57),
+    // and fixing the composite detection was not worth the false-positive risk. g_settings.mirror_mode stays
+    // false - see settings.c.)
     if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false, "Start the game directly on launch."))
         settings_save();
     opt_section("On screen");

@@ -74,7 +74,9 @@ void slow_frame_present(uint64_t now, uint64_t gcpu) {
         if (limit < 0) limit = 0;
     }
     if (!limit) return;
+    static bool log_loads = false;  // LARECOMP_SLOW_FRAME_LOADS=1: the frames of a load get their line too (they share the 20 a minute)
     static uint64_t last, frames, changed_at, win_start, win_lines, win_busy, win_load;
+    if (!last) { const char *l = getenv("LARECOMP_SLOW_FRAME_LOADS"); log_loads = l && *l && *l != '0'; }
     static Snap prev;
     Snap cur;
     snap(&cur, gcpu);
@@ -97,14 +99,15 @@ void slow_frame_present(uint64_t now, uint64_t gcpu) {
         char lv[64];
         bool play = level_check(now, &changed_at, lv, sizeof lv);
         if (!win_start) win_start = now;
-        if (!play || now - changed_at < LOAD_NS) win_load++;
+        bool load = !play || now - changed_at < LOAD_NS;
+        if (load && !log_loads) win_load++;
         else if (win_lines >= LINES_PER_WINDOW) win_busy++;
         else {
             win_lines++;
             extern uint64_t renderer_present_count(void);
             char b[640];
-            int n = snprintf(b, sizeof b, "[slow] frame %llu %llu ms in %s:", (unsigned long long)renderer_present_count(),
-                             (unsigned long long)(gap / 1000000), lv);
+            int n = snprintf(b, sizeof b, "[slow] frame %llu %llu ms in %s%s:", (unsigned long long)renderer_present_count(),
+                             (unsigned long long)(gap / 1000000), lv, load ? " (load)" : "");
             const char *sep = " ";
 #define PART(...) do { if (n < (int)sizeof b) n += snprintf(b + n, sizeof b - n, __VA_ARGS__); sep = ", "; } while (0)
             uint64_t v = d(cur.pipes, prev.pipes), hits = d(cur.hits, prev.hits);

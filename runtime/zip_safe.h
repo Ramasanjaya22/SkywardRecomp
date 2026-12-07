@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // What an archive may contain. NULL in zip_safe_extract means these defaults; a caller that knows its mod sizes
 // may pass tighter ones.
 typedef struct {
@@ -22,3 +26,7 @@ void zip_safe_default_limits(ZipSafeLimits *limits);
 // deletes it. Entries with method 0 (stored) or 8 (deflate) only; zip64, encryption and links are refused.
 bool zip_safe_extract(const char *zip_path, const char *staging_dir, const ZipSafeLimits *limits, char *err,
                       size_t err_size);
+
+#ifdef __cplusplus
+}
+#endif

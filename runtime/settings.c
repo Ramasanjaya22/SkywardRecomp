@@ -178,19 +178,29 @@ void settings_set_gpu(const char *name, bool integrated, unsigned long long vram
 void settings_apply_recommended(int t, int best_temporal) {
     Settings *s = &g_settings;
     bool temporal = t == GPU_TIER_HIGH && best_temporal >= 0;  // (the best engine this GPU runs: FSR 4 / 3.1 or DLSS)
-    s->upscaler_auto = !temporal, s->upscaler = temporal ? best_temporal : g_default_upscaler;
+    // FSR's Native AA is the same engine at the display's size: FSR 4 where the GPU runs it (RDNA 4), else 3.1. DLSS
+    // keeps its scaling mode: DLAA's full-size pass would eat the frame budget a 120 fps target leaves.
+    int engine = best_temporal == UPSCALE_FSR ? UPSCALE_FSR_AA : best_temporal;
+    s->upscaler_auto = !temporal, s->upscaler = temporal ? engine : g_default_upscaler;
     s->res_auto = true, s->res_mode = g_default_res_mode;
     s->antialias = t == GPU_TIER_LOW || temporal ? AA_OFF : AA_SMAA;  // (a temporal upscaler anti-aliases itself)
     s->shadow_quality = t == GPU_TIER_HIGH ? SHADOW_HIGH : SHADOW_DEFAULT;
     s->ao_quality = t == GPU_TIER_HIGH ? AO_HIGH : AO_SWITCH;
     s->anisotropy = t == GPU_TIER_LOW ? 4 : t == GPU_TIER_MID ? 8 : 16;
+    // 120 fps: the game's timestep follows the target (hle/framepace.c). Frame generation Auto fills the headroom of a
+    // display faster than the game's cadence and turns itself off, with a logged reason, when there is none or the GPU
+    // can't make frames (nvn/vulkan/framegen_sched.h). Only the cards that run a temporal engine were measured for it;
+    // a lower tier picked from the menu goes back to the game's own rate.
+    s->fps_target = temporal ? FPS_120 : FPS_AUTO;
+    s->framegen = temporal ? FRAMEGEN_AUTO : FRAMEGEN_OFF;
 }
 
 void settings_apply_pending(int best_temporal) {
     if (!g_settings.recommended_pending) return;
     g_settings.recommended_pending = false;
     settings_apply_recommended(g_gpu_tier, best_temporal);
-    LOG("[settings] recommended video settings for tier %s applied (upscaler %d)\n", g_gpu_tier_names[g_gpu_tier], g_settings.upscaler);
+    LOG("[settings] recommended video settings for tier %s applied (upscaler %d, fps %d, framegen %d)\n",
+        g_gpu_tier_names[g_gpu_tier], g_settings.upscaler, g_settings.fps_target, g_settings.framegen);
     settings_save();
 }
 
@@ -376,7 +386,7 @@ void settings_load(void) {
         else if (!strcmp(key, "move_360")) g_settings.move_360 = atoi(val) != 0;
         else if (!strcmp(key, "blur_removal")) g_settings.blur_removal = atoi(val) != 0;
         else if (!strcmp(key, "hide_hero_icon")) g_settings.hide_hero_icon = atoi(val) != 0;
-        else if (!strcmp(key, "mirror_mode")) g_settings.mirror_mode = atoi(val) != 0;
+        else if (!strcmp(key, "mirror_mode")) g_settings.mirror_mode = false;  // (hidden: always off, issue #57)
         else if (!strcmp(key, "prompts")) g_settings.prompts = !strcmp(val, "nintendo") ? PROMPTS_NINTENDO : !strcmp(val, "xbox") ?
                                                               PROMPTS_XBOX : !strcmp(val, "playstation") ? PROMPTS_PLAYSTATION : PROMPTS_AUTO;
         else if (!strcmp(key, "menu_confirm")) g_settings.menu_confirm = !strcmp(val, "game") ? MENU_CONFIRM_GAME

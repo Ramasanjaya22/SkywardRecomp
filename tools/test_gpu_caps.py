@@ -16,7 +16,7 @@ build = ROOT / "build"
 build.mkdir(exist_ok=True)
 
 SRC = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Iruntime",
-       "runtime/nvn/gpu_caps.c", "tools/test_gpu_caps.c"]
+       "runtime/nvn/gpu_caps.c", "runtime/nvn/vulkan/dlss_why.c", "tools/test_gpu_caps.c"]
 
 # A stored engine compared against an UPSCALE_* value re-derives engine identity outside the table, and the site drifts
 # the moment a row changes. The table (the selector) and the settings serializer are the named places allowed to name

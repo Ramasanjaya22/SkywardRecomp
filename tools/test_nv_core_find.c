@@ -26,13 +26,15 @@ int main(int argc, char **argv) {
     swprintf(slash, MAX_PATH, L"%ls\\", b);
     _wmkdir(root), _wmkdir(repo), _wmkdir(a), _wmkdir(b), _wmkdir(c);
     CHECK(!nv_core_in_dir(a), "empty package has no core");
-    CHECK(!nv_core_in_store(repo), "no core anywhere in the store");
+    CHECK(!nv_core_in_store(repo, NULL, 0), "no core anywhere in the store");
     touch(c, L"_nvngx.dll");  // not an nv_ package: ignored
-    CHECK(!nv_core_in_store(repo), "a non-nv_ folder's core is not NVIDIA's");
+    CHECK(!nv_core_in_store(repo, NULL, 0), "a non-nv_ folder's core is not NVIDIA's");
     touch(b, L"_nvngx.dll");
     CHECK(nv_core_in_dir(b), "core found in its folder");
     CHECK(nv_core_in_dir(slash), "a trailing slash is fine (the registry's FullPath has one)");
-    CHECK(nv_core_in_store(repo), "core found in the second nv_ package");
+    CHECK(nv_core_in_store(repo, NULL, 0), "core found in the second nv_ package");
+    wchar_t found[MAX_PATH];
+    CHECK(nv_core_in_store(repo, found, MAX_PATH) && nv_core_in_dir(found), "the store names the package holding the core");
     CHECK(!nv_core_in_dir(L""), "empty path");
     printf(failed ? "test_nv_core_find: %d failed\n" : "test_nv_core_find: all cases passed\n", failed);
     return failed ? 1 : 0;

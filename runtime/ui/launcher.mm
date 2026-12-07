@@ -11,6 +11,15 @@
 #import <QuartzCore/CAMetalLayer.h>
 #endif
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>  // (the update helper: started outside plat_spawn's job, which dies with us)
+#endif
 #include <ctype.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -32,6 +41,8 @@
 #include "mods/mods_install.h"
 #include "mods/mods_manager.h"
 #include "mods/mods_http.h"
+#include "zip_safe.h"
+#include "cache_sha256.h"
 #include "extract_current.h"
 #include "osk.h"
 #include "pad_nav.h"
@@ -124,13 +135,34 @@ extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }
 // beta_<n>: they never offer a hotfix; builds before Beta 5.3 don't know v0.<n>.<m> either.) Offline / no curl /
 // anything unexpected: nothing is shown.
 #define RELEASES_URL "https://api.github.com/repos/Ramasanjaya22/SkywardRecomp/releases?per_page=100"
-#define RELEASE_PAGE "https://github.com/Ramasanjaya22/SkywardRecomp/releases/tag/"
 
 #include "update_tags.h"  // tag_rank, tag_label
+#include "update_install.h"  // update_asset_name, update_find_asset, update_asset_url_ok
 
 static std::string g_update_tag;  // a newer release's tag (g_update_lock)
 static int g_update_state;        // 0 not asked yet, 1 asking, 2 asked (g_update_tag: the newer release, if any), 3 failed (g_update_lock)
 static pthread_mutex_t g_update_lock = PTHREAD_MUTEX_INITIALIZER;
+// The newer release's file for this platform (when it has one) and its SHA256SUMS (g_update_lock): the
+// in-game updater below downloads these; empty when this platform has no asset in that release.
+static std::string g_update_asset_url, g_update_asset_name, g_update_sums_url;
+static uint64_t g_update_asset_size;
+
+// This platform's release asset (update_install.h): which file names the update, per build target.
+static int update_host_platform(void) {
+#if defined(_WIN32)
+#if defined(__aarch64__)
+    return UP_WIN_ARM64;
+#else
+    return UP_WIN_X64;
+#endif
+#elif defined(__APPLE__)
+    return UP_MAC_ARM64;  // (the only macOS release asset)
+#elif defined(__aarch64__)
+    return UP_LINUX_ARM64;
+#else
+    return UP_LINUX_X64;
+#endif
+}
 
 static void *update_thread(void *) {
     std::string body;
@@ -178,8 +210,23 @@ static void *update_thread(void *) {
         at = q2;
     }
     if (!best.empty()) fprintf(stderr, "[launcher] update available: %s (this build %s)\n", best.c_str(), LARECOMP_VERSION);
+    // This platform's asset in that release (issue #55: autodownload the latest release in the launcher).
+    std::string asset_url, asset_name, sums_url;
+    uint64_t asset_size = 0;
+    if (!best.empty()) {
+        asset_name = update_asset_name(best, update_host_platform());
+        UpdateAsset a;
+        if (!asset_name.empty() && update_find_asset(body, asset_name, &a) && update_asset_url_ok(a.url))
+            asset_url = a.url, asset_size = a.size;
+        UpdateAsset s;
+        if (update_find_asset(body, "SHA256SUMS", &s) && update_asset_url_ok(s.url)) sums_url = s.url;
+        if (asset_url.empty())  // (test: LARECOMP_UPDATE_TAGS names no assets; this supplies the download url)
+            if (const char *au = getenv("LARECOMP_UPDATE_ASSET_URL"); au && update_asset_url_ok(au)) asset_url = au;
+    }
     pthread_mutex_lock(&g_update_lock);
     g_update_tag = best;
+    g_update_asset_url = asset_url, g_update_asset_name = asset_name, g_update_asset_size = asset_size;
+    g_update_sums_url = sums_url;
     g_update_state = 2;
     pthread_mutex_unlock(&g_update_lock);
     return NULL;
@@ -198,6 +245,353 @@ static void start_update_check() {
         g_update_state = 3;
         pthread_mutex_unlock(&g_update_lock);
     }
+}
+
+// ------------------------------------------------------------------ update install (issue #55)
+// The UPDATE row autodownloads this platform's latest release asset in the launcher (fetched from GitHub's
+// releases API by the check above; mods_http_download: HTTPS to this repo's releases only -
+// update_asset_url_ok), checks it against SHA256SUMS when the release ships one, and prepares it: Windows
+// extracts the zip (a PowerShell helper copies it over the exe folder when the player confirms the restart -
+// the exe and its DLLs are locked while running); Linux swaps the AppImage/binary file; macOS swaps the .app
+// bundle. Done, the player is asked to restart (Later keeps the pill as the reminder). The install folder is
+// only touched once the download verified whole. No browser is ever opened for an update: a build with no
+// install target (a loose macOS binary), a RecompLauncher install (it updates itself), or
+// LARECOMP_NO_UPDATE_INSTALL simply re-checks on click.
+enum UpdateInstallState { UIS_IDLE, UIS_DOWNLOADING, UIS_INSTALLING, UIS_READY, UIS_INSTALLED, UIS_FAILED };
+static std::atomic<int> g_install_state{0};
+static std::atomic<double> g_install_frac{-1};
+static std::string g_install_err;  // (g_update_lock)
+static std::atomic<bool> g_restart_dismissed{false};  // (restart prompt: Later pressed for this install)
+static bool g_update_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:update: show the restart prompt)
+#ifdef _WIN32
+// The prepared Windows install, run when the player confirms the restart (g_update_lock)
+static std::string g_upd_ps, g_upd_script, g_upd_src, g_upd_dst, g_upd_exe, g_upd_log, g_upd_cleanup;
+#endif
+
+static bool file_exists(const std::string &p);  // (defined with the game files below)
+
+static bool update_install_supported(void) {
+    static const bool ok = [] {
+        if (getenv("LARECOMP_NO_UPDATE_INSTALL")) return false;
+        char eb[1100] = "";
+        if (!plat_exe_path(eb, sizeof eb)) return false;
+#if defined(__APPLE__)
+        // (only a bundled .app can be swapped for the release .app; a loose binary has nowhere to install to)
+        return strstr(eb, ".app/Contents/MacOS/") != NULL;
+#else
+        return true;  // (Windows: the exe folder; Linux: the AppImage/binary file - both replaced on restart)
+#endif
+    }();
+    return ok;
+}
+
+extern "C" {
+static bool update_download_progress(uint64_t done, uint64_t total, void *) {
+    if (total) g_install_frac = (double)done / (double)total;
+    return true;
+}
+}
+
+static std::string update_file_sha256(const std::string &path) {
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return "";
+    CacheSha256 h;
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) h.add(buf, n);
+    fclose(f);
+    return h.finish();
+}
+
+static std::string update_read_file(const std::string &path) {
+    std::string text;
+    if (FILE *f = fopen(path.c_str(), "rb")) {
+        char buf[8192];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (8u << 20)) text.append(buf, n);
+        fclose(f);
+    }
+    return text;
+}
+
+#if defined(__linux__)
+static bool update_copy_file(const std::string &src, const std::string &dst) {
+    FILE *in = fopen(src.c_str(), "rb"), *out = in ? fopen(dst.c_str(), "wb") : NULL;
+    if (!in || !out) {
+        if (in) fclose(in);
+        if (out) fclose(out);
+        return false;
+    }
+    unsigned char buf[65536];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) ok &= fwrite(buf, 1, n, out) == n;
+    fclose(in);
+    ok &= fclose(out) == 0;
+    return ok;
+}
+#endif
+
+#ifdef _WIN32
+// Start the PowerShell helper outside plat_spawn: its per-child job is KILL_ON_JOB_CLOSE, so a helper spawned
+// that way would be killed with the game instead of finishing the install after it.
+static bool update_spawn_helper(const std::string &program, const std::vector<std::string> &args) {
+    std::string cmd;
+    auto add = [&](const std::string &a) {
+        if (!cmd.empty()) cmd += ' ';
+        if (a.find_first_of(" \t") == std::string::npos) cmd += a;
+        else cmd += "\"" + a + "\"";
+    };
+    for (auto &a : args) if (a.find('"') != std::string::npos) return false;  // (a quote would break the quoting above)
+    add(program);
+    for (auto &a : args) add(a);
+    int wn = MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, NULL, 0);
+    if (wn <= 0) return false;
+    std::vector<wchar_t> wcmd((size_t)wn);
+    MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, wcmd.data(), wn);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    BOOL ok = CreateProcessW(NULL, wcmd.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    if (!ok) return false;
+    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    return true;
+}
+#endif
+
+static void *update_install_thread(void *) {
+    std::string url, name, sums_url, tag;
+    uint64_t size = 0;
+    {
+        pthread_mutex_lock(&g_update_lock);
+        url = g_update_asset_url, name = g_update_asset_name, sums_url = g_update_sums_url, tag = g_update_tag;
+        size = g_update_asset_size;
+        pthread_mutex_unlock(&g_update_lock);
+    }
+    auto fail = [](const std::string &msg) -> void * {
+        pthread_mutex_lock(&g_update_lock);
+        g_install_err = msg;
+        pthread_mutex_unlock(&g_update_lock);
+        g_install_state = UIS_FAILED;
+        fprintf(stderr, "[launcher] update: %s\n", msg.c_str());
+        return NULL;
+    };
+    if (url.empty() || name.empty())
+        return fail("This update has no downloadable file for this platform. Nothing was downloaded.");
+    const std::string root = std::string(rt_data_root()) + "/cache/update";
+    plat_remove_tree(root.c_str());
+    mkdir((std::string(rt_data_root()) + "/cache").c_str(), 0755);
+    if (mkdir(root.c_str(), 0755) != 0 && !file_exists(root))
+        return fail("Couldn't create the update folder in the data folder. Nothing was installed.");
+    const std::string dl = root + "/" + name;
+    fprintf(stderr, "[launcher] update: downloading %s (%llu bytes)\n", name.c_str(), (unsigned long long)size);
+    g_install_frac = -1;
+    g_install_state = UIS_DOWNLOADING;
+    {
+        ModsHttpOpts opts;
+        mods_http_defaults(&opts);
+        opts.max_bytes = size ? size + (16ull << 20) : (1ull << 30);
+        opts.progress = update_download_progress;
+        char err[256] = "";
+        if (!mods_http_download(url.c_str(), dl.c_str(), &opts, err, sizeof err))
+            return fail(err[0] ? err : "The update download failed. Nothing was installed.");
+    }
+    g_install_state = UIS_INSTALLING;
+    if (!sums_url.empty()) {
+        const std::string sp = root + "/SHA256SUMS";
+        ModsHttpOpts opts;
+        mods_http_defaults(&opts);
+        opts.max_bytes = 1ull << 20;
+        char err[256] = "";
+        if (!mods_http_download(sums_url.c_str(), sp.c_str(), &opts, err, sizeof err))
+            return fail("Couldn't download the update's checksum list. Nothing was installed.");
+        std::string want;
+        if (!update_sha256sums_lookup(update_read_file(sp), name, &want))
+            return fail("The update's checksum list has no entry for this file. Nothing was installed.");
+        if (update_file_sha256(dl) != want)
+            return fail("The downloaded update didn't match its checksum. Nothing was installed.");
+    } else
+        fprintf(stderr, "[launcher] update: no SHA256SUMS in this release; HTTPS + archive checks only\n");
+
+#if defined(_WIN32)
+    {
+        const std::string staging = root + "/staging";
+        ZipSafeLimits lim = {8ull << 30, 200000};
+        char zerr[128] = "";
+        if (!zip_safe_extract(dl.c_str(), staging.c_str(), &lim, zerr, sizeof zerr))
+            return fail(zerr[0] ? zerr : "The downloaded update couldn't be unpacked. Nothing was installed.");
+        std::string src = staging + "/SkywardRecomp-aarch64";
+        if (!file_exists(src + "/skywardrecomp.exe")) src = staging + "/SkywardRecomp";
+        if (!file_exists(src + "/skywardrecomp.exe")) src = staging;
+        if (!file_exists(src + "/skywardrecomp.exe"))
+            return fail("The downloaded update didn't contain the game. Nothing was installed.");
+        char exebuf[1100] = "";
+        if (!plat_exe_path(exebuf, sizeof exebuf)) return fail("Couldn't find the running game's folder.");
+        std::string exepath = exebuf;
+        size_t slash = exepath.find_last_of("/\\");
+        if (slash == std::string::npos) return fail("Couldn't find the running game's folder.");
+        const std::string installdir = exepath.substr(0, slash);
+        const std::string script = root + "/update.ps1", log = root + "/update.log";
+        FILE *f = fopen(script.c_str(), "wb");
+        if (!f) return fail("Couldn't write the update helper. Nothing was installed.");
+        std::string text = update_windows_helper_script();
+        fwrite(text.data(), 1, text.size(), f);
+        fclose(f);
+        const char *sr = getenv("SystemRoot");
+        std::string ps = std::string(sr ? sr : "C:\\Windows") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        if (!file_exists(ps)) ps = "powershell.exe";
+        pthread_mutex_lock(&g_update_lock);
+        g_upd_ps = ps, g_upd_script = script, g_upd_src = src, g_upd_dst = installdir;
+        g_upd_exe = exepath, g_upd_log = log, g_upd_cleanup = root;
+        pthread_mutex_unlock(&g_update_lock);
+        fprintf(stderr, "[launcher] update: %s downloaded and checked; waiting for the restart\n", tag.c_str());
+        g_restart_dismissed = false;
+        g_install_state = UIS_READY;  // (extracted + verified; the helper copies when the player restarts)
+        return NULL;
+    }
+#elif defined(__APPLE__)
+    {
+        const std::string mnt = root + "/mnt";
+        mkdir(mnt.c_str(), 0755);
+        auto run = [](std::vector<std::string> &a) {
+            std::vector<const char *> av;
+            for (auto &s : a) av.push_back(s.c_str());
+            av.push_back(NULL);
+            PlatProc p = plat_spawn(av.data(), NULL, false);
+            return p && plat_proc_wait(p, true) == 0;
+        };
+        auto detach = [&] { std::vector<std::string> a = {"/usr/bin/hdiutil", "detach", mnt}; run(a); };
+        std::vector<std::string> attach = {"/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mnt, dl};
+        if (!run(attach)) return fail("Couldn't open the downloaded disk image. Nothing was installed.");
+        std::string srcapp;
+        if (DIR *d = opendir(mnt.c_str())) {
+            while (struct dirent *e = readdir(d)) {
+                std::string n = e->d_name;
+                struct stat st;
+                if (n.size() > 4 && n.compare(n.size() - 4, 4, ".app") == 0 &&
+                    stat((mnt + "/" + n).c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+                    srcapp = mnt + "/" + n;
+                    break;
+                }
+            }
+            closedir(d);
+        }
+        if (srcapp.empty()) {
+            detach();
+            return fail("The downloaded disk image had no app. Nothing was installed.");
+        }
+        char exebuf[1100] = "";
+        std::string bundle;
+        if (plat_exe_path(exebuf, sizeof exebuf)) {
+            bundle = exebuf;  // (<Name>.app/Contents/MacOS/<exe>: three folders up is the bundle)
+            for (int i = 0; i < 3 && bundle.rfind('/') != std::string::npos; i++) bundle.resize(bundle.rfind('/'));
+        }
+        if (bundle.size() < 5 || bundle.compare(bundle.size() - 4, 4, ".app") != 0) {
+            detach();
+            return fail("Couldn't find the running app's bundle. Nothing was installed.");
+        }
+        const std::string fresh = bundle + ".update-new", backup = bundle + ".update-old";
+        plat_remove_tree(fresh.c_str()), plat_remove_tree(backup.c_str());
+        std::vector<std::string> ditto = {"/usr/bin/ditto", srcapp, fresh};
+        if (!run(ditto)) {
+            detach();
+            return fail("Couldn't copy the new app out of the disk image. Nothing was installed.");
+        }
+        detach();
+        if (rename(bundle.c_str(), backup.c_str()) != 0) {
+            plat_remove_tree(fresh.c_str());
+            return fail("Couldn't move the current app aside (is the app folder writable?). Nothing was installed.");
+        }
+        if (rename(fresh.c_str(), bundle.c_str()) != 0) {
+            rename(backup.c_str(), bundle.c_str());  // (put the old app back)
+            return fail("Couldn't install the new app. The old version was restored.");
+        }
+        plat_remove_tree(backup.c_str());
+        std::vector<std::string> xa = {"/usr/bin/xattr", "-dr", "com.apple.quarantine", bundle};
+        run(xa);  // (best effort: the release .app is unsigned, as before)
+        fprintf(stderr, "[launcher] update: %s installed over %s\n", tag.c_str(), bundle.c_str());
+        plat_remove_tree(root.c_str());
+        g_restart_dismissed = false;
+        g_install_state = UIS_INSTALLED;
+        return NULL;
+    }
+#else  // Linux: swap the AppImage/binary file (the running mount/inode keeps the old until exit)
+    {
+        std::string dest;
+        if (const char *app = getenv("APPIMAGE"); app && *app) dest = app;
+        else {
+            char eb[1100] = "";
+            if (plat_exe_path(eb, sizeof eb)) dest = eb;  // (a manually built binary, not an AppImage)
+        }
+        if (dest.empty()) return fail("Couldn't find the running program file. Nothing was installed.");
+        const std::string tmp = dest + ".update-tmp";
+        remove(tmp.c_str());
+        if (!update_copy_file(dl, tmp)) return fail("Couldn't copy the new version next to the current program file.");
+        chmod(tmp.c_str(), 0755);
+        if (rename(tmp.c_str(), dest.c_str()) != 0) {
+            remove(tmp.c_str());
+            return fail("Couldn't replace the program file (is its folder writable?). Nothing was installed.");
+        }
+        fprintf(stderr, "[launcher] update: %s installed over %s\n", tag.c_str(), dest.c_str());
+        plat_remove_tree(root.c_str());
+        g_restart_dismissed = false;
+        g_install_state = UIS_INSTALLED;
+        return NULL;
+    }
+#endif
+}
+
+static void start_update_install(void) {
+    int s = g_install_state.load();
+    if (s == UIS_DOWNLOADING || s == UIS_INSTALLING || s == UIS_READY) return;
+    pthread_mutex_lock(&g_update_lock);
+    g_install_err.clear();
+    pthread_mutex_unlock(&g_update_lock);
+    g_restart_dismissed = false;
+    g_install_frac = -1;
+    g_install_state = UIS_DOWNLOADING;
+    pthread_t t;
+    if (pthread_create(&t, NULL, update_install_thread, NULL) == 0) pthread_detach(t);
+    else {
+        pthread_mutex_lock(&g_update_lock);
+        g_install_err = "Couldn't start the update download.";
+        pthread_mutex_unlock(&g_update_lock);
+        g_install_state = UIS_FAILED;
+    }
+}
+
+// Restart into the prepared update: Windows spawns the helper (it waits for this process to exit, copies the
+// update over, relaunches); Linux/macOS spawn the new file/bundle binary. Exits on success.
+static void update_restart_now(void) {
+#if defined(_WIN32)
+    std::string ps, script, src, dst, exe, log, cleanup;
+    pthread_mutex_lock(&g_update_lock);
+    ps = g_upd_ps, script = g_upd_script, src = g_upd_src, dst = g_upd_dst;
+    exe = g_upd_exe, log = g_upd_log, cleanup = g_upd_cleanup;
+    pthread_mutex_unlock(&g_update_lock);
+    std::vector<std::string> args = {"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                                     std::to_string(GetCurrentProcessId()), src, dst, exe, log, cleanup};
+    if (!update_spawn_helper(ps, args)) {
+        pthread_mutex_lock(&g_update_lock);
+        g_install_err = "Couldn't start the update helper (PowerShell). Tap restart again, or use the GitHub page.";
+        pthread_mutex_unlock(&g_update_lock);
+        fprintf(stderr, "[launcher] update: couldn't start the helper on restart\n");
+        return;
+    }
+    fprintf(stderr, "[launcher] update: restarting to install\n");
+    exit(0);
+#else
+    std::string target;
+#if defined(__linux__)
+    if (const char *app = getenv("APPIMAGE")) target = app;
+#endif
+    char eb[1100] = "";
+    if (target.empty() && plat_exe_path(eb, sizeof eb)) target = eb;
+    if (!target.empty()) {
+        const char *av[] = {target.c_str(), NULL};
+        plat_spawn(av, NULL, false);
+    }
+    exit(0);
+#endif
 }
 
 // Started by RecompLauncher (RECOMPLAUNCHER=1): it installs and switches the game's versions itself, so no check, no row.
@@ -2370,6 +2764,56 @@ extern "C" bool input_cursor_hidden(void);
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 static float g_menu_gap = 0.35f;  // space under each item, in line heights
 
+// The download finished and the update is prepared (issue #55): ask for the restart. Later dismisses the
+// prompt for this install; the UPDATE pill stays as the restart reminder.
+static void update_restart_prompt(float s) {
+    int st = g_install_state.load();
+    bool due = ((st == UIS_READY || st == UIS_INSTALLED) && !g_restart_dismissed.load()) || g_update_test;
+    static bool was_due;  // (open on the edge only: an Esc-closed prompt stays closed, the pill is the reminder)
+    if (due && !was_due) ImGui::OpenPopup("##updaterestart");
+    was_due = due;
+    g_update_test = false;
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 560 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(44 * s, 34 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 7 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, PAL_PANEL_V4);
+    bool open = ImGui::BeginPopupModal("##updaterestart", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (open) {
+        std::string tag;
+        pthread_mutex_lock(&g_update_lock);
+        tag = g_update_tag;
+        pthread_mutex_unlock(&g_update_lock);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted("Update ready");
+        ImGui::Spacing();
+#if defined(_WIN32)
+        ImGui::TextDisabled("%s is downloaded and checked. Restart now to install it and reopen with the new version. "
+                            "Your saves and game files stay put.", tag_label(tag, false).c_str());
+#else
+        ImGui::TextDisabled("%s is downloaded, checked and installed. Restart now to use the new version. "
+                            "Your saves and game files stay put.", tag_label(tag, false).c_str());
+#endif
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        float bw = 220 * s, gap = 20 * s;
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
+        int pick = -1;
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Restart now", ImVec2(bw, 48 * s))) pick = 0;
+        ImGui::SameLine(0, gap);
+        if (ImGui::Button("Later", ImVec2(bw, 48 * s))) pick = 1;
+        if (pick == 0) update_restart_now();  // (exits on success)
+        if (pick == 1) g_restart_dismissed = true;
+        if (pick >= 0) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
 // The first PLAY ever (settings.menu_tip_seen): a note on opening the SkywardRecomp menu in game (it isn't obvious),
 // OK starts the game. Returns true once OK is pressed.
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
@@ -4263,6 +4707,7 @@ extern "C" void launcher_run(const char *root) {
         if (pg && !strncmp(pg + 1, "settings", 8) && pg[9] == ':') g_tab_request_ext = atoi(pg + 10);  // settings:<tab>
         if (pg && !strcmp(pg + 1, "delete")) page = SETTINGS, g_files_req = true, g_confirm_delete = true;
         if (pg && !strcmp(pg + 1, "tip")) g_settings.menu_tip_seen = false, g_tip_test = true;
+        if (pg && !strcmp(pg + 1, "update")) g_update_test = true;
         if (pg && !strcmp(pg + 1, "aspect")) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
     }
 
@@ -4381,6 +4826,7 @@ extern "C" void launcher_run(const char *root) {
             bool job = g_busy;
             pthread_mutex_unlock(&g_lock);
             bool hot = job || g_bg_prep || g_prep_wait || shot_at || play_at_env || skip_at_env || io.WantTextInput ||
+                       g_install_state.load() == UIS_DOWNLOADING || g_install_state.load() == UIS_INSTALLING ||
                        now - last_active < 500;
             for (int k = ImGuiKey_NamedKey_BEGIN; !hot && k < ImGuiKey_NamedKey_END; k++) hot = io.KeysData[k - ImGuiKey_NamedKey_BEGIN].Down;
             bool focused = SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS;
@@ -4545,19 +4991,79 @@ extern "C" void launcher_run(const char *root) {
                     SDL_OpenURL(support_kofi_url());
                 if (!in_recomplauncher()) {
                     pthread_mutex_lock(&g_update_lock);
-                    std::string upd = g_update_tag;
+                    std::string upd = g_update_tag, aurl = g_update_asset_url, ierr = g_install_err;
                     int us = g_update_state;
                     pthread_mutex_unlock(&g_update_lock);
-                    std::string ul = !upd.empty() ? "Update to " + tag_label(upd, false)
-                                   : us == 1 ? "Checking for updates..." : us == 2 ? "Up to date" : us == 3 ? "Update check failed"
-                                   : "Check for updates";
+                    const int istate = g_install_state.load();
+                    const bool can_install = !upd.empty() && !aurl.empty() && update_install_supported();
+                    const bool busy_upd = istate == UIS_DOWNLOADING || istate == UIS_INSTALLING;
+                    std::string ul;
+                    if (istate == UIS_DOWNLOADING) {
+                        double f = g_install_frac.load();
+                        char buf[64];
+                        ul = f >= 0 ? (snprintf(buf, sizeof buf, "Downloading update... %d%%", (int)(f * 100)), buf)
+                                    : "Downloading update...";
+                    } else if (istate == UIS_INSTALLING) ul = "Installing update...";
+                    else if (istate == UIS_READY || istate == UIS_INSTALLED) ul = "Restart to finish update";
+                    else if (istate == UIS_FAILED && !upd.empty()) ul = "Update failed - tap to retry";
+                    else if (!upd.empty()) ul = "Update to " + tag_label(upd, false);
+                    else ul = us == 1 ? "Checking for updates..." : us == 2 ? "Up to date" : us == 3 ? "Update check failed"
+                                                                             : "Check for updates";
                     ImGui::PushFont(g_font_menu);
                     const float up_w = ImGui::CalcTextSize(ul.c_str()).x + 40.0f * s;
                     ImGui::PopFont();
                     const float up_x = sup_x - 10.0f * s - up_w;
-                    if (glass_pill("##upd", ul.c_str(), ImVec2(up_x, top_y - 4.0f * s), pill_h, s, upd.empty() ? us != 1 : true)) {
-                        if (!upd.empty()) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
-                        else start_update_check();
+                    const bool pill_on = !busy_upd && (!upd.empty() || istate == UIS_READY || istate == UIS_INSTALLED || us != 1);
+                    if (glass_pill("##upd", ul.c_str(), ImVec2(up_x, top_y - 4.0f * s), pill_h, s, pill_on)) {
+                        if (istate == UIS_READY || istate == UIS_INSTALLED) update_restart_now();
+                        else if (can_install) start_update_install();  // (autodownload the latest release, in the launcher)
+                        else start_update_check();  // (no asset/opt-out: fetch the latest again, never link out)
+                    }
+                    if ((istate == UIS_FAILED || istate == UIS_READY) && !ierr.empty()) {
+                        ImGui::PushFont(g_font_small);
+                        ImGui::SetCursorScreenPos(ImVec2(x0, top_y + 40.0f * s));
+                        ImGui::PushTextWrapPos(x0 + 720.0f * s);
+                        ImGui::TextColored(PAL_ERR_V4, "%s", ierr.c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::PopFont();
+                    }
+                    // Notification (once per version per launch): a banner under the top bar when the check
+                    // finds an update. Download acts on it; Later (or 15 s) dismisses it for this launch.
+                    {
+                        static std::string notified_tag;
+                        static double shown_at;
+                        static bool showing;
+                        const bool due = can_install && !busy_upd && istate != UIS_FAILED && istate != UIS_READY &&
+                                         istate != UIS_INSTALLED && notified_tag != upd && !getenv("LARECOMP_NO_UPDATE_NOTIFY");
+                        if (due && !showing) showing = true, shown_at = ImGui::GetTime();
+                        if (due && showing) {
+                            if (ImGui::GetTime() - shown_at > 15.0) notified_tag = upd, showing = false;
+                            else {
+                                const std::string msg = "Update available: " + tag_label(upd, false);
+                                const char *act = "Download";
+                                ImGui::PushFont(g_font_menu);
+                                const float fs = ImGui::GetFontSize();
+                                const float msg_w = ImGui::CalcTextSize(msg.c_str()).x;
+                                const float act_w = ImGui::CalcTextSize(act).x + 40.0f * s;
+                                const float later_w = ImGui::CalcTextSize("Later").x + 40.0f * s;
+                                ImGui::PopFont();
+                                const float bh = pill_h + 12.0f * s;
+                                const float bw = 18.0f * s + msg_w + 14.0f * s + act_w + 10.0f * s + later_w + 18.0f * s;
+                                const float bx = (ds.x - bw) * 0.5f, by = top_y + 44.0f * s;
+                                wdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), PAL_A(PAL_PANEL_U32, 205), 10.0f * s);
+                                wdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), PAL_WHITE_A(56), 10.0f * s, 0, 1.0f * s);
+                                wdl->AddText(g_font_menu, fs, ImVec2(bx + 18.0f * s, by + (bh - fs) * 0.5f), PAL_TEXT, msg.c_str());
+                                float px = bx + 18.0f * s + msg_w + 14.0f * s;
+                                if (glass_pill("##updtoastact", act, ImVec2(px, by + (bh - pill_h) * 0.5f), pill_h, s, true)) {
+                                    notified_tag = upd, showing = false;
+                                    start_update_install();  // (autodownload the latest release, in the launcher)
+                                }
+                                px += act_w + 10.0f * s;
+                                if (glass_pill("##updtoastlater", "Later", ImVec2(px, by + (bh - pill_h) * 0.5f), pill_h, s, true))
+                                    notified_tag = upd, showing = false;
+                            }
+                        }
+                        if (!due) showing = false;
                     }
                 }
 
@@ -4653,6 +5159,7 @@ extern "C" void launcher_run(const char *root) {
                     page = SETTINGS, g_files_req = true;
                 }
                 if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
+                update_restart_prompt(s);
                 if (aspect_prompt(s)) {
                     if (!g_settings.look_asked) ImGui::OpenPopup("##look");
                     else if (g_settings.menu_tip_seen) play = true;

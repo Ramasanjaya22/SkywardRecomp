@@ -229,6 +229,37 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
     return s ? s : plat_symbol(pc, offset);
 }
 
+// Issue #56: patches.py skips a null listener in the actor notify walk instead of faulting on its vtable load
+// (the walk reached a zeroed entry on the scene change into the Bazaar). Log the first few skips so a rerun
+// shows the walk hit one rather than silently passing; the count also bounds how often the entry was null.
+void rt_skip_null_listener(void) {
+    static int n;
+    if (n++ < 20) fprintf(stderr, "[notify] null listener skipped (issue #56)\n");
+}
+
+// For the crash log: a register that holds a pointer into writable guest memory is printed with the first 12 words it
+// points to. For a C++ object the first is its vtable pointer, which names the class (issue #56: a null deref in a
+// base-class method shared by 500 vtables could not be traced to a class from the registers alone). Twelve words reach
+// the fields past the vtable that matter elsewhere: a pool object's free-list head at +0x58 held two floats instead of
+// a node pointer (issue #54), which two words at +0 would never have shown.
+static void print_guest_objects(const Cpu *c) {
+    static uint64_t ra[1024], rs[1024];
+    int n = kernel_data_regions(ra, rs, 1024);
+    fprintf(stderr, "guest objects (reg -> first 12 words):\n");
+    for (int i = 0; i < 31; i++) {
+        uint64_t p = c->x[i];
+        if (p < 0x10000 || (p & 7)) continue;
+        for (int k = 0; k < n; k++)
+            if (p >= ra[k] && p + 12 * 8 <= ra[k] + rs[k]) {
+                const uint64_t *w = (const uint64_t *)(uintptr_t)p;
+                fprintf(stderr, "  x%-2d %010llx ->", i, (unsigned long long)p);
+                for (int j = 0; j < 12; j++) fprintf(stderr, "%s%016llx", j % 4 == 0 ? "\n      " : " ", (unsigned long long)w[j]);
+                fprintf(stderr, "\n");
+                break;
+            }
+    }
+}
+
 void rt_fatal_trace(void) {
     rt_fatal_timeout_arm(30);  // issue #19: the modal crash dialog must not keep a dead process alive
     fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
@@ -239,6 +270,11 @@ void rt_fatal_trace(void) {
         for (int i = 0; i < 31; i += 4)
             fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                     c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+        print_guest_objects(c);
+        // Every guest thread's pc, lr and guest frames: which thread was in the code that shares the data with the
+        // crashing one (issue #56: a list node zeroed behind the iterating thread's back, or the game's own order).
+        extern void kernel_dump_threads(const char *prefix);
+        kernel_dump_threads("[crash]");
     }
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)

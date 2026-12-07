@@ -103,6 +103,63 @@ if ACTOR_CULL_ASPECT_SITE:
     PATCHES[ACTOR_CULL_ASPECT_SITE] = _actor_cull_aspect
 
 
+# Issue #56 (crash entering the Bazaar): the shared actor method at vtable slot 8 walks its listener list
+# (sentinel at +0xd8, head at +0x100, node stride via +0x28, listener+arg pair at +0x10) and calls each
+# listener's slot 10 with no null check. The reporter's log faults on `ldr x8, [x0]` with x0 (the listener
+# loaded from a node) all zeros while the node register still pointed at a mapped node on the scene change:
+# either a listener was unlinked and zeroed behind the walk, or the walk reached a node linked before its
+# listener was set. A null listener is not notified on Switch either way (nothing to call), so the loop body
+# skips a null listener, and a null node or next pointer ends the walk at the sentinel. With a valid listener
+# every replacement loads and calls exactly what the original instruction did, return address included.
+NOTIFY_NULL_LISTENER_SITE = A.NOTIFY_NULL_LISTENER_SITE
+
+
+def _notify_load_pair(gen, a):
+    w = _word(gen, a)
+    assert w == 0xa94106a0, hex(w)  # ldp x0, x1, [x21, #0x10]
+    return ('{ uint64_t lo = 0, hi = 0; if (c->x[21]) { memcpy(&lo, (const void *)(uintptr_t)(c->x[21] + 16), 8); '
+            'memcpy(&hi, (const void *)(uintptr_t)(c->x[21] + 24), 8); } c->x[0] = lo; c->x[1] = hi; }'
+            f'  /* {a:#x}: ldp x0, x1, [x21, #0x10] (issue #56: a null node reads as a null listener) */')
+
+
+def _notify_load_vtable(gen, a):
+    w = _word(gen, a)
+    assert w == 0xf9400008, hex(w)  # ldr x8, [x0]
+    return ('{ c->x[8] = 0; if (c->x[0]) memcpy(&c->x[8], (const void *)(uintptr_t)c->x[0], 8); }'
+            f'  /* {a:#x}: ldr x8, [x0] (issue #56: no vtable load for a null listener) */')
+
+
+def _notify_load_slot(gen, a):
+    w = _word(gen, a)
+    assert w == 0xf9402908, hex(w)  # ldr x8, [x8, #0x50]
+    return ('{ if (c->x[0]) memcpy(&c->x[8], (const void *)(uintptr_t)(c->x[8] + 0x50), 8); else c->x[8] = 0; }'
+            f'  /* {a:#x}: ldr x8, [x8, #0x50] (issue #56: no slot load for a null listener) */')
+
+
+def _notify_call(gen, a):
+    w = _word(gen, a)
+    assert w == 0xd63f0100, hex(w)  # blr x8
+    return ('{ extern void rt_skip_null_listener(void); if (c->x[0]) { c->pc = c->x[8]; c->x[30] = '
+            f'{a + 4:#x}ull; rt_dispatch(c); }} else rt_skip_null_listener(); }}'
+            f'  /* {a:#x}: blr x8 (issue #56: a null listener is skipped, not called) */')
+
+
+def _notify_next(gen, a):
+    w = _word(gen, a)
+    assert w == 0xf94016b5, hex(w)  # ldr x21, [x21, #0x28]
+    return ('{ uint64_t n = 0; if (c->x[21]) memcpy(&n, (const void *)(uintptr_t)(c->x[21] + 0x28), 8); '
+            'c->x[21] = n ? n : c->x[20]; }'
+            f'  /* {a:#x}: ldr x21, [x21, #0x28] (issue #56: a null next ends the walk at the sentinel) */')
+
+
+if NOTIFY_NULL_LISTENER_SITE:
+    PATCHES[NOTIFY_NULL_LISTENER_SITE] = _notify_load_pair
+    PATCHES[NOTIFY_NULL_LISTENER_SITE + 4] = _notify_load_vtable
+    PATCHES[NOTIFY_NULL_LISTENER_SITE + 8] = _notify_load_slot
+    PATCHES[NOTIFY_NULL_LISTENER_SITE + 12] = _notify_call
+    PATCHES[NOTIFY_NULL_LISTENER_SITE + 16] = _notify_next
+
+
 # Skyward Sword HD cheats (runtime/ui/cheats.mm, Issue #23): the community Switch sites whose original words are
 # verified in both supported builds. A site keeps the game's own instruction when its setting is off, so the menu
 # toggles it live; the opcode assert stops the lift instead of changing another instruction on a shifted build.

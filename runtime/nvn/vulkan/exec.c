@@ -1301,19 +1301,6 @@ static GpuWhy gpu_why_of_fsr(FsrWhy why) {
     }
 }
 
-static GpuWhy gpu_why_of_dlss(DlssWhy why) {
-    switch (why) {
-    case DLSS_OK: return GPU_WHY_OK;
-    case DLSS_SWITCH_OFF: return GPU_WHY_SWITCH_OFF;
-    case DLSS_NO_SDK: return GPU_WHY_NOT_BUILT;
-    case DLSS_NO_RUNTIME: return GPU_WHY_NO_RUNTIME;
-    case DLSS_NEEDS_RTX:
-    case DLSS_NEEDS_DRIVER: return GPU_WHY_NEEDS_GPU;
-    case DLSS_NO_DRIVER_CORE: return GPU_WHY_NO_RUNTIME;
-    default: return GPU_WHY_NOT_CHECKED;
-    }
-}
-
 static VkPipeline pipe_resolve(void *obj, bool wait);
 void vk_exec_init(void) {
     prof = getenv("LARECOMP_VK_PROF") != NULL;

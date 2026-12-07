@@ -927,6 +927,7 @@ void kernel_dump_threads(const char *prefix) {
             (unsigned long long)t->wait_mutex, t->wait_tag,
             t->in_sync_wait ? " in WaitSynchronization" : "", t->cancel ? " (cancel pending)" : "",
             waiting ? (unsigned long long)((now - t->wait_since) / 1000000) : 0ull);
+        if (&t->cpu == kernel_current_cpu()) LOG("%s   ^ this thread is the one that crashed\n", prefix);
         if (t->wait_kind == WAIT_CONDVAR || t->wait_kind == WAIT_MUTEX) {
             uint64_t m = t->wait_kind == WAIT_CONDVAR ? t->wait_mutex : t->wait_addr;
             LOG("%s   mutex word %x%s\n", prefix, *(volatile uint32_t *)(uintptr_t)m,

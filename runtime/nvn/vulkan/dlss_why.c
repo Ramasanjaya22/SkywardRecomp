@@ -1,5 +1,16 @@
 #include "dlss_why.h"
 
+// NGX's answer, told with whether the runtime was found anywhere NGX is pointed (Longshot's vk_dlss.cpp does the same
+// after NGX says no: a runtime found in none of the folders is the likely reason, with one there the GPU)
+DlssWhy dlss_why_of_caps(bool needs_driver, bool available, int folders_with_runtime)
+{
+    // (issue #34: with the runtime in no folder NGX looks, its driver verdict is not about the driver — a current
+    // driver was told it was too old. Only an "available" keeps the engine: NGX then found a runtime itself.)
+    if (needs_driver && folders_with_runtime > 0) return DLSS_NEEDS_DRIVER;
+    if (available) return DLSS_OK;
+    return folders_with_runtime > 0 ? DLSS_NEEDS_RTX : DLSS_NO_RUNTIME;
+}
+
 const char *dlss_why_text(DlssWhy why)
 {
     switch (why) {

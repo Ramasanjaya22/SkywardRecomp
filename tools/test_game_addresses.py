@@ -40,7 +40,7 @@ SS_NAMES = {'FRAME_CTRL_INTERVAL_SITE', 'FRAME_TIMESTEP', 'G3D_CULL_ASPECT_SITE'
             'SS_HIT_RANGE_SITE', 'SS_GAME_SPEED_SITE',
             'SS_RAM_HEARTS_CUR', 'SS_RAM_HEARTS_MAX', 'SS_RAM_RUPEES', 'SS_RAM_TYCOON_WALLET',
             'SS_RAM_STAMINA', 'SS_RAM_SHIELD_SLOT', 'SS_RAM_LOFTWING_A', 'SS_RAM_LOFTWING_B', 'SS_RAM_MOONJUMP_Y',
-            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C'}  # names with a verified SS value; every other name must be 0
+            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C', 'NOTIFY_NULL_LISTENER_SITE'}  # names with a verified SS value; every other name must be 0
 assert list(VERSIONS)[0] == 'v1_0_0'
 tables = {}
 for key in VERSIONS:
@@ -80,12 +80,14 @@ patch_values, runtime_values = tables['v1_0_0']
 frame_ctrl = patch_values['FRAME_CTRL_INTERVAL_SITE']  # (SS's own: the frame rate setting's two sites, nothing of LA's)
 g3d_cull = patch_values['G3D_CULL_ASPECT_SITE']  # (and the culling frustum's aspect, ultrawide)
 actor_cull = patch_values['ACTOR_CULL_ASPECT_SITE']  # (and the camera's own culling frustum, ultrawide)
-assert frame_ctrl and g3d_cull and actor_cull and not patches.HOOKS and \
+notify = patch_values['NOTIFY_NULL_LISTENER_SITE']  # (and the actor notify walk's loop body, issue #56)
+assert frame_ctrl and g3d_cull and actor_cull and notify and not patches.HOOKS and \
     set(patches.PATCHES) == {frame_ctrl, frame_ctrl + 0x64, frame_ctrl + 0x88, g3d_cull, actor_cull,
+                             notify, notify + 4, notify + 8, notify + 12, notify + 16,
                              patch_values['SS_INVINCIBLE_SITE'], patch_values['SS_MOVE_SPEED_SITE'],
                              patch_values['SS_RUN_SPEED_SITE'], patch_values['SS_BEETLE_TIME_SITE'],
                              patch_values['SS_HIT_RANGE_SITE'], patch_values['SS_GAME_SPEED_SITE']}, \
-    'SS patches only its frame controller, culling aspects and cheat sites (tools/patches.py clears LA\'s patches and hooks)'
+    'SS patches only its frame controller, culling aspects, the notify walk and cheat sites (tools/patches.py clears LA\'s patches and hooks)'
 # the culling aspect patch: checks its word, reads the camera field s10 was loaded from and writes s10 only
 _img = bytearray(16)
 struct.pack_into('<I', _img, 4, 0xbd41c50a)  # ldr s10, [x8, #0x1c4]

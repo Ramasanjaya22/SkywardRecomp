@@ -94,7 +94,7 @@ typedef struct {
     bool move_360;       // analog movement in any direction (the game snaps the stick to 8): runtime/hle/qol.c
     bool blur_removal;   // no tilt-shift blur at the top / bottom of the screen
     bool hide_hero_icon; // no Hero Mode icon on the HUD
-    bool mirror_mode;    // the world mirrored left to right (Gameplay tab): renderers + runtime/hle/input.c
+    bool mirror_mode;    // hidden, always false (issue #57): was the world mirrored left to right (renderers + input.c)
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
     int prompts;         // PROMPTS_*: button glyphs (auto = follow the controller SDL reports): runtime/nvn/texpatch.c
     int menu_confirm;    // MENU_CONFIRM_*: game layout (right confirms, bottom goes back) or the controller's convention
@@ -175,8 +175,10 @@ enum { GPU_TIER_LOW = 0, GPU_TIER_MID = 1, GPU_TIER_HIGH = 2 };
 void settings_set_gpu(const char *name, bool integrated, unsigned long long vram_mb);
 extern int g_gpu_tier;
 extern const char *const g_gpu_tier_names[3];  // "Low", "Mid", "High"
-// Puts the video rows that cost GPU time (anti-aliasing, shadows, ambient occlusion, anisotropy, resolution, upscaler)
-// at what this GPU's tier handles; the screen filter and the window's own state stay as they are.
+// Puts the video rows that cost GPU time (anti-aliasing, shadows, ambient occlusion, anisotropy, resolution, upscaler,
+// frame rate, frame generation) at what this GPU's tier handles, replacing the player's own pick of those rows; the
+// screen filter and the window's own state stay as they are. High + a temporal engine: Native AA (FSR) or DLSS,
+// 120 fps, frame generation Auto; every other case: the game's own rate, frame generation off.
 void settings_apply_recommended(int tier, int best_temporal);  // GPU_TIER_*; best_temporal: UPSCALE_DLSS / UPSCALE_FSR the GPU runs, or -1
 // Applies the recommended settings once, when the start screen queued them (recommended_pending) and the GPU is known.
 void settings_apply_pending(int best_temporal);

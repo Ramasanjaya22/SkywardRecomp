@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include "../settings.h"  // UPSCALE_* (the row ids) and g_settings (the selector's stored value)
+#include "vulkan/dlss_why.h"  // DlssWhy (pure data: no Vulkan types)
 
 // The graphics engines the renderer can offer, one row each: identity, menu name, whether this device can run it and,
 // when it can't, why. Pure data and lookups: no Vulkan, no Metal, no OS types, so every OS builds and tests it
@@ -40,6 +41,9 @@ typedef enum {
     GPU_WHY_NOT_IMPLEMENTED,  // the row is planned; its adapter is not in this build yet
     GPU_WHY_NOT_CHECKED,      // device init has not probed the engine yet
     GPU_WHY_BAD_RUNTIME,      // the runtime is there but does not expose the engine's API
+    GPU_WHY_NO_DRIVER_CORE,   // NVIDIA's own driver files (_nvngx) are missing: not the engine's runtime beside the exe
+    GPU_WHY_NEEDS_DRIVER,     // the vendor's own check says the installed driver is older than the engine needs
+    GPU_WHY_NEEDS_RTX,        // the engine needs NVIDIA RTX hardware (DLSS's own verdict, not a generic GPU miss)
     GPU_WHY_COUNT
 } GpuWhy;
 
@@ -79,6 +83,7 @@ int gpu_caps_best_temporal(void);
 const char *gpu_caps_name(GpuEngine id);       // the row's display name, or "" without a row
 const char *gpu_caps_key(GpuEngine id);        // the row's ini value name, or "" without a row
 const char *gpu_caps_reason_text(GpuWhy why);  // never NULL or empty
+GpuWhy gpu_why_of_dlss(DlssWhy why);           // DLSS's own reason as the table's (pure: tools/test_gpu_caps.py)
 
 // The value to use on this OS: on macOS a Vulkan-only id (FSR 1 / 3.1, DLSS, DLAA, the planned engines) becomes
 // GPU_ENGINE_METALFX, the OS's own non-bilinear upscaler; every other OS keeps the id. A value saved on another OS

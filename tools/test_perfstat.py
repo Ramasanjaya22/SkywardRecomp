@@ -14,5 +14,6 @@ with tempfile.TemporaryDirectory() as directory:
                     '-lm', *extra, '-o', str(exe)], cwd=ROOT, check=True)
     run = subprocess.run([str(exe)], capture_output=True, text=True)
     print(run.stderr + run.stdout, end='')
+    assert 'busy p50 12.0 p95 12.0 p99 12.0' in run.stderr, run.stderr  # the 1% low column (every frame is 12.0 ms)
     assert run.returncode == 0 and 'all checks passed' in run.stdout, 'perfstat test failed'
     print('perf: percentiles, process memory and the 10 s [perf] line')

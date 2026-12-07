@@ -19,3 +19,6 @@ GA_ADDR(SS_RUN_SPEED_SITE,                0x7000a7346c)
 GA_ADDR(SS_BEETLE_TIME_SITE,              0x7000279ce4)
 GA_ADDR(SS_HIT_RANGE_SITE,                0x7000ace138)
 GA_ADDR(SS_GAME_SPEED_SITE,               0x700104a4e8)
+// SS: the actor notify walk's listener load (ldp x0, x1, [x21, #0x10]); its loop body is patched in
+// tools/patches.py (issue #56: a null listener entry crashed the walk on the entering-Bazaar scene change)
+GA_ADDR(NOTIFY_NULL_LISTENER_SITE,        0x7000b11448)

@@ -101,7 +101,26 @@ const char *gpu_caps_reason_text(GpuWhy why) {
     case GPU_WHY_NOT_IMPLEMENTED: return "planned: not in this build yet";
     case GPU_WHY_NOT_CHECKED:     return "not checked yet (device init sets this)";
     case GPU_WHY_BAD_RUNTIME:     return "the engine's runtime files do not match this build";
+    case GPU_WHY_NO_DRIVER_CORE:  return "NVIDIA's driver files (_nvngx) were not found: reinstall the NVIDIA driver";
+    case GPU_WHY_NEEDS_DRIVER:    return "NVIDIA's driver is too old for the engine: update the NVIDIA driver";
+    case GPU_WHY_NEEDS_RTX:       return "DLSS needs an NVIDIA RTX GPU";
     default:                      return "unknown";
+    }
+}
+
+// DLSS's reasons as the table's. NO_RUNTIME (our DLL missing beside the exe) and NO_DRIVER_CORE (NVIDIA's driver files
+// missing, which the player cannot copy next to the game) must keep different texts: issue #34's reporters read "not
+// found beside the game" for the second. (the split follows Longshot's vk_dlss.cpp, one reason and one text each)
+GpuWhy gpu_why_of_dlss(DlssWhy why) {
+    switch (why) {
+    case DLSS_OK: return GPU_WHY_OK;
+    case DLSS_SWITCH_OFF: return GPU_WHY_SWITCH_OFF;
+    case DLSS_NO_SDK: return GPU_WHY_NOT_BUILT;
+    case DLSS_NO_RUNTIME: return GPU_WHY_NO_RUNTIME;
+    case DLSS_NEEDS_RTX: return GPU_WHY_NEEDS_RTX;
+    case DLSS_NEEDS_DRIVER: return GPU_WHY_NEEDS_DRIVER;
+    case DLSS_NO_DRIVER_CORE: return GPU_WHY_NO_DRIVER_CORE;
+    default: return GPU_WHY_NOT_CHECKED;
     }
 }
 
