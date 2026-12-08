@@ -24,9 +24,11 @@ float rt_frame_interval_avg(float game_avg) {
 static float frame_step = 1.0f;  // (the last timestep handed out: the period follows it)
 
 float rt_frame_timestep(float game_value) {
-    static uint64_t last;
+    extern uint64_t slow_shader_build_ns(void);  // nvn/slowframe.c
+    static uint64_t last, last_build;
     uint64_t now = plat_now_ns(), dt = last ? now - last : 16666667ull;
-    last = now;
+    uint64_t build = slow_shader_build_ns(), build_dt = last ? build - last_build : 0;
+    last = now, last_build = build;
     int t = rt_fps_target();
     if (t == FPS_AUTO) return game_value;
     float s = (float)dt * 3e-8f;  // (ns -> 1/30 s)
@@ -36,10 +38,18 @@ float rt_frame_timestep(float game_value) {
     // A frame over one step (a stall) gives one step, the game's own longest; the rest is carried and handed out on
     // the next frames, each still at most one step, so the world catches up with the time that passed. Dropped, the
     // in-engine cutscenes fall behind their streamed sound for good (SKY-40; Longshot's hos_movie_frames, same idea).
-    // Over 2 s (a load) nothing is carried: there is nothing to keep in step with.
+    // Only shader/pipeline builds carry time: an area load under 2 s (no shader stall, or over 200 ms of non-shader
+    // time) drops behind instead of speeding up the next area.
     static float behind;
-    if (dt > 2000000000ull) behind = 0;
-    else if (s > 1.0f) behind += s - 1.0f, s = 1.0f;
+    if (dt > 2000000000ull || dt > build_dt + 200000000ull) {
+        behind = 0;
+        if (s > 1.0f) s = 1.0f;
+    } else if (s > 1.0f) {
+        float build_s = (float)build_dt * 3e-8f;
+        float carry = s - 1.0f;
+        if (build_s < carry) carry = build_s;
+        behind += carry, s = 1.0f;
+    }
     if (s < lo) s = lo;
     float pay = behind < 1.0f - s ? behind : 1.0f - s;
     if (pay > 0) behind -= pay, s += pay;
