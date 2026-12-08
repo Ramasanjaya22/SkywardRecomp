@@ -3,6 +3,7 @@
 // game exits. Pure string logic (no OS calls, platform passed in): test tools/test_update_install.cpp.
 #pragma once
 #include <cstdint>
+#include <stdlib.h>  // strtoull (fsr_install.mm includes this header with nothing else on Windows ARM64)
 #include <string>
 
 enum UpdatePlatform { UP_WIN_X64, UP_WIN_ARM64, UP_LINUX_X64, UP_LINUX_ARM64, UP_MAC_ARM64, UP_UNKNOWN = -1 };
