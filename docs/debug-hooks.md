@@ -32,6 +32,9 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_LAUNCHER_AUTOPLAY` | 1, `once` | Press PLAY on the start screen at once. `once`: only the first time, so a "Title screen" reboot stays on the start screen. |
 | `LARECOMP_LAUNCHER_PLAY_AT` | seconds | Press PLAY on the start screen that many seconds in. |
 | `LARECOMP_NO_UPDATE_CHECK` | 1 | Skip the update check on the start screen. |
+| `HOS_RENHDRUM` | 0 | Turn RenHDrum (HD Rumble) off for this run: the SDL rumble is used (docs/rumble.md). |
+| `LARECOMP_PKEXEC` | program | Linux, the controller's one-time authorization (docs/linux.md): the program run instead of `pkexec`. A test stand-in. |
+| `LARECOMP_UDEV_DIR` | folder | The same: where the udev rule is written instead of `/etc/udev/rules.d`. |
 | `LARECOMP_NO_UPDATE_INSTALL` | 1 | No in-launcher update download and no update notification (the update pill only re-checks; updates never open a browser). |
 | `LARECOMP_NO_UPDATE_NOTIFY` | 1 | No update-available banner on the start screen (the update pill and checklist still show it). |
 | `LARECOMP_INPUT` | script (see below) | Scripted controller input for player 1. Also skips the start screen and blocks your own input. |
@@ -242,7 +245,9 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_VK_DEVLOST_TRACE` | 0 / 1 | Log the steps before a device lost. |
 | `LARECOMP_VK_JITTER` | 0 / 1 | Jitter the scene camera by a sub-pixel each frame (`runtime/nvn/temporal.h`), when the game renders below the output size. For a temporal upscaler that accumulates frames; none reads it yet, so alone it shimmers. The Y sign follows the window origin (`temporal_jitter_camera`): `tools/test_temporal.py` checks the math, the game does not. |
 | `LARECOMP_VK_MOTION` | 0 / 1 | Motion vectors: the last world draw's camera and depth, reprojected into post image 5 (`motion_run`, `runtime/nvn/vulkan/exec.c`). The temporal FSR engine reads image 5 when the FSR row is selected. Logs `[motion]` lines on each change: `reset: <reason>`, or `running`. The Y sign and the reset rules are not checked in game. |
-| `LARECOMP_VK_FSR` | 0 / 1 | Optional AMD FSR 3.1 / 4 temporal upscaler (`=0` hides the Video tab row). The DLLs are found in `LARECOMP_VK_FSR_DIR`, then beside the exe; the Windows x64 release ships them (`tools/fetch_fsr.sh`). Logs `[temporal]` lines with the chosen engine or the reason it cannot run. |
+| `LARECOMP_VK_FSR` | 0 / 1 | Optional AMD FSR 3.1 / 4 temporal upscaler (`=0` hides the Video tab row). The DLLs are found in `LARECOMP_VK_FSR_DIR`, then beside the exe, then (Linux) in the data folder's `fsr/`, where the start screen's **Install FSR 4** puts the native library; the Windows x64 release ships them (`tools/fetch_fsr.sh`). Logs `[temporal]` lines with the chosen engine or the reason it cannot run. |
+| `LARECOMP_FSR_INSTALL` | 1 | Linux x86-64 start screen: install the native FSR 4 at the first frame, as if **Install FSR 4** had been pressed (only while the library is the missing piece). Logs `[launcher] fsr:` lines. |
+| `LARECOMP_FSR_LOCAL_DIR` | folder | With the install above (or the row): take `SkywardRecomp-fsr4-linux-x86_64.so` and `SHA256SUMS` from this folder instead of the release, so the checks and the install run without the network. |
 | `LARECOMP_VK_DLSS` | 0 / 1 | Optional NVIDIA DLSS / DLAA temporal upscaler (`=0` hides the Video tab row). The runtime (`nvngx_dlss.dll`) is found in `LARECOMP_VK_DLSS_DIR`, then beside the exe (and its `ngx/` folder), then in the data folder; the x86-64 releases ship it (`tools/fetch_ngx.sh`), next to the exe. NVIDIA's NGX core (`_nvngx.dll`) comes from the driver (System32, its registered folder, or the DriverStore package that holds it) and is added to the DLL search path before NGX starts. Logs `[temporal] dlss` lines naming each folder searched and the reason DLSS cannot run. |
 | `LARECOMP_WRITE_TRACKING` | 0 | Linux: turn off write tracking of guest memory. |
 

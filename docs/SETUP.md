@@ -12,8 +12,8 @@ no game files and no keys, and does not help you obtain them.
 | GPU | Vulkan 1.3 driver |
 | Disk | about 12 GB free for the game files, plus about 2-3 GB for the compiler's work files |
 | RAM | 8 GB or more; the one-time compile runs several compiler processes at once, each needs roughly 0.5-1.5 GB |
-| Game | **either** the game's `.nsp` package or `.xci` cartridge image (base game v1.0.0, plus the v1.0.1 update `.nsp` if you want 1.0.1) **or** its extracted `exefs` and `romfs` folders (1.0.0 only) |
-| `prod.keys` | **only for a `.nsp` / `.xci`**: your own console's keys file. Not needed if you already have the extracted folders |
+| Game | **either** the game's `.nsp` package or `.xci` cartridge image, or a decrypted `.dnsp` / `.dxci` dump (base game v1.0.0, plus the v1.0.1 update `.nsp` if you want 1.0.1) **or** its extracted `exefs` and `romfs` folders (1.0.0 only) |
+| `prod.keys` | **only for a `.nsp` / `.xci`**: your own console's keys file. Not needed for a decrypted `.dnsp` / `.dxci` dump, nor if you already have the extracted folders |
 
 The `.nca`, `.nsz` and `.xcz` formats and DLC `.nsp` files are not supported. The 1.0.1 update `.nsp` (title `01002DA013484800`, v65536) is only used together with the base game's package (it is a patch: the app applies it over the base game, so both are needed, in the same folder or below it, or choose the update in the window's **Update 1.0.1 (optional .nsp)** row); on its own it is skipped, with the reason shown.
 
@@ -24,12 +24,12 @@ Download a release (Windows installer or Linux AppImage) and start it, or build 
 
 ## 3. Point it at your game
 
-1. Use the start screen's folder picker and choose the folder that holds your `.nsp` or `.xci` (or your extracted `exefs` + `romfs`).
+1. Use the start screen's folder picker and choose the folder that holds your `.nsp`, `.xci`, `.dnsp` or `.dxci` (or your extracted `exefs` + `romfs`).
    Other files in that folder, in sub-folders, or several `.nsp` files are fine: every candidate is opened and checked, and
    the window says which one it uses and why it skipped the others (an update, a DLC, another game, a damaged file).
 2. If several valid base-game packages are present, the same one is chosen every time: the one in the shallowest folder, then
    by name. Put only the one you want in the chosen folder, or pick its folder directly, to choose differently.
-3. A `.nsp` or `.xci` needs `prod.keys`. The app looks, in this order, next to the package, in its parent folder, in its own data folder,
+3. A `.nsp` or `.xci` needs `prod.keys`; a decrypted `.dnsp` or `.dxci` does not (the window shows `prod.keys: Not needed (decrypted)` and hides the row; the extension decides, and an encrypted file named `.dnsp` is still refused, with the reason). The app looks, in this order, next to the package, in its parent folder, in its own data folder,
    in the folders used by yuzu / Eden / Suyu / Ryujinx / Lockpick (`~/.switch`), then in Downloads, Desktop, Documents, Games
    and the home folder. If it finds none, the **prod.keys** row in the window lets you choose the file. The file is checked
    before use.
@@ -39,7 +39,7 @@ Download a release (Windows installer or Linux AppImage) and start it, or build 
 
 ## 4. What `prod.keys` is
 
-A `.nsp` or `.xci` is encrypted with keys that belong to a Switch console. They live in a text file called `prod.keys`, which you dump
+A `.nsp` or `.xci` is encrypted with keys that belong to a Switch console (a decrypted `.dnsp` / `.dxci` dump is not, so it needs no keys file). They live in a text file called `prod.keys`, which you dump
 from your own console (for example with Lockpick_RCM). SkywardRecomp uses it only to open your package on your PC; it never
 leaves your machine and is not copied into the game's data.
 

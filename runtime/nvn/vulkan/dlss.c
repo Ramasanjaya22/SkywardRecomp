@@ -59,62 +59,14 @@ static void log_why_once(void)
     else LOG("[temporal] dlss%s\n", g.f_mode == NVSDK_NGX_PerfQuality_Value_DLAA ? " (DLAA)" : "");
 }
 
-static bool dir_from_env_or_exe(char *out, size_t n, const char *sub)
-{
-    const char *e = getenv("LARECOMP_VK_DLSS_DIR");
-    if (e && *e) { snprintf(out, n, "%s", e); return true; }
-#ifdef _WIN32
-    char exe[MAX_PATH];
-    DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
-    if (!len || len >= MAX_PATH) return false;
-    char *slash = strrchr(exe, '\\');
-    if (slash) *slash = 0;
-    if (sub) snprintf(out, n, "%s\\%s", exe, sub);
-#else
-    char exe[1024];
-    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    if (len <= 0) return false;
-    exe[len] = 0;
-    char *slash = strrchr(exe, '/');
-    if (slash) *slash = 0;
-    if (sub) snprintf(out, n, "%s/%s", exe, sub);
-#endif
-    else snprintf(out, n, "%s", exe);
-    return true;
-}
-
-static bool runtime_present(const char *dir, const char *name)
-{
-#ifdef _WIN32
-    char p[1200];
-    snprintf(p, sizeof p, "%s\\%s", dir, name);
-    FILE *f = fopen(p, "rb");
-    if (f) { fclose(f); return true; }
-    return false;
-#else
-    // (NGX takes the newest libnvidia-ngx-dlss.so.<version> it finds: any name with that prefix)
-    DIR *d = opendir(dir);
-    if (!d) return false;
-    bool found = false;
-    for (struct dirent *de; !found && (de = readdir(d));)
-        found = !strncmp(de->d_name, name, strlen(name));
-    closedir(d);
-    return found;
-#endif
-}
-
-// The folders NGX looks for its runtimes in: LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder,
-// then the data folder (issue #34: players put the DLLs where the game's files are, not only beside the exe)
-static int runtime_dirs(char dirs[4][1024])
-{
-    int nd = 0;
-    if (dir_from_env_or_exe(dirs[nd], 1024, NULL)) nd++;
-    char ngx[1100];
-    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx") && nd < 4) snprintf(dirs[nd++], 1024, "%s", ngx);
-    const char *root = rt_data_root();
-    if (root && *root && nd < 4) snprintf(dirs[nd++], 1024, "%s", root);
-    return nd;
-}
+// One folder NGX may find its runtimes in: its UTF-8 spelling (log, and the Linux file checks) and its wide one (NGX
+// takes wide strings; on Windows every file check uses it too, so the folder's name never goes through a code page:
+// issue #58, a player whose game sits in a non-ASCII folder saw "runtime files not found" with the DLL beside the exe).
+// wide[0] == 0: no spelling NGX can take (Linux: a folder named past ASCII).
+typedef struct {
+    char utf8[1024];
+    wchar_t wide[1024];
+} RtDir;
 
 // A path for NGX, which takes wide strings. Linux: NGX turns them back into bytes in the "C" locale, which fails past
 // ASCII (Longshot's vk_dlss.cpp wide()), so a folder named otherwise is skipped.
@@ -131,6 +83,97 @@ static bool widen(const char *s, wchar_t *out, size_t n)
     out[i] = 0;
     return !s[i];
 #endif
+}
+
+#ifdef _WIN32
+static bool rtdir_from_wide(RtDir *d, const wchar_t *w)
+{
+    if (!w || !*w || wcslen(w) >= 1024) return false;
+    wcscpy(d->wide, w);
+    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, d->utf8, (int)sizeof d->utf8, NULL, NULL)) snprintf(d->utf8, sizeof d->utf8, "?");
+    return true;
+}
+
+static bool rtdir_from_utf8(RtDir *d, const char *s)
+{
+    if (!s || !*s || strlen(s) >= sizeof d->utf8) return false;
+    snprintf(d->utf8, sizeof d->utf8, "%s", s);
+    return widen(s, d->wide, 1024);
+}
+#else
+static bool rtdir_from_utf8(RtDir *d, const char *s)
+{
+    if (!s || !*s || strlen(s) >= sizeof d->utf8) return false;
+    snprintf(d->utf8, sizeof d->utf8, "%s", s);
+    if (!widen(s, d->wide, 1024)) d->wide[0] = 0;
+    return true;
+}
+#endif
+
+// The folder holding the exe, and its ngx/ subfolder when sub is set
+static bool exe_dir(RtDir *d, const char *sub)
+{
+#ifdef _WIN32
+    wchar_t exe[1024];
+    DWORD len = GetModuleFileNameW(NULL, exe, 1024);
+    if (!len || len >= 1024) return false;
+    wchar_t *slash = wcsrchr(exe, L'\\');
+    if (slash) *slash = 0;
+    if (sub) {
+        wchar_t w[1100];
+        if (swprintf(w, 1100, L"%ls\\%hs", exe, sub) < 0) return false;
+        return rtdir_from_wide(d, w);
+    }
+    return rtdir_from_wide(d, exe);
+#else
+    char exe[1024], p[1100];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (len <= 0) return false;
+    exe[len] = 0;
+    char *slash = strrchr(exe, '/');
+    if (slash) *slash = 0;
+    if (sub) { snprintf(p, sizeof p, "%s/%s", exe, sub); return rtdir_from_utf8(d, p); }
+    return rtdir_from_utf8(d, exe);
+#endif
+}
+
+// <dir>/<name> exists (Linux: any file whose name starts with it: NGX takes the newest <name>.<version> it finds)
+static bool runtime_present(const RtDir *dir, const char *name)
+{
+#ifdef _WIN32
+    wchar_t p[1200];
+    if (swprintf(p, 1200, L"%ls\\%hs", dir->wide, name) < 0) return false;
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+#else
+    DIR *d = opendir(dir->utf8);
+    if (!d) return false;
+    bool found = false;
+    for (struct dirent *de; !found && (de = readdir(d));)
+        found = !strncmp(de->d_name, name, strlen(name));
+    closedir(d);
+    return found;
+#endif
+}
+
+// The folders NGX looks for its runtimes in: LARECOMP_VK_DLSS_DIR, the exe's folder and its ngx/ subfolder, then the
+// data folder (issue #34: players put the DLLs where the game's files are, not only beside the exe). The exe's folder
+// is always searched: LARECOMP_VK_DLSS_DIR adds a folder, it never replaces the exe's (it did, before issue #58).
+static int runtime_dirs(RtDir dirs[4])
+{
+    int nd = 0;
+#ifdef _WIN32
+    wchar_t env[1024];
+    DWORD el = GetEnvironmentVariableW(L"LARECOMP_VK_DLSS_DIR", env, 1024);
+    if (el && el < 1024 && rtdir_from_wide(&dirs[nd], env)) nd++;
+#else
+    const char *env = getenv("LARECOMP_VK_DLSS_DIR");
+    if (env && *env && rtdir_from_utf8(&dirs[nd], env)) nd++;
+#endif
+    if (nd < 4 && exe_dir(&dirs[nd], NULL)) nd++;
+    if (nd < 4 && exe_dir(&dirs[nd], "ngx")) nd++;
+    const char *root = rt_data_root();
+    if (nd < 4 && root && *root && rtdir_from_utf8(&dirs[nd], root)) nd++;
+    return nd;
 }
 
 static DlssWhy probe(void)
@@ -158,22 +201,23 @@ static DlssWhy probe(void)
     if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
     dlclose(core);
 #endif
-    char dirs[4][1024];
+    RtDir dirs[4];
     int nd = runtime_dirs(dirs);
     g.npaths = 0;
     for (int i = 0; i < nd; i++) {
         // (each folder searched is in the log, with the verdict: Longshot's vk_dlss.cpp names them too)
-        const bool present = runtime_present(dirs[i], dlss_runtime_name());
-        LOG("[temporal] dlss: %s %s in %s\n", dlss_runtime_name(), present ? "found" : "not found", dirs[i]);
-        if (!present || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
+        const bool present = runtime_present(&dirs[i], dlss_runtime_name());
+        LOG("[temporal] dlss: %s %s in %s\n", dlss_runtime_name(), present ? "found" : "not found", dirs[i].utf8);
+        if (!present || !dirs[i].wide[0]) continue;
+        wcscpy(g.wdirs[g.npaths], dirs[i].wide);
         g.wpaths[g.npaths] = g.wdirs[g.npaths];
         g.npaths++;
     }
     // NGX's own files: Windows the exe's folder; Linux the data folder (an AppImage's exe folder is read-only)
     wchar_t appdata[1024];
 #ifdef _WIN32
-    DWORD n = GetModuleFileNameW(NULL, appdata, MAX_PATH);
-    if (!n || n >= MAX_PATH) { g.why = DLSS_NO_RUNTIME; return g.why; }
+    DWORD n = GetModuleFileNameW(NULL, appdata, 1024);
+    if (!n || n >= 1024) { g.why = DLSS_NO_RUNTIME; return g.why; }
     wchar_t *slash = wcsrchr(appdata, L'\\');
     if (slash) *slash = 0;
 #else
@@ -236,10 +280,10 @@ static DlssgWhy dlssg_probe(void)
         return g.dlssg = DLSSG_NEEDS_DRIVER;
     }
     if (!available) return g.dlssg = DLSSG_NEEDS_RTX40;
-    char dirs[4][1024];
+    RtDir dirs[4];
     int nd = runtime_dirs(dirs);
     for (int i = 0; i < nd; i++)
-        if (runtime_present(dirs[i], dlssg_runtime_name())) return g.dlssg = DLSSG_OK;
+        if (runtime_present(&dirs[i], dlssg_runtime_name())) return g.dlssg = DLSSG_OK;
     return g.dlssg = DLSSG_NO_RUNTIME;
 }
 

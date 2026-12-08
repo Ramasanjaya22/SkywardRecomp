@@ -74,7 +74,7 @@ GEN_SRC  := $(strip $(wildcard $(GEN)/main/*.c) $(wildcard $(GEN)/sdk/*.c) $(wil
 GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/obj/tools/gamelib_entry.o
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/mods/*.c) $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) \
-            runtime/platform/$(PLATFORM).c
+            runtime/platform/$(PLATFORM).c $(if $(filter windows linux,$(PLATFORM)),$(wildcard runtime/renhdrum/*.c))
 # ReShade FX (third_party/reshade_fx, BSD-3-Clause): the vendored parser, preprocessor and SPIR-V generator has its own
 # source list and object path, so the runtime's globs stay as they are. Vulkan platforms only: the pass that will use it
 # is Vulkan, and Metal has no path. It includes <spirv.hpp> the way Vulkan-Headers lays it out (spirv/unified1).
@@ -93,7 +93,7 @@ endif
 FX_OBJ   := $(patsubst third_party/%.cpp,$(B)/third_party/%.o,$(FX_SRC))
 RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/mods/*.h) \
             $(wildcard runtime/nvn/*.h) $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
-            $(wildcard runtime/nvn/vulkan/reshade/*.h) $(wildcard runtime/ui/*.h) runtime/hle/ss_cheats.h $(FX_HDRS)
+            $(wildcard runtime/nvn/vulkan/reshade/*.h) $(wildcard runtime/ui/*.h) $(wildcard runtime/renhdrum/*.h) runtime/hle/ss_cheats.h $(FX_HDRS)
 UI_SRC   := $(wildcard runtime/ui/*.mm)
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
@@ -269,6 +269,26 @@ $(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DGAMELIB_BASE_ID
                                 -DGAMELIB_CFLAGS='"$(strip $(filter-out -Iruntime,$(GENFLAGS)))"' \
                                 -DGAMELIB_SHARED='"$(GAMELIB_SHARED)"'
 
+# RenHDrum's library inside the exe (runtime/hd_rumble_embed.c): fetched at the pinned version (tools/fetch_renhdrum.sh, sha256
+# checked) and embedded, so HD Rumble needs no download by the player. x86-64 Windows / Linux only (the library is x86-64);
+# when the fetch fails the exe is built without it and the Controls tab offers the download instead.
+ifneq ($(filter windows linux,$(PLATFORM)),)
+ifneq ($(ARCH),aarch64)
+RH_LIB := $(B)/renhdrum/$(if $(filter windows,$(PLATFORM)),renhdrum.dll,librenhdrum.so)
+$(RH_LIB): tools/fetch_renhdrum.sh
+	@mkdir -p $(dir $@)
+	@tools/fetch_renhdrum.sh $@ || { echo "renhdrum: couldn't fetch the library: built without it (the Controls tab offers the download)"; rm -f $@; }
+# (its own recipe: the flag is looked at when the recipe runs, after the fetch above, not when this file is read)
+RH_EMBED_FLAG = $(if $(shell test -s $(RH_LIB) && echo y),'-DRENHDRUM_EMBED_FILE="$(RH_LIB)"')
+$(B)/rt/hd_rumble_embed.o: runtime/hd_rumble_embed.c $(RH_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(RTFLAGS) $(RH_EMBED_FLAG) -c $< -o $@
+endif
+endif
+
+# the vendored RenHDrum bridge (runtime/renhdrum/) defines WIN32_LEAN_AND_MEAN itself, as OSFLAGS does
+$(B)/rt/renhdrum/renhdrum_recomp_bridge.o: RTFLAGS += -Wno-macro-redefined
+
 $(B)/rt/%.o: runtime/%.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -c $< -o $@
@@ -320,7 +340,7 @@ $(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(FX_OBJ) $(NGX_EXTRA_DE
 # its id file (<library>.id) says what it was built from without loading it (runtime/gamelib.c)
 $(GAMELIB): $(GEN_OBJ) | $(EXE)
 	@mkdir -p $(dir $@)tmp
-	@for f in $^; do cygpath -m "$$f"; done > $@.rsp
+	@for f in $^; do $(if $(filter windows,$(PLATFORM)),cygpath -m "$$f",echo "$$f"); done > $@.rsp  # (cygpath: MSYS2 only)
 	TMP=$(CURDIR)/$(dir $@)tmp $(CC) $(GAMELIB_LDFLAGS) -o $@.tmp @$@.rsp
 	mv -f $@.tmp $@
 	echo $(GAMELIB_FULL_ID) > $@.id
@@ -415,6 +435,8 @@ dist:
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp third_party/fonts/MaterialDesignIcons/materialdesignicons-subset.ttf "$(DIST)/MaterialDesignIcons-subset.ttf"  # (launcher icons, Pictogrammers Free License)
 	cp third_party/fonts/MaterialDesignIcons/LICENSE "$(DIST)/MaterialDesignIcons-LICENSE.txt"
+	cp runtime/renhdrum/LICENSE-MIT "$(DIST)/RenHDrum-LICENSE.txt"  # (RenHDrum is inside the exe: runtime/hd_rumble_embed.c)
+	@$(if $(filter aarch64,$(ARCH)),,[ -s $(B)/renhdrum/renhdrum.dll ] || echo "WARNING: RenHDrum was not embedded (tools/fetch_renhdrum.sh failed): this build offers the download in Controls instead")
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	# NVIDIA DLSS and Frame Generation (tools/fetch_ngx.sh): their runtimes next to the exe, where dlss.c looks, with
 	# NVIDIA's license. Without LARECOMP_NGX_SDK the zip has no DLSS at all: say so, not only when a player misses it.

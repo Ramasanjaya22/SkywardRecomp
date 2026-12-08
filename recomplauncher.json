@@ -6,11 +6,12 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Skyward Sword HD 1.0.0 base game (01002DA013484000, v0, no update): its .nsp or .xci, or a folder with its exefs and romfs.",
+      "label": "Your Skyward Sword HD 1.0.0 base game (01002DA013484000, v0, no update): its .nsp or .xci, a decrypted .dnsp or .dxci, or a folder with its exefs and romfs.",
       "role": "game",
       "formats": [
         { "type": "folder" },
-        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }
+        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] },
+        { "type": "file", "extensions": ["dnsp", "dxci"] }
       ],
       "check": { "nup_build_id": "D824D4B1BBD45D03668380D6D041BA4CA00A64FF", "ids": ["01002DA013484000"] },
       "dumps": [

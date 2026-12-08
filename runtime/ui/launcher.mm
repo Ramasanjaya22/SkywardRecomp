@@ -41,6 +41,7 @@
 #include "mods/mods_install.h"
 #include "mods/mods_manager.h"
 #include "mods/mods_http.h"
+#include "hd_rumble.h"
 #include "zip_safe.h"
 #include "cache_sha256.h"
 #include "extract_current.h"
@@ -123,7 +124,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // test build (a pre-release for a few players to try a fix) is test-<name>: the start screen says "Test build <name>",
 // and it previews LARECOMP_TEST_OF - the update check offers that release (or a later one) as soon as it's out, so its
 // players move to it.
-#define LARECOMP_VERSION "v0.8.8"
+#define LARECOMP_VERSION "v0.8.9"
 #define LARECOMP_TEST_OF "v0.8.0"
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }
 
@@ -138,6 +139,9 @@ extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }
 
 #include "update_tags.h"  // tag_rank, tag_label
 #include "update_install.h"  // update_asset_name, update_find_asset, update_asset_url_ok
+#if defined(__linux__) && defined(__x86_64__)
+extern "C" void fsr_install_poll(void);  // fsr_install.mm: settles a finished FSR 4 install; LARECOMP_FSR_INSTALL=1 starts one
+#endif
 
 static std::string g_update_tag;  // a newer release's tag (g_update_lock)
 static int g_update_state;        // 0 not asked yet, 1 asking, 2 asked (g_update_tag: the newer release, if any), 3 failed (g_update_lock)
@@ -821,7 +825,7 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 // (the not-found failure's hint, and the caption over the game files page's example folder)
 static const char *const PICK_FOLDER_HINT =
     "Choose the folder with exefs and romfs, then press Set up game files.\n"
-    "A .nsp or .xci also needs prod.keys; the 1.0.1 update is optional.";
+    "A .nsp or .xci also needs prod.keys (a decrypted .dnsp/.dxci does not); the 1.0.1 update is optional.";
 
 // Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-6>, screenshots)
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD };
@@ -832,7 +836,7 @@ static void set_failure(int k, int have = -1, const char *reason = NULL, int wan
     // Each: why, then the next action. The raw reason goes to g_job_tech (the "Technical details" section), not in here.
     static const std::string hint[] = {
         "",
-        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp or .xci also needs prod.keys).",
+        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp or .xci also needs prod.keys; a decrypted .dnsp/.dxci does not).",
         "Why: .nca, .nsz and .xcz packages can't be read directly.\nNext: use the base game's .nsp or .xci (or its extracted folders).",
         "Why: the files couldn't be written to the data folder.\nNext: check its free space and permissions, then try again.",
         "Why: version 1.0.0 or 1.0.1 is required.\nNext: choose the base game together with its 1.0.1 update.",
@@ -871,12 +875,16 @@ static void find_game(const std::string &dir, GameFind &f, std::string *describe
 
 // Contextual setup fields: a folder with exefs/romfs needs nothing else, an NSP package may need a key file
 // and can take an optional 1.0.1 update. Remember what find_game() saw so drawing never re-scans a drive.
+// A decrypted dump (.dnsp / .dxci) has its NCAs in the clear: tools/extract.py reads it with no keys (issue #36).
+// game_package_needs_keys (runtime/game_find.c) judges by the extension; the extractor still refuses an encrypted one with the reason.
+
 struct PickContext {
     bool nsp;            // a base-game .nsp was picked
     bool update;         // the 1.0.1 update was found next to it
     std::string nsp_dir; // where to look for the key file
     std::string version; // the picked exefs' release ("1.0.0" / "1.0.1"), if known
     std::string key_file; // prod.keys found near the NSP (scanned once, at pick time, off the render thread)
+    bool plain;          // the package is a decrypted .dnsp / .dxci: no prod.keys needed
 };
 static std::string find_prod_keys(const std::string &nsp_dir);
 static PickContext g_pick;  // (g_lock)
@@ -884,6 +892,7 @@ static PickContext g_pick;  // (g_lock)
 static void note_pick_context(const GameFind &f) {
     PickContext c;
     c.nsp = f.nsp[0] != '\0';
+    c.plain = c.nsp && !game_package_needs_keys(f.nsp);
     c.update = f.update[0] != '\0';
     if (c.nsp) {
         std::string p = f.nsp;
@@ -892,7 +901,7 @@ static void note_pick_context(const GameFind &f) {
     }
     char label[32] = {};
     if (game_release_label(f.exefs, label, sizeof label)) c.version = label;
-    if (c.nsp) c.key_file = find_prod_keys(c.nsp_dir);
+    if (c.nsp && !c.plain) c.key_file = find_prod_keys(c.nsp_dir);  // (a decrypted .dnsp / .dxci needs no keys: no drive scan)
     pthread_mutex_lock(&g_lock);
     g_pick = c;
     pthread_mutex_unlock(&g_lock);
@@ -1079,6 +1088,21 @@ static bool picked_nsp_package() {
     return nsp;
 }
 
+// A package that is still encrypted needs prod.keys; a decrypted .dnsp / .dxci does not (its row stays hidden).
+static bool picked_needs_keys() {
+    pthread_mutex_lock(&g_lock);
+    bool needs = g_pick.nsp && !g_pick.plain;
+    pthread_mutex_unlock(&g_lock);
+    return needs;
+}
+
+static bool picked_plain_package() {
+    pthread_mutex_lock(&g_lock);
+    bool plain = g_pick.plain;
+    pthread_mutex_unlock(&g_lock);
+    return plain;
+}
+
 static bool update_field_applies() {
     pthread_mutex_lock(&g_lock);
     bool applies = g_pick.nsp && !g_pick.update;  // (stays visible after a choice, to show and change it)
@@ -1125,13 +1149,15 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
         fprintf(stderr, "[launcher] chosen prod.keys is gone or invalid: %s\n", keys.c_str());
         keys.clear();
     }
-    if (keys.empty()) keys = find_prod_keys(dir);
-    if (keys.empty()) {
+    const bool plain = !game_package_needs_keys(nsp.c_str());  // a decrypted dump: prod.keys is used only if there is one (an encrypted update may need it)
+    if (keys.empty() && !plain) keys = find_prod_keys(dir);
+    if (keys.empty() && !plain) {
         fprintf(stderr, "[launcher] no prod.keys found (looked next to %s, in the data folder, in yuzu/Eden/Ryujinx/Lockpick folders and under the home folder)\n", nsp.c_str());
         set_job("The game package can't be opened without prod.keys", true,
                 "A .nsp or .xci is encrypted with your Switch's own keys, kept in a file named prod.keys, and SkywardRecomp found none "
                 "on this PC. Dump it from your own console with Lockpick_RCM, then choose it in the \"prod.keys\" row of this window, "
-                "or put it in the same folder as the package. Not needed if you have the extracted exefs and romfs folders.");
+                "or put it in the same folder as the package. Not needed for a decrypted .dnsp/.dxci, or if you have the extracted "
+                "exefs and romfs folders.");
         return false;
     }
     char helper[1100], py[1100], script[1100];
@@ -1155,7 +1181,7 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
     a_base = nsp, a_keys = keys, a_work = ".";  // (cwd is the data root; extract.py appends 'extracted' itself, so passing g_root nested it as extracted/extracted)
     argv[n++] = "--base", argv[n++] = a_base.c_str();
     if (!a_update.empty()) argv[n++] = "--update", argv[n++] = a_update.c_str();
-    argv[n++] = "--keys", argv[n++] = a_keys.c_str();
+    if (!a_keys.empty()) argv[n++] = "--keys", argv[n++] = a_keys.c_str();
     argv[n++] = "--work", argv[n++] = a_work.c_str();
     argv[n++] = "--flat", argv[n] = NULL;
     rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's)
@@ -1186,9 +1212,12 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
         }
         set_job("The game package didn't extract", true,
                 std::string(why[0] ? why : "The extractor stopped without saying why.") +
-                " The package was " + nsp + (update.empty() ? "" : ", with the update " + update) + ", opened with " + keys +
-                ". Is it the base game 1.0.0 (not DLC), and the update, if any, the 1.0.1 one for it? "
-                "Also, is prod.keys from a console whose firmware is as new as the game's? The full log is extract.log in the "
+                " The package was " + nsp + (update.empty() ? "" : ", with the update " + update) +
+                (keys.empty() ? ", read as a decrypted package (no prod.keys)" : ", opened with " + keys) +
+                ". Is it the base game 1.0.0 (not DLC), and the update, if any, the 1.0.1 one for it? " +
+                (keys.empty() ? "If the package is really encrypted, give it its prod.keys (or use a decrypted dump). "
+                              : "Also, is prod.keys from a console whose firmware is as new as the game's? ") +
+                "The full log is extract.log in the "
                 "data folder; if it keeps happening, report it on GitHub with that file.");
         return false;
     }
@@ -1814,6 +1843,19 @@ static ImFont *mods_small_font(void) {
 
 static bool g_mods_in_game;  // the in-game menu is open (Restart Game is offered); set by menu.mm
 void mods_set_in_game(bool in_game) { g_mods_in_game = in_game; }
+
+// Controls tab, HD Rumble setup (controls_ui.mm): a new process picks up the RenHDrum library that was just installed.
+// Only on the start screen: in game, a restart would drop the running game (Quit to Start Screen first).
+extern "C" bool launcher_restart_available(void) { return !g_mods_in_game; }
+extern "C" bool launcher_restart(void) {  // false: it didn't restart (on success this process is replaced / ends)
+    if (g_mods_in_game) return false;
+    stop_background_prep();
+    settings_save();
+    hd_rumble_shutdown();
+    fprintf(stderr, "[launcher] restarting (RenHDrum installed)\n");
+    rt_paths_restart();
+    return false;
+}
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (2: the start screen; menu.mm uses the same)
 
 static float btn_w(const char *label) { return ImGui::CalcTextSize(label, NULL, true).x + ImGui::GetStyle().FramePadding.x * 2.0f; }
@@ -4256,7 +4298,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
         dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
     };
     // two sentences at most; the version is under Advanced details, the folder picture under "Show example"
-    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp/.xci package. "
+    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp/.xci (or decrypted .dnsp/.dxci) package. "
                               "Then set it up once: it copies and compiles what SkywardRecomp needs.";
     const std::string &job_line = job;
 
@@ -4264,7 +4306,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
     if (!ready) {
         opt_section("Your game");
         if (busy) opt_disable_next();
-        static const SDL_DialogFileFilter nsp_f[] = {{"Switch package", "nsp"}, {"All files", "*"}};
+        static const SDL_DialogFileFilter nsp_f[] = {{"Switch package", "nsp;dnsp"}, {"All files", "*"}};
         static const SDL_DialogFileFilter keys_f[] = {{"Switch keys", "keys"}, {"All files", "*"}};
         // One picker for the whole set: the scan fills the checklist below and we ask only for what it
         // could not find.
@@ -4276,7 +4318,8 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
             size_t i = path.find_last_of("/\\");
             return i == std::string::npos ? path : path.substr(i + 1);
         };
-        const bool is_nsp = picked_nsp_package();  // (SKY-34's rule: only a package (.nsp/.xci) needs prod.keys, its update is optional)
+        const bool is_nsp = picked_needs_keys();  // (SKY-34's rule: only an encrypted package (.nsp/.xci) needs prod.keys, its update is optional; a decrypted .dnsp/.dxci needs none, #36)
+        const bool is_plain = picked_plain_package();
         const std::string key_file = detected_key_file();
         const bool have_files = scan_base || copied_ok;
         const bool have_update = scan_update || !upick.empty();
@@ -4289,8 +4332,9 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
             check("Game files", have_files ? "Found" : "Missing", have_files, !have_files);
             check("Update 1.0.1", have_update ? "Found" : "Not chosen (optional)", have_update, false);
             if (is_nsp) check("prod.keys", key_file.empty() ? "Missing" : "Found", !key_file.empty(), key_file.empty());
+            else if (is_plain) check("prod.keys", "Not needed (decrypted)", true, false);
             if (!have_files)
-                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp/.xci.");
+                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp/.xci/.dnsp/.dxci.");
         }
         if (!src.empty() && have_files && update_field_applies()) {  // optional: never blocks Set up
             std::string upd_v = upick.empty() ? "Choose..." : base_name(upick);
@@ -4891,6 +4935,9 @@ extern "C" void launcher_run(const char *root) {
 #endif
             if (input_cursor_hidden()) io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
             else io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+#if defined(__linux__) && defined(__x86_64__)
+            fsr_install_poll();
+#endif
             ImGui_ImplSDL3_NewFrame();
             // the backend (manual mode, no gamepads of its own) clears HasGamepad every frame, and ImGui then drops the
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a

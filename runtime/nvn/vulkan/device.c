@@ -1825,7 +1825,7 @@ int ui_run(void) {
                 mouse_mode_sync();
                 input_rumble_poll();
                 if (e.type == SDL_EVENT_QUIT) {
-                    input_rumble_stop();
+                    input_rumble_shutdown();
                     input_led_stop();
                     LOG("window closed\n");
                     backend_quit();  // (before exit(): see there)

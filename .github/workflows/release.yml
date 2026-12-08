@@ -108,7 +108,7 @@ jobs:
           path: ~/Library/Caches/pip
           key: pip-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
       - name: Generator helpers
-        run: make gen-helper
+        run: make gen-helper extract-helper
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       - name: App and disk image

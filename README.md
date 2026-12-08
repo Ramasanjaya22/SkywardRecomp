@@ -24,14 +24,14 @@ app with a Vulkan renderer (Metal on macOS). Derived from [LAS Recomp](https://g
 ## How to play
 
 You need your own *Skyward Sword HD* **1.0.0 base game** (`01002DA013484000`, `v0`, no update): its `.nsp` or `.xci`
-with your Switch's `prod.keys`, or a folder with its `exefs` and `romfs`.
+with your Switch's `prod.keys`, a decrypted `.dnsp` or `.dxci` (no keys needed), or a folder with its `exefs` and `romfs`.
 
 - **RecompLauncher:** install SkywardRecomp there and pick your copy (and `prod.keys` for a `.nsp`/`.xci`). It builds the
   game code once and keeps it up to date; its setup is in [`recomplauncher.json`](recomplauncher.json).
 - **By hand:** download the Windows zip from [Releases](https://github.com/Ramasanjaya22/SkywardRecomp/releases),
   unzip it somewhere you can write to, run `skywardrecomp.exe` and choose your copy (and `prod.keys` for a `.nsp`/`.xci`)
   on the start screen.
-- **Scripts:** `skywardrecomp --prepare --game=<folder or .nsp/.xci> --keys=<prod.keys>` sets it up without a window
+- **Scripts:** `skywardrecomp --prepare --game=<folder or .nsp/.xci/.dnsp/.dxci> --keys=<prod.keys>` sets it up without a window
   (`progress <0..1> <step>` lines on stdout), then `skywardrecomp --play` starts the game.
 
 ## Demo
@@ -88,7 +88,9 @@ See [Saving and transferring data](docs/saves.md) for backups and emulator save 
 F1 opens it in the game; the start screen has the same pages, except Cheats. A greyed row says what it needs, for example "Needs Mouse combat". A **Restart** tag marks a setting that applies on the next launch. **Reset this page** at the bottom of Video, Audio, Controls and Cheats puts that page back to its defaults after a second press; window state (Fullscreen, monitor, aspect), key bindings and your stick and gyro calibration stay. **Cheats** turns on the optional cheats; each row says what it does.
 
 **NVIDIA DLSS / DLAA** (Video → upscaler) needs an NVIDIA RTX GPU and the Windows x64 or Linux x86_64 release
-(they ship NVIDIA's DLSS runtime next to the exe). It is greyed out on other GPUs and builds, and the row says why. **AMD FSR 3.1 / 4** works on any GPU; the Windows x64 release ships AMD's FSR DLLs next to the exe.
+(they ship NVIDIA's DLSS runtime next to the exe). It is greyed out on other GPUs and builds, and the row says why. **AMD FSR 3.1 / 4** works on any GPU; the Windows x64 release ships AMD's FSR DLLs next to the exe. On Linux x86_64 press **Install FSR 4** under it (start screen Settings or the in-game menu): it downloads a native build of FSR 4 (about 70 MB, checked against the release's SHA256SUMS) into your data folder, no restart needed.
+
+**It is on by default** where it can run: with the Upscaler left on its default (Reset this page puts it back), a card with 8 GB or more of video memory that runs DLSS (RTX) or FSR (any GPU with the runtime above) uses it, DLSS first; the FSR row is then FSR in its Native AA mode. Pick any other upscaler (or switch the engine off) and your choice stays. Cards with less memory, and integrated GPUs, keep the plain upscaler.
 
 ## Keyboard + mouse
 
@@ -168,7 +170,11 @@ SkywardRecomp stands on the work of these projects. Thank you.
 - **[NVIDIA DLSS](https://github.com/NVIDIA/DLSS)**: the DLSS / DLAA upscaler; the Windows x64 and Linux x86_64
   releases ship its runtime (`nvngx_dlss.dll`, `libnvidia-ngx-dlss.so`) under NVIDIA's license (`NVIDIA-DLSS-LICENSE.txt`).
 - **[AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)**: the FSR 3.1 / 4 upscaler; the Windows x64
-  release ships AMD's signed `amd_fidelityfx_*_vk.dll` under AMD's license (`AMD-FidelityFX-LICENSE.md`).
+  release ships AMD's signed `amd_fidelityfx_*_vk.dll` under AMD's license (`AMD-FidelityFX-LICENSE.md`). On Linux x86_64 the
+  start screen installs a native library built from that DLL with **[fsr4up-vk](https://github.com/auz466/fsr4up-vk)** by
+  Austin (MIT; `tools/build_fsr_native.sh`, published on its own release by `.github/workflows/fsr-native.yml`).
+- **[RenHDrum](https://github.com/trzz1214/RenHDrum)** by Three-Dola: Switch HD Rumble for Pro Controller, DualSense and Xbox pads;
+  the Windows x64 and Linux x86_64 builds embed its prebuilt library (v0.7.2, MIT OR Apache-2.0; `RenHDrum-LICENSE.txt`).
 - **[RenderDoc](https://renderdoc.org)** by Baldur Karlsson: used for GPU capture debugging.
 - **[libnx / switchbrew](https://github.com/switchbrew/libnx)**: Switch OS structures and service references.
 - **BIZ UDPGothic, Baloo 2, DejaVu** fonts: see `third_party/fonts/`.

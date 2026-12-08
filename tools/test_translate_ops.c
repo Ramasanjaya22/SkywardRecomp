@@ -146,6 +146,7 @@ static int program(const Case *c, uint64_t prog[16]) {
 }
 
 static ShaderInfo *bindless_program(uint64_t writer);
+static ShaderInfo *bindless_indexed_program(void);
 
 static int write_glsl(const char *dir) {
     static const struct { int stage; const char *ext; } st[] = {
@@ -226,6 +227,21 @@ static int write_glsl(const char *dir) {
         }
         maxwell_free(s);
     }
+    {   // (fragment, GLSL) a bindless sample whose handle is picked by a register: a switch over textureGrad
+        ShaderInfo *s = bindless_indexed_program();
+        fprintf(names, "%02d_frag_idx TEX.B (handle picked by a register)\n", n + 2);
+        if (!s->msl) {
+            printf("FAIL TEX.B indexed (frag): translation: %s\n", s->error);
+            bad++;
+        } else {
+            snprintf(path, sizeof path, "%s/%02d_frag_idx.frag", dir, n + 2);
+            FILE *f = fopen(path, "w");
+            if (!f) { perror(path); return 2; }
+            fputs(s->msl, f);
+            fclose(f);
+        }
+        maxwell_free(s);
+    }
     fclose(names);
     printf("%d cases x 3 stages written to %s, %d translation failures\n", n, dir, bad);
     return bad != 0;
@@ -250,6 +266,85 @@ static ShaderInfo *bindless_program2(uint64_t writer, uint64_t between) {
     return maxwell_translate(buf, 0x80 + (size_t)m * 8, STAGE_FRAGMENT, &key);
 }
 static ShaderInfo *bindless_program(uint64_t writer) { return bindless_program2(writer, 0); }
+
+// SHL Rd, Ra, imm: a shift left by an immediate
+static uint64_t shl_imm(int d, int a, int imm) {
+    return 0x3848000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)imm << 20;
+}
+
+// A fragment program (GLSL) of `insn` (0-terminated, at most 5): returns the translation (maxwell_free it)
+static ShaderInfo *frag_program(const uint64_t *insn) {
+    Case c = {.name = "TEX.B"};
+    for (int i = 0; insn[i] && i < 5; i++) c.insn[i] = insn[i];
+    uint64_t prog[16];
+    int m = program(&c, prog);
+    uint8_t buf[0x80 + sizeof prog] = {0};
+    buf[0x30 + 0x48] = 0xF;  // (fragment header: color target 0 written)
+    memcpy(buf + 0x80, prog, (size_t)m * 8);
+    ShaderKey key = {0};
+    key.glsl = 1;
+    return maxwell_translate(buf, 0x80 + (size_t)m * 8, STAGE_FRAGMENT, &key);
+}
+static ShaderInfo *bindless_indexed_program(void) {
+    uint64_t insn[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4), 0};
+    return frag_program(insn);
+}
+
+static int refused(const char *name, const uint64_t *insn) {
+    ShaderInfo *s = frag_program(insn);
+    int bad = 0;
+    if (s->msl || !strstr(s->error, "bindless tex (untracked)")) {
+        printf("FAIL TEX.B indexed, %s: %s\n", name, s->msl ? "translated" : s->error);
+        bad++;
+    }
+    maxwell_free(s);
+    return bad;
+}
+
+// A bindless handle read from the driver's texture table with a register index (SSHD's particle and effect shaders,
+// 79 TEX.B in 72 shaders: IPA.CONSTANT Rs; SHL Ra, Rs, 3; LDC Rh, c[2][Ra + 0x20]; TEX.B ..., Rh). The index is a
+// flat varying, unknown when translating: the sample is a switch over the first BINDLESS_INDEXED_SLOTS table entries
+// (slot j reads c[2][0x20 + 8j]). Only that plain 2D, implicit-LOD form is translated; anything else stays refused.
+static int check_bindless_indexed(void) {
+    int bad = 0;
+    uint64_t ok[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4), 0};
+    ShaderInfo *s = frag_program(ok);
+    if (!s->msl) {
+        printf("FAIL TEX.B indexed: translation: %s\n", s->error);
+        bad++;
+    } else {
+        bool slots = s->ntex == BINDLESS_INDEXED_SLOTS;
+        for (int j = 0; slots && j < s->ntex; j++)
+            slots = s->tex[j].bindless && s->tex[j].bindless_cbuf == 2 && s->tex[j].bindless_offset == 0x20u + 8u * (unsigned)j &&
+                    s->tex[j].type == TEXTYPE_2D && !s->tex[j].shadow && !s->tex[j].is_array;
+        if (!slots) { printf("FAIL TEX.B indexed: ntex %d, slots are not c[2][0x20 + 8j] 2D textures\n", s->ntex); bad++; }
+        // (derivatives are taken before the switch: inside it they are undefined where lanes pick different cases)
+        if (!strstr(s->msl, "switch (") || !strstr(s->msl, "textureGrad(") || !strstr(s->msl, "dFdx(")) {
+            printf("FAIL TEX.B indexed: no switch over textureGrad with derivatives taken before it\n");
+            bad++;
+        }
+    }
+    maxwell_free(s);
+    uint64_t addr_mov[] = {mov32i(1, 0x8), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4), 0};
+    uint64_t shl2[] = {shl_imm(1, 0, 2), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4), 0};
+    uint64_t rewritten[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), mov32i(1, 0), tex_b(0, 2, 4), 0};
+    uint64_t cbuf3[] = {shl_imm(1, 0, 3), ldc(4, 1, 3, 0x20, 4), tex_b(0, 2, 4), 0};
+    uint64_t below[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x18, 4), tex_b(0, 2, 4), 0};
+    uint64_t lz[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4) | 1ull << 37, 0};
+    uint64_t arr[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4) | 1ull << 28, 0};
+    uint64_t shadow[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4) | 1ull << 50, 0};
+    uint64_t aoffi[] = {shl_imm(1, 0, 3), ldc(4, 1, 2, 0x20, 4), tex_b(0, 2, 4) | 1ull << 36, 0};
+    bad += refused("address is not a SHL", addr_mov);
+    bad += refused("SHL by 2 (not an 8-byte table)", shl2);
+    bad += refused("address register rewritten after the LDC", rewritten);
+    bad += refused("constant buffer 3", cbuf3);
+    bad += refused("offset below the table (0x18)", below);
+    bad += refused("explicit LOD", lz);
+    bad += refused("array", arr);
+    bad += refused("shadow", shadow);
+    bad += refused("texel offset", aoffi);
+    return bad;
+}
 
 // LDC R4 (the handle), then `between`: the handle is still tracked when `between` leaves R4 alone and refused when it
 // writes it (a multi-register write that covers R4 from R3)
@@ -302,7 +397,7 @@ int main(int argc, char **argv) {
     FILE *o = fopen(argv[1], "w");
     if (!o) { perror(argv[1]); return 2; }
     fputs(prelude, o);
-    int n, bad = check_bindless();
+    int n, bad = check_bindless() + check_bindless_indexed();
     const Case *cs = cases(&n);
     for (int i = 0; i < n; i++) {
         uint64_t prog[16];

@@ -4,6 +4,7 @@
 #include "fsr.h"
 
 #include "../../rt.h"
+#include "../../paths.h"  // rt_data_root (Linux: the installed native library's fsr/ folder)
 
 #include <math.h>
 #include <stdio.h>
@@ -188,7 +189,7 @@ static void probe(void)
     if (e && *e && atoi(e) == 0) { g.why = FSR_SWITCH_OFF; return; }
     if (!g.dev || !g.phys) { g.why = FSR_NO_DLL; return; }
 
-    char dirs[2][1024];
+    char dirs[3][1024];
     int ndir = 0;
     const char *env = getenv("LARECOMP_VK_FSR_DIR");
     if (env && *env) snprintf(dirs[ndir++], sizeof dirs[0], "%s", env);
@@ -208,6 +209,12 @@ static void probe(void)
         char *slash = strrchr(exe, '/');
         if (slash) *slash = 0;
         snprintf(dirs[ndir++], sizeof dirs[0], "%s", exe);
+    }
+#endif
+#ifdef __linux__
+    {   // the native FSR 4 the start screen installs (runtime/ui/fsr_install.mm): <data folder>/fsr/
+        const char *root = rt_data_root();
+        if (root && *root) snprintf(dirs[ndir++], sizeof dirs[0], "%s/fsr", root);
     }
 #endif
     const char *loader_name =
@@ -280,6 +287,17 @@ FsrWhy fsr_why(void)
 }
 
 bool fsr_available(void) { return fsr_why() == FSR_OK; }
+
+// The library was installed while the game runs (the start screen / menu installer): look again. Only while none is
+// loaded; a loaded one that the GPU can't use (FSR_UNSUPPORTED_GPU ...) stays as it answered. Returns fsr_available().
+bool fsr_recheck(void)
+{
+    if (g.loader || !g.dev) return g.why == FSR_OK;
+    g.tried = false;
+    g.why = FSR_NO_DLL;
+    (void)fsr_why();
+    return g.why == FSR_OK;
+}
 
 void fsr_init(VkDevice dev, VkPhysicalDevice phys)
 {

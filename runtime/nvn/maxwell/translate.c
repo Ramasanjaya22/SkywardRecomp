@@ -609,6 +609,50 @@ static bool track_bindless(Ctx *c, size_t i, int reg, uint32_t *cbuf, uint32_t *
     return false;
 }
 
+// Whether instruction `w` writes register `reg` (its destination span, or a TEXS / TLDS second pair).
+static bool writes_reg(uint64_t w, int reg) {
+    int d = (int)bits(w, 0, 8), d2 = (int)bits(w, 28, 8), span = dest_span(w);
+    uint64_t t6 = w & 0xf600000000000000ull;
+    bool texs = t6 == 0xd000000000000000ull || t6 == 0xd200000000000000ull;
+    return (d != RZ && reg >= d && reg < d + span) || (texs && d2 != RZ && reg >= d2 && reg < d2 + 2);
+}
+
+// A bindless handle picked by a register: the last write of `reg` before instruction `i` is an unguarded LDC.32
+// c[2][Ra + base] (the driver's texture table, 8 bytes an entry, from 0x20), Ra is the unguarded SHL Ra, Rs, 3 of
+// the same block (so Ra >> 3 is the table index) and nothing rewrites Ra between the LDC and instruction `i`.
+// SSHD's particle and effect shaders: Rs is a flat varying, 79 TEX.B in 72 shaders. On success *base is the offset
+// of entry 0 and *addr the register Ra.
+static bool track_bindless_indexed(Ctx *c, size_t i, int reg, uint32_t *base, int *addr) {
+    const uint64_t *code = (const uint64_t *)c->code;
+    size_t kl = 0;
+    for (size_t k = i; k > 1 && !kl;) {
+        if (c->labels && c->labels[k]) return false;  // a block starts here: other paths reach the TEX.B
+        if (--k % 4 == 0) continue;
+        uint64_t w = code[k];
+        if (!writes_reg(w, reg)) continue;
+        bool ldc = (w & 0xfff8000000000000ull) == 0xef90000000000000ull;
+        uint32_t off = (uint32_t)bits(w, 20, 16);
+        if (!ldc || dest_span(w) != 1 || (int)bits(w, 0, 8) != reg || bits(w, 48, 3) != 4 || bits(w, 8, 8) == RZ ||
+            bits(w, 16, 4) != 7 || bits(w, 36, 5) != 2 || off < 0x20 || (off & 7))
+            return false;
+        *base = off;
+        *addr = (int)bits(w, 8, 8);
+        kl = k;
+    }
+    if (!kl) return false;
+    for (size_t k = kl + 1; k < i; k++)
+        if (k % 4 && writes_reg(code[k], *addr)) return false;
+    for (size_t k = kl; k > 1;) {
+        if (c->labels && c->labels[k]) return false;
+        if (--k % 4 == 0) continue;
+        uint64_t w = code[k];
+        if (!writes_reg(w, *addr)) continue;
+        // (SHL Ra, Rs, 3 and nothing else: no guard, no wrap or carry flags)
+        return w == (0x3848000000370000ull | (uint64_t)*addr | (bits(w, 8, 8) << 8));
+    }
+    return false;
+}
+
 // A texture whose handle is the word at c[cbuf][offset] (TEX.B): one slot per word. Not in tex_slot's index table.
 static int tex_slot_bindless(Ctx *c, uint32_t cbuf, uint32_t offset, int type, bool shadow, bool array) {
     for (int s = 0; s < c->info->ntex; s++) {
@@ -913,6 +957,34 @@ static void emit_texs(Ctx *c, uint64_t w, bool fetch) {
     write_tex_result(c, slot, call, mask, d0, d1, true, !bits(w, 59, 1));  // 0xd0/0xd2: .F16 results
 }
 
+// TEX.B whose handle is picked by a register (track_bindless_indexed): the texture is one of the first
+// BINDLESS_INDEXED_SLOTS entries of the driver's texture table, chosen per fragment, so the sample is a switch over
+// bindless slots (each one c[2][base + 8j], resolved at draw time like any bindless texture). Plain 2D with implicit
+// LOD only. Derivatives are taken before the switch: inside it they are undefined where the lanes of a quad pick
+// different cases (neighbouring particles), and they are carried into each slot's own coordinate scale (uvs).
+// An index past the last slot (or a table entry with no texture bound) reads nothing: transparent.
+static void emit_tex_indexed(Ctx *c, uint64_t w, uint32_t base, int ar) {
+    int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
+    uint32_t mask = (uint32_t)bits(w, 31, 4);
+    int slot[BINDLESS_INDEXED_SLOTS];
+    for (int j = 0; j < BINDLESS_INDEXED_SLOTS; j++) {
+        slot[j] = tex_slot_bindless(c, 2, base + 8u * (uint32_t)j, TEXTYPE_2D, false, false);
+        if (c->fail) return;
+    }
+    c->reg_used[a] = c->reg_used[a + 1] = c->reg_used[ar] = 1;
+    c->uses_rscale = true;
+    sp(&c->body, "    { vec2 buv = vec2(as_type<float>(r%d), as_type<float>(r%d)); vec2 bdx = dFdx(buv), bdy = dFdy(buv);\n", a, a + 1);
+    sp(&c->body, "      vec4 bt = vec4(0.0f);\n      switch (r%d >> 3u) {\n", ar);
+    for (int j = 0; j < BINDLESS_INDEXED_SLOTS; j++)
+        sp(&c->body,
+           "      case %uu: { vec2 bp = uvs(buv, rscale[%d]); bt = textureGrad(t%d, bp, uvs(buv + bdx, rscale[%d]) - bp, "
+           "uvs(buv + bdy, rscale[%d]) - bp); } break;\n",
+           (unsigned)j, slot[j] + 1, slot[j], slot[j] + 1, slot[j] + 1);
+    sp(&c->body, "      default: break;\n      }\n");
+    write_tex_result(c, slot[0], "bt", mask, d, RZ, false, false);
+    sp(&c->body, "    }\n");
+}
+
 // TEX (full form): coordinates from consecutive registers at gpr8, extra parameters at gpr20.
 static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), b = (int)bits(w, 20, 8);
@@ -924,7 +996,17 @@ static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     int lod_mode = bindless ? (int)bits(w, 37, 3) : (int)bits(w, 55, 3);  // 0 none, 1 lz, 2 lb, 3 ll, 6 lba, 7 lla
     if (bindless) {  // Vulkan only: the handle is the first meta register, the other operands follow it
         if (!c->glsl) { fail(c, "bindless tex"); return; }
-        { char why[160] = ""; if (!track_bindless(c, c->cur_pc / 8, b, &bl_cbuf, &bl_off, why, sizeof why)) { fail(c, "bindless tex (untracked) pc=%#x r%d %s", c->cur_pc, b, why); return; } } // DIAG(linkle)
+        char why[160] = "";
+        if (!track_bindless(c, c->cur_pc / 8, b, &bl_cbuf, &bl_off, why, sizeof why)) {  // DIAG(linkle)
+            int ar;
+            if (c->stage == STAGE_FRAGMENT && target == 1 && !array && !dc && !aoffi && lod_mode == 0 &&
+                track_bindless_indexed(c, c->cur_pc / 8, b, &bl_off, &ar)) {
+                emit_tex_indexed(c, w, bl_off, ar);
+                return;
+            }
+            fail(c, "bindless tex (untracked) pc=%#x r%d %s", c->cur_pc, b, why);
+            return;
+        }
         b++;
     }
     int type = target == 0 ? (array ? TEXTYPE_1D_ARRAY : TEXTYPE_1D)

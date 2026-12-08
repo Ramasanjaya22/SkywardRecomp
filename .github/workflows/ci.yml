@@ -122,6 +122,12 @@ jobs:
         run: |
           clang++ -std=c++17 -O1 tools/test_update_install.cpp -o build/test-update-install
           build/test-update-install
+      - name: Native FSR 4 install (URL guard, ELF check, release tag)
+        run: |
+          clang++ -std=c++17 -O1 tools/test_fsr_install.cpp -o build/test-fsr-install
+          build/test-fsr-install
+      - name: Native FSR 4 packaging (constants, script, workflow, loader)
+        run: python3 tools/test_fsr_native_packaging.py
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_rumble.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-rumble
@@ -289,6 +295,10 @@ jobs:
         run: |
           clang++ -std=c++17 -O1 tools/test_update_install.cpp -o build/test-update-install
           build/test-update-install
+      - name: Native FSR 4 install (URL guard, ELF check, release tag)
+        run: |
+          clang++ -std=c++17 -O1 tools/test_fsr_install.cpp -o build/test-fsr-install
+          build/test-fsr-install
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_rumble.c -lSDL3 -o build/test-rumble

@@ -29,6 +29,27 @@ Switch pads) the user needs access to `/dev/hidraw*`, which most distributions g
 (`steam-devices`, or Steam installed); without them the controller still works through the kernel driver. Started from
 Steam with Steam Input on, the game sees Steam's virtual Xbox controller (Xbox prompts).
 
+### Rumble: HD Rumble, and controllers that show no rumble
+
+The Linux x86-64 build translates the game's HD Rumble with RenHDrum (embedded; [rumble.md](rumble.md)) for the Switch Pro
+Controller, DualSense, Xbox pads and any other controller SDL can vibrate. The **Controls** tab, HD Rumble section, says what
+it found for the controller you have.
+
+Some controllers have a rumble motor the kernel and SDL don't drive. A GameSir G7 Pro in its HID mode (USB id `3537:6700`)
+is one: it has the standard HID rumble report but no force feedback in the kernel, and its `/dev/hidraw*` node is root-only
+until the system is told your user may open it. Linux gives no way around that for an ordinary program, so SkywardRecomp
+offers it as one explicit step: the **Enable controller rumble** button in the Controls tab (HD Rumble section), shown only
+for such a controller. Pressing it asks the system, through its own authorization prompt (polkit's `pkexec`), to write one
+udev rule for that maker's controllers (`/etc/udev/rules.d/70-skywardrecomp-gamepad-<vendor>.rules`: the controller's HID
+device becomes openable by the logged-in user, as `steam-devices` does for many) and applies it at once; after that the
+controller works every time it is plugged in. Nothing is asked at start-up or without the click, and nothing else changes.
+Where the prompt can't be shown (no `pkexec`, or the app was started with "no new privileges", as some sandboxes do), the
+tab offers **Copy fix command** for the same step in a terminal. Or put the controller in its Xbox / XInput mode (the
+kernel's `xpad` then gives it force feedback) and nothing is needed.
+
+If the tab says a controller "reports no rumble in this mode", it really has none to drive in that mode: put it in its Xbox /
+XInput mode (the kernel's `xpad` then gives it force feedback) or use another mode with rumble.
+
 If the AppImage won't start with a FUSE error, install your distribution's `fuse3` package, or run it with
 `APPIMAGE_EXTRACT_AND_RUN=1`. On a Steam Deck, put `APPIMAGE_EXTRACT_AND_RUN=1 %command%` in the game's launch options.
 
@@ -75,6 +96,16 @@ NVIDIA DLSS / DLAA (optional, RTX GPUs, x86-64): `tools/fetch_ngx.sh build/ngx-s
 DLSS SDK at its pinned release (not committed: NVIDIA's license), then `make LARECOMP_NGX_SDK=$PWD/build/ngx-sdk-linux`
 and put `build/ngx-sdk-linux/libnvidia-ngx-dlss.so.*` next to the executable (or point `LARECOMP_VK_DLSS_DIR` at it).
 NVIDIA's NGX takes only ASCII paths there. The x86_64 AppImage does all this itself (`tools/linux/package.sh`).
+
+AMD FSR 4 (optional, x86-64): AMD ships it for Windows only, so the AppImage does not carry it. Under **Settings, Video,
+Upscaling** (start screen or in-game menu) the **AMD FSR 3.1 / 4** row says "AMD FidelityFX DLLs not found" and an **Install
+FSR 4** row appears: it downloads a native library (about 70 MB) from this project's `fsr4-native-*` release, checks it
+against that release's `SHA256SUMS`, and puts it in `~/.local/share/skywardrecomp/fsr/`; no restart. A source checkout uses
+`<repo>/fsr/`. By hand: `LARECOMP_VK_FSR_DIR=<folder with amd_fidelityfx_upscaler_vk.so>`. The library is made by
+`tools/build_fsr_native.sh` (AMD's own SDK DLL, sha256-pinned, plus the MIT-licensed fsr4up-vk at a pinned commit) and
+published once per build by the manual workflow `.github/workflows/fsr-native.yml`. Needs a GPU and driver with the Vulkan
+features its shaders use (RDNA 4: FP8 cooperative matrices; other GPUs run its INT8 networks); the row says why when not.
+Once installed, FSR is the default upscaler on a card with 8 GB or more of video memory (README, Settings menu) - no pick needed.
 
 ## AppImages
 Needs podman, and for the other arch's AppImage QEMU user emulation with binfmt (`sudo apt install podman qemu-user

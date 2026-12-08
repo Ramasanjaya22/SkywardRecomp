@@ -15,6 +15,8 @@
 #include "shell.h"
 
 extern "C" {
+#include "../hd_rumble.h"
+#include "../hd_rumble_setup.h"
 #include "../input_bind.h"
 #include "../settings.h"
 #include "../stick.h"
@@ -23,6 +25,9 @@ SDL_JoystickID input_active_pad(void);   // runtime/hle/input.c: the controller 
 void input_apply_background(void);
 bool input_raw_sticks(int32_t raw[4], int32_t out[4]);  // live axes and their filtered output (false: no controller)
 int input_capture_stick_center(int32_t out[4]);         // 1 taken, 2 a stick is off-centre, 0 no controller
+bool launcher_restart_available(void);                  // runtime/ui/launcher.mm: on the start screen, not in game
+bool launcher_restart(void);                            // restarts SkywardRecomp; false if it could not
+bool input_pad_hd_rumble(void);                         // RenHDrum (HD Rumble) drives the controller the game reads
 bool input_pad_has_gyro(void);                          // the controller the game reads has a gyro
 bool input_capture_motion_bias(float out[3]);
 }
@@ -375,6 +380,127 @@ static void stick_preview(float scale) {
     }
 }
 
+// HD Rumble (RenHDrum, runtime/hd_rumble.h): the rows come from the core's own settings table, so a newer
+// renhdrum.dll can add one without a rebuild. Only where RenHDrum is part of the build (Windows, Linux x86-64).
+static void hd_rumble_rows(void) {
+    const char *status = hd_rumble_status();
+    if (!status) return;  // (not in this build: macOS, Linux)
+    const bool ready = hd_rumble_option_count() > 0;
+    opt_section("HD Rumble");
+    auto note = [](const char *text) {  // (a sentence under the section title, wrapped to the pane)
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", text);
+        ImGui::PopStyleColor();
+    };
+    if (!ready && !hd_rumble_setup_supported()) {  // (it is in the exe, or there is none for this CPU: just say why not)
+        if (hd_rumble_embedded_available()) note(status);
+        return;
+    }
+    if (!ready && hd_rumble_setup_supported()) {  // no usable library: set it up here
+        float frac = -1;
+        char msg[256] = "";
+        HdSetupState st = hd_rumble_setup_state(&frac, msg, sizeof msg);
+        const bool present = hd_rumble_setup_dll_present();
+        note(st == HDS_DONE || st == HDS_FAILED ? msg
+             : present ? status
+                       : "Not installed. RenHDrum plays the game's HD Rumble on Switch Pro Controllers, DualSense "
+                         "and Xbox controllers instead of plain two-motor rumble.");
+        char value[16] = "";
+        if (st == HDS_DOWNLOADING) {
+            if (frac >= 0) snprintf(value, sizeof value, "%d%%", (int)(frac * 100));
+            else snprintf(value, sizeof value, "...");
+            opt_disable_next("Downloading");
+        } else if (st == HDS_DONE) {
+            if (launcher_restart_available()) opt_disable_next();  // (Restart now follows)
+            else opt_disable_next("Quit to the start screen and restart to use it");
+        }
+        if (opt_action(present ? "Reinstall RenHDrum" : "Install RenHDrum", value,
+                       "Downloads RenHDrum's library from its GitHub release, checks it against the release's "
+                       "checksum and keeps it with the game's files. Used from the next start.") &&
+            st != HDS_DOWNLOADING && st != HDS_DONE)
+            hd_rumble_setup_start();
+        if (st == HDS_DONE && launcher_restart_available()) {  // (the library is read once per start)
+            static bool failed;
+            opt_highlight_next();
+            if (opt_action("Restart now", "", "Restarts SkywardRecomp so RenHDrum is used. Your settings are saved first."))
+                failed = !launcher_restart();
+            if (failed) note("Couldn't restart. Close SkywardRecomp and start it again.");
+        }
+        if (opt_action("RenHDrum on GitHub", "", "Opens RenHDrum's release page in your browser."))
+            SDL_OpenURL(hd_rumble_setup_url());
+        return;
+    }
+    // Quiet by default: one line (what the controller does), the master switch, the one action when a controller needs it, and
+    // one row that opens the rest.
+    char padn[96], emsg[200];
+    HdAccessState as = hd_rumble_access(padn, sizeof padn, emsg, sizeof emsg);
+    note(emsg[0] && (as == HDA_FAILED || as == HDA_ASK) ? emsg : status);
+    int master = 1;
+    hd_rumble_option_get("enable_hd_rumble", &master);
+    HdRumbleOption o;
+    auto row = [&](const HdRumbleOption &r) {
+        int v = 0;
+        if (!hd_rumble_option_get(r.key, &v)) return;
+        if (!g_settings.rumble || (master == 0 && strcmp(r.key, "enable_hd_rumble"))) opt_disable_next();  // (no reason line: the row above says why)
+        bool changed = false;
+        const char *help = r.help ? r.help : "";
+        if (r.kind == 0) {
+            bool b = v != 0;
+            if ((changed = opt_toggle(r.label, &b, r.def != 0, help))) v = b;
+        } else if (r.kind == 2 && r.choices) {
+            char buf[256];
+            snprintf(buf, sizeof buf, "%s", r.choices);
+            const char *names[8];
+            int n = 0;
+            for (char *t = buf; t && n < 8;) {
+                names[n++] = t;
+                if ((t = strchr(t, '|'))) *t++ = 0;
+            }
+            changed = opt_choice(r.label, &v, names, n, r.def, help);
+        } else {
+            changed = opt_int(r.label, &v, r.min, r.max, r.step > 0 ? r.step : 1, r.def, r.advanced ? "%d" : "%d%%", help);
+        }
+        if (changed) hd_rumble_option_set(r.key, v);
+    };
+    for (int i = 0; hd_rumble_option_at(i, &o); i++)
+        if (!strcmp(o.key, "enable_hd_rumble")) row(o);
+    // Linux: a controller whose HID device only root can open. Only a click asks the system, once.
+    if (as == HDA_ASK || as == HDA_FAILED || as == HDA_WAITING) {
+        const bool waiting = as == HDA_WAITING;
+        if (waiting) opt_disable_next();
+        else opt_highlight_next();
+        if (opt_action("Enable controller rumble", waiting ? "Waiting for the system..." : "",
+                       "Asks the system once to let your user account talk to this controller's rumble motors (the "
+                       "system shows its own authorization prompt). Nothing else changes, and nothing runs at start-up. "
+                       "Or put the controller in its Xbox / XInput mode.") &&
+            !waiting)
+            hd_rumble_access_allow();
+    } else if (as == HDA_MANUAL) {  // (no pkexec, or this session can't show the prompt)
+        if (const char *fix = hd_rumble_access_command()) {
+            if (opt_action("Copy fix command", "",
+                           "This session can't show the system's authorization prompt. Copies the same one-time step "
+                           "as a terminal command: paste it in a terminal, then plug the controller in again."))
+                SDL_SetClipboardText(fix);
+        }
+    }
+    static bool more, advanced;
+    opt_toggle("More HD Rumble settings", &more, false, "Strength and tuning for each kind of controller.");
+    if (!more) return;
+    opt_indent(1);
+    for (int i = 0; hd_rumble_option_at(i, &o); i++) {
+        if (!strcmp(o.key, "enable_hd_rumble") || (o.advanced && !advanced)) continue;
+        if (o.requires_key) {
+            int r = 1;
+            if (hd_rumble_option_get(o.requires_key, &r) && !r) continue;  // (no effect at the chosen level: hidden)
+        }
+        row(o);
+    }
+    opt_toggle("Advanced", &advanced, false, "Shows every HD Rumble setting, for testing.");
+    if (opt_button("Reset HD Rumble", "Puts the HD Rumble rows back to RenHDrum's recommended values."))
+        hd_rumble_option_reset();
+    opt_indent(-1);
+}
+
 static void calibrate_sticks(float scale) {
     static char msg[64];
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
@@ -480,21 +606,21 @@ extern "C" void controls_tab_draw(float scale) {
         if (g_settings.mouse_camera) g_settings.free_cam = true;
     opt_toggle("Mouse combat", &g_settings.mouse_combat, false,
                "Left click slashes, middle click thrusts, right click raises the shield, side button aims.");
+    // (the options of a switch are shown only while it is on: no greyed-out rows with a reason under each)
     opt_indent(1);
-    if (!(g_settings.mouse_camera || g_settings.mouse_combat)) opt_disable_next("Needs Mouse camera or Mouse combat");
-    opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
-               "How fast the mouse turns the camera and aims.");
-    if (!g_settings.mouse_combat) opt_disable_next("Needs Mouse combat");
-    opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
-               "How far the mouse must move before a slash goes that way. Raise it if small hand shakes change your "
-               "slash.");
-    if (!g_settings.mouse_combat) opt_disable_next("Needs Mouse combat");
-    opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
-               "Raise it to get fewer accidental diagonal slashes: up, down, left and right win more often.");
-    if (!g_settings.mouse_combat) opt_disable_next("Needs Mouse combat");
-    opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
-               "A new right click also bashes with the shield while you hold the shield up. Off: right click only raises "
-               "the shield and targets.");
+    if (g_settings.mouse_camera || g_settings.mouse_combat)
+        opt_slider("Mouse sensitivity", &g_settings.mouse_sens, 0.25f, 4.0f, 0.25f, 1.0f, "%.2f",
+                   "How fast the mouse turns the camera and aims.");
+    if (g_settings.mouse_combat) {
+        opt_slider("Slash deadzone", &g_settings.mouse_deadzone, 2.0f, 32.0f, 1.0f, 4.0f, "%.0f px",
+                   "How far the mouse must move before a slash goes that way. Raise it if small hand shakes change your "
+                   "slash.");
+        opt_slider("Diagonal snap", &g_settings.mouse_diag_snap, 0.25f, 0.80f, 0.05f, 0.4142f, "%.2f",
+                   "Raise it to get fewer accidental diagonal slashes: up, down, left and right win more often.");
+        opt_toggle("RMB shield bash", &g_settings.mouse_rmb_bash, false,
+                   "A new right click also bashes with the shield while you hold the shield up. Off: right click only "
+                   "raises the shield and targets.");
+    }
     opt_indent(-1);
 
     opt_section("Sword and camera");
@@ -503,8 +629,8 @@ extern "C" void controls_tab_draw(float scale) {
                    "Mouse camera needs this: turning it off turns Mouse camera off too."))
         if (!g_settings.free_cam) g_settings.mouse_camera = false;  // (the mouse camera is built on it)
     opt_indent(1);
-    if (!g_settings.free_cam) opt_disable_next("Needs Free camera look");
-    opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
+    if (g_settings.free_cam)
+        opt_slider("Free camera sensitivity", &g_settings.free_cam_sens, 0.25f, 2.0f, 0.05f, 1.0f, "%.2f",
                    "How fast the right stick turns the camera.");
     opt_indent(-1);
     opt_toggle("ZR sword jab", &g_settings.zr_attack, false,
@@ -535,32 +661,31 @@ extern "C" void controls_tab_draw(float scale) {
         static bool done_ok;
         float ms_ = (float)g_settings.motion_sens;
         opt_indent(1);
-        if (!g_settings.motion_controls) opt_disable_next("Needs Motion controls");
-        if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
-                       "How big a swing must be to count. Lower is more sensitive."))
-            g_settings.motion_sens = (int)(ms_ + 0.5f);
-        bool fresh = ImGui::GetTime() - done_at < 3.0;
-        if (!g_settings.motion_controls || !gyro)
-            opt_disable_next(!g_settings.motion_controls ? "Needs Motion controls" : "No controller with a gyro");
-        if (opt_action("Calibrate motion", fresh ? (done_ok ? "Done" : "No gyro") : "",
-                       "Put the controller down and hold it still, then press. This stops a controller at rest from "
-                       "swinging the sword by itself.")) {
-            float b[3];
-            done_ok = input_capture_motion_bias(b);
-            done_at = ImGui::GetTime();
-            if (done_ok) memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
+        if (g_settings.motion_controls) {
+            if (opt_slider("Motion sensitivity", &ms_, 50.0f, 300.0f, 10.0f, 100.0f, "%.0f%%",
+                           "How big a swing must be to count. Lower is more sensitive."))
+                g_settings.motion_sens = (int)(ms_ + 0.5f);
+            bool fresh = ImGui::GetTime() - done_at < 3.0;
+            if (gyro && opt_action("Calibrate motion", fresh ? (done_ok ? "Done" : "No gyro") : "",
+                                   "Put the controller down and hold it still, then press. This stops a controller at rest "
+                                   "from swinging the sword by itself.")) {
+                float b[3];
+                done_ok = input_capture_motion_bias(b);
+                done_at = ImGui::GetTime();
+                if (done_ok) memcpy(g_settings.motion_bias, b, sizeof b), settings_save();
+            }
         }
         opt_indent(-1);
-        if (!gyro) opt_disable_next("No controller with a gyro");
-        if (opt_toggle("Gyro aim", &g_settings.gyro_aim, true,
-                       "Turn a controller with a gyro to aim the bow, slingshot, beetle, and first-person view."))
-            settings_save();
-        opt_indent(1);
-        if (!gyro || !g_settings.gyro_aim)
-            opt_disable_next(!gyro ? "No controller with a gyro" : "Needs Gyro aim");
-        opt_slider("Gyro aim sensitivity", &g_settings.gyro_sens, 0.1f, 2.0f, 0.1f, 1.0f, "%.2fx",
-                   "How far the aim moves when you turn a controller with a gyro.");
-        opt_indent(-1);
+        if (gyro) {  // (Gyro aim needs a controller with a gyro: without one the row is not shown at all)
+            if (opt_toggle("Gyro aim", &g_settings.gyro_aim, true,
+                           "Turn a controller with a gyro to aim the bow, slingshot, beetle, and first-person view."))
+                settings_save();
+            opt_indent(1);
+            if (g_settings.gyro_aim)
+                opt_slider("Gyro aim sensitivity", &g_settings.gyro_sens, 0.1f, 2.0f, 0.1f, 1.0f, "%.2fx",
+                           "How far the aim moves when you turn a controller with a gyro.");
+            opt_indent(-1);
+        }
     }
     opt_section("Feedback");
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
@@ -570,10 +695,12 @@ extern "C" void controls_tab_draw(float scale) {
         if (i < 0 || i > 3) i = 3;
         opt_indent(1);
         if (!g_settings.rumble) opt_disable_next("Needs Rumble");
+        else if (input_pad_hd_rumble()) opt_disable_next("HD Rumble sets the strength");
         if (opt_choice("Rumble strength", &i, pct, 4, 3, "How strong the vibration is.", false))
             g_settings.rumble_strength = (i + 1) * 25;
         opt_indent(-1);
     }
+    hd_rumble_rows();
     {
         static const char *const fam[] = {"Nintendo", "Xbox", "PlayStation"};
         char autol[64];

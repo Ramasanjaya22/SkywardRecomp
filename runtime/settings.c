@@ -204,6 +204,18 @@ void settings_apply_pending(int best_temporal) {
     settings_save();
 }
 
+// The "auto" upscaler on a High-tier card that runs a temporal engine is that engine - what the recommended preset picks
+// (settings_apply_recommended: FSR 4 / 3.1 as Native AA, DLSS in its scaling mode) - on every start, not only once at the
+// first PLAY: a player past that question, a saved "auto" and an FSR 4 library installed later all get it. An upscaler the
+// player named (upscaler_auto false) is never touched, and "auto" stays "auto" in the file, so it follows the GPU's engines.
+void settings_resolve_temporal_default(int best_temporal) {
+    if (!g_settings.upscaler_auto || g_gpu_tier != GPU_TIER_HIGH || best_temporal < 0) return;
+    int engine = best_temporal == UPSCALE_FSR ? UPSCALE_FSR_AA : best_temporal;
+    if (g_settings.upscaler == engine) return;
+    g_settings.upscaler = engine;
+    LOG("[settings] upscaler auto: %s (the best temporal engine this GPU runs)\n", engine == UPSCALE_DLSS ? "DLSS" : "FSR Native AA");
+}
+
 static Settings g_defaults;  // g_settings as built, before the file: what the menu's "Reset this page" goes back to
 
 void settings_reset_video(void) {  // (the window's own state - fullscreen, monitor, aspect - is left as it is)
@@ -214,6 +226,7 @@ void settings_reset_video(void) {  // (the window's own state - fullscreen, moni
     s->hide_hero_icon = d->hide_hero_icon, s->lod_bias = d->lod_bias, s->screen_filter = d->screen_filter;
     s->shadow_quality = d->shadow_quality, s->sharpen = d->sharpen, s->vsync = d->vsync;
     s->upscaler_auto = true, s->upscaler = g_default_upscaler;  // (what this GPU defaults to, not the build's)
+    settings_resolve_temporal_default(gpu_caps_best_temporal());  // (and on a High card, the engine it runs)
     s->res_auto = true, s->res_mode = g_default_res_mode;
 }
 

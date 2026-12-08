@@ -32,6 +32,15 @@ int game_in_play(void) { abort(); }
 int bind_label_family(void) { abort(); }
 void dsu_poll(uint64_t now_ms) { (void)now_ms; }  // (no DSU server in this test: input.c's flick poll finds no motion)
 bool dsu_motion(double *pitch_dps, double *yaw_dps, uint64_t now_ms) { (void)pitch_dps, (void)yaw_dps, (void)now_ms; return false; }
+// (no RenHDrum in this test: input.c hands it the game's pad and rumble, and finds it drives none - SDL's own rumble stays)
+void hd_rumble_attach(void *gamepad) { (void)gamepad; }
+void hd_rumble_detach(void *gamepad) { (void)gamepad; }
+bool hd_rumble_active(void *gamepad) { (void)gamepad; return false; }
+void hd_rumble_vibration(int side, float low_amp, float low_hz, float high_amp, float high_hz) {
+    (void)side, (void)low_amp, (void)low_hz, (void)high_amp, (void)high_hz;
+}
+void hd_rumble_silence(void) {}
+void hd_rumble_shutdown(void) {}
 int16_t g_bind_pad[BIND_PAD_COUNT], g_bind_key[BIND_KEY_COUNT];  // (A on the bottom button, as by default)
 
 static SDL_JoystickID attach(const char *name) {

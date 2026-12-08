@@ -175,6 +175,15 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([str(exe), 'recommended'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
     assert 'recommended_pending = 0\n' in ini.read_text()  # (applied once: saved as done)
     count += 1
+    # "auto" is the best temporal engine on a High-tier card on every start (not only at the first PLAY: a player past that
+    # question, a saved "auto" and an FSR 4 library installed later all get it); a named upscaler is never touched. The file
+    # keeps saying what the player chose: "auto" stays "auto".
+    for line, chosen in [('upscaler = auto', '0'), ('volume = 1', '0'), ('upscaler = bilinear', '1'), ('upscaler = fsr1', '1')]:
+        ini.write_text(line + '\n')
+        subprocess.run([str(exe), 'temporal-default', chosen], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        assert ('upscaler = auto\n' in ini.read_text()) == (chosen == '0'), (line, ini.read_text())
+        count += 1
     # The macOS gate's clamp: a Vulkan-only value saved on another OS is kept (the ini is not rewritten) and MetalFX
     # runs; one line names the stored key, the table's reason text and the value used. Settings load writes it, and the
     # Metal backend's gate-time call must not repeat it. The same value runs unchanged where there is no gate.

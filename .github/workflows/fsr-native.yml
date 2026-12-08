@@ -1,0 +1,103 @@
+# The native AMD FSR 4 library for Linux x86-64: what the start screen's "Install FSR 4" row downloads
+# (runtime/ui/fsr_install.mm). AMD ships FSR 4's Vulkan upscaler as a Windows DLL only; tools/build_fsr_native.sh makes the
+# native .so from AMD's own SDK DLL (sha256-pinned in tools/fetch_fsr.sh) with the MIT-licensed fsr4up-vk at the commit
+# pinned there, on ubuntu-22.04 so the library keeps the glibc 2.35 floor of the AppImage.
+#
+# Published on a release of its own, tagged FSR_NATIVE_TAG (runtime/ui/fsr_install.h: the one place the tag is set), as
+# a prerelease that is not "latest": it is no app release (the update check ranks that tag -1 and ignores it). The
+# release is never replaced: its SHA256SUMS is what the app checks the download against, so a changed build gets a new
+# tag (bump FSR_NATIVE_TAG and the pins in the script together).
+#
+# Run it: Actions -> FSR native (Linux) -> Run workflow (the app needs this release to exist before "Install FSR 4"
+# works for players; until then the row says it isn't available to download yet). tools/test_fsr_native_packaging.py
+# keeps this file, the script and the app's constants in step.
+name: FSR native (Linux)
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit to build (default: the chosen branch head)'
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - id: meta
+        run: |
+          TAG=$(sed -n 's/^#define FSR_NATIVE_TAG "\(.*\)"/\1/p' runtime/ui/fsr_install.h)
+          [ -n "$TAG" ] || { echo "::error::no FSR_NATIVE_TAG in runtime/ui/fsr_install.h"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 gcc-12 g++-12 libvulkan-dev curl git ca-certificates
+      - name: Build the library
+        env:
+          CC: gcc-12
+          CXX: g++-12
+        run: bash tools/build_fsr_native.sh build/fsr-native
+      - name: Check the library
+        run: |
+          cd build/fsr-native
+          ls -la
+          cat SHA256SUMS
+          # (the AppImage's floor: glibc 2.35)
+          max=$(objdump -T SkywardRecomp-fsr4-linux-x86_64.so | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+          echo "highest glibc symbol: ${max:-none}"
+          [ -z "$max" ] || [ "$(printf '%s\n2.35\n' "$max" | sort -V | tail -1)" = 2.35 ] || { echo "::error::needs glibc $max, above the 2.35 floor"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fsr-native
+          path: build/fsr-native/*
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # (only here: the release)
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fsr-native
+          path: dist
+      - name: Publish release
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ needs.build.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          ls -la
+          # (never replace: the app trusts this release's SHA256SUMS; a changed library needs a new tag)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists: bump FSR_NATIVE_TAG in runtime/ui/fsr_install.h for a new build"
+            exit 1
+          fi
+          {
+            echo "The native AMD FSR 4 library for Linux x86-64, which SkywardRecomp's start screen downloads when you press"
+            echo "**Install FSR 4** (Settings, Video, Upscaling). You do not need to download it here."
+            echo
+            echo "AMD ships FSR 4's Vulkan upscaler for Windows only. This library is built from AMD's own FidelityFX SDK v2.4.0 DLL"
+            echo "with the MIT-licensed [fsr4up-vk](https://github.com/auz466/fsr4up-vk); see FSR4-NOTICES.md. Not affiliated with AMD."
+            echo
+            echo "Built from $SHA by .github/workflows/fsr-native.yml."
+            echo
+            echo "## Checksums (sha256)"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > ../notes.md
+          gh release create "$TAG" --target "$SHA" --title "FSR 4 for Linux ($TAG)" --notes-file ../notes.md --prerelease --latest=false ./*
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets -q '.url, .isDraft, .isPrerelease, (.assets[] | "\(.name) \(.size)")'

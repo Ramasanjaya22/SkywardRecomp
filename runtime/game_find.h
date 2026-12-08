@@ -44,3 +44,6 @@ void game_find(const char *dir, GameFindExefsCheck check, GameFind *g);
 
 // A short paragraph for the user: what was chosen, and what was skipped and why (also what an empty folder had in it).
 void game_find_describe(const GameFind *g, char *out, size_t out_size);
+
+// Does this package need the console's prod.keys? 0: a decrypted dump (.dnsp / .dxci), whose NCAs are in the clear; 1: anything else.
+int game_package_needs_keys(const char *path);

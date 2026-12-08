@@ -45,6 +45,9 @@ void input_reset(void);
 extern "C" int game_in_play(void);  // hle/warp.c
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
 extern "C" void cheats_draw(float scale);  // cheats.mm
+#if defined(__linux__) && defined(__x86_64__)
+extern "C" void fsr_install_menu_row(void);  // fsr_install.mm: "Install FSR 4", only while FSR's library is missing
+#endif
 void controls_tab_draw(float scale);  // controls_ui.mm
 void build_page(float scale);  // build_page.mm (start screen only)
 void support_draw(float scale);  // support.mm (start screen only)
@@ -540,6 +543,9 @@ static void tab_display(void) {
             g_settings.upscaler = on ? UPSCALE_FSR : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
+#if defined(__linux__) && defined(__x86_64__)
+        fsr_install_menu_row();
+#endif
         on = gpu_caps_selected_is(GPU_ENGINE_DLSS);
         snprintf(d, sizeof d, "NVIDIA's temporal upscaler (needs an RTX GPU). Reconstructs the image from the game's own "
                  "lower resolution.");

@@ -1690,7 +1690,7 @@ int ui_run(void) {
                 if (rt_reboot_requested()) { mouse_release(); return rt_reboot_requested(); }
                 mouse_mode_sync();
                 input_rumble_poll();
-                if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
+                if (e.type == SDL_EVENT_QUIT) { input_rumble_shutdown(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
                 if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
                 input_cursor_event(&e);
                 if (menu_handle_event(&e)) continue;

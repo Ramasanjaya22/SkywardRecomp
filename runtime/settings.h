@@ -182,6 +182,8 @@ extern const char *const g_gpu_tier_names[3];  // "Low", "Mid", "High"
 void settings_apply_recommended(int tier, int best_temporal);  // GPU_TIER_*; best_temporal: UPSCALE_DLSS / UPSCALE_FSR the GPU runs, or -1
 // Applies the recommended settings once, when the start screen queued them (recommended_pending) and the GPU is known.
 void settings_apply_pending(int best_temporal);
+// "auto" upscaler on a High card that runs a temporal engine: that engine, on every start (see settings.c). A named one stays.
+void settings_resolve_temporal_default(int best_temporal);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

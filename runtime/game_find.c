@@ -41,6 +41,10 @@ static int has_ext(const char *name, const char *ext) {
 static int is_xci_ext(const char *name) { return has_ext(name, ".xci") || has_ext(name, ".dxci"); }
 static int is_package_ext(const char *name) { return has_ext(name, ".nsp") || has_ext(name, ".dnsp") || is_xci_ext(name); }
 
+int game_package_needs_keys(const char *path) {
+    return !(has_ext(path, ".dnsp") || has_ext(path, ".dxci"));
+}
+
 static int is_dir(const char *p) {
     struct stat st;
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);

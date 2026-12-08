@@ -1301,6 +1301,17 @@ static GpuWhy gpu_why_of_fsr(FsrWhy why) {
     }
 }
 
+// The native FSR 4 was installed from the start screen / menu while the game runs (runtime/ui/fsr_install.mm): probe it
+// again and publish the answer, so the selector and the menu rows see it without a restart. UI thread.
+bool vk_fsr_recheck(void) {
+    fsr_recheck();
+    FsrWhy why = fsr_why();
+    gpu_caps_set_available(GPU_ENGINE_FSR, why == FSR_OK, gpu_why_of_fsr(why));
+    gpu_caps_set_available(GPU_ENGINE_FSR_AA, why == FSR_OK, gpu_why_of_fsr(why));
+    settings_resolve_temporal_default(gpu_caps_best_temporal());  // ("auto" on a High card: FSR 4 is on without a pick)
+    return why == FSR_OK;
+}
+
 static VkPipeline pipe_resolve(void *obj, bool wait);
 void vk_exec_init(void) {
     prof = getenv("LARECOMP_VK_PROF") != NULL;
@@ -1342,6 +1353,9 @@ void vk_exec_init(void) {
     // The start screen's "original or Vivid?" answer queued the recommended video settings; the GPU and its engines are
     // known only now, so a High card gets FSR 4 / DLSS instead of the Mid defaults the start screen would have used.
     settings_apply_pending(gpu_caps_best_temporal());
+    // And every start: an "auto" upscaler on a High card that runs a temporal engine is that engine (DLSS, else FSR),
+    // not only for the player who answered that question just now. A named upscaler stays.
+    settings_resolve_temporal_default(gpu_caps_best_temporal());
     // A saved engine this device cannot run keeps its stored value (the menu shows it with the reason, the renderer
     // falls back to the plain path): say it once, so a missing runtime is diagnosable from the log, not only the menu.
     static bool kept_logged;
