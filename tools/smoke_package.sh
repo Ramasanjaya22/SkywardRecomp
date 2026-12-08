@@ -15,6 +15,11 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 for f in skywardrecomp$X skywardgen/skywardgen$X zig/zig$X gamelib-src/gamelib_entry.c gamelib-src/gamelib.h; do
     [ -e "$PKG/$f" ] || fail "package lacks $f"
 done
+# the start screen's own fonts, by the exact names launcher.mm asks rt_resource for: without the icon font every button
+# icon is a "?" (the Linux AppImage shipped none from v0.8.7 to v0.8.9)
+for f in Baloo2-SemiBold.ttf MaterialDesignIcons-subset.ttf; do
+    [ -e "$PKG/$f" ] || fail "package lacks $f (start screen font)"
+done
 M=$PKG/recomplauncher.json; [ -e "$M" ] || M=$PKG/../../recomplauncher.json  # (Linux: the AppDir root, two up from usr/bin)
 grep -q '"format": *1' "$M" 2>/dev/null || fail "package lacks recomplauncher.json"
 "$PKG/skywardgen/skywardgen$X" --help >/dev/null || fail "skywardgen does not start"
