@@ -1,4 +1,5 @@
-// Unit test for the texture-pack filename builder and DDS parser (no game data).
+// Unit test for the texture-pack filename builder, DDS/PNG readers and the pack-size plan (no game data).
+// The pack-size and PNG-dimension subcommands are driven by tools/test_texpack_packs.py.
 #include "runtime/nvn/texpack_packs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,7 +116,7 @@ static bool write_test_png_filtered(const char *path, int ft, const uint8_t px[2
     return ok;
 }
 
-int main(void) {
+static int self_test(void) {
     int fail = 0;
     char name[256];
     uint64_t hash[2] = {0x0123456789abcdefull, 0xfedcba9876543210ull};
@@ -230,4 +231,34 @@ int main(void) {
 
     printf(fail ? "FAIL (%d)\n" : "PASS\n", fail);
     return fail ? 1 : 0;
+}
+
+static int cmd_plan(int argc, char **argv) {
+    if (argc != 9) return 2;
+    TexPackPlan out = {0};
+    bool ok = texpack_packs_plan_dimensions((uint32_t)strtoul(argv[2], NULL, 10),
+                                            (uint32_t)strtoul(argv[3], NULL, 10),
+                                            (uint32_t)strtoul(argv[4], NULL, 10),
+                                            (uint32_t)strtoul(argv[5], NULL, 10),
+                                            (uint32_t)strtoul(argv[6], NULL, 10),
+                                            (uint32_t)strtoul(argv[7], NULL, 10),
+                                            (uint32_t)strtoul(argv[8], NULL, 10), &out);
+    if (!ok) { printf("refuse"); return 1; }
+    printf("plan|%u|%u|%u", out.w, out.h, out.levels);
+    return 0;
+}
+
+static int cmd_png_dims(int argc, char **argv) {
+    if (argc != 3) return 2;
+    uint32_t w = 0, h = 0;
+    if (!texpack_packs_png_dims(argv[2], &w, &h)) { printf("refuse"); return 1; }
+    printf("png|%u|%u", w, h);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return self_test();
+    if (!strcmp(argv[1], "plan")) return cmd_plan(argc, argv);
+    if (!strcmp(argv[1], "pngdims")) return cmd_png_dims(argc, argv);
+    return 2;
 }

@@ -57,6 +57,27 @@ The game draws through NVN, the Switch's GPU API, with shaders compiled for the 
 
 Per-GPU defaults in the Vulkan backend are listed in [vulkan-gpu-defaults.md](vulkan-gpu-defaults.md).
 
+**Texture packs.** The start screen's **Textures** page (`runtime/ui/textures.mm`) manages Kenji-NX packs. A pack is
+a mod: its files sit flat in `<data root>/textures/`, the list of files moves to the `mods/manifests/<name>.files`
+sidecar, and turning the pack off moves those files to `mods/off_<name>/`. Replacement is Vulkan only:
+`runtime/nvn/texpack_packs.c` finds a file by the texture's XXH3-128 hash, and `runtime/nvn/vulkan/textures.c`
+uploads a PNG at the pack's size, clamps it to the size cap, and skips the lookup when the switch is off. Nothing
+from a pack ships with the app, and the launcher never downloads one.
+
+**ReShade presets.** The start screen's **Visuals** page (`runtime/ui/visuals.mm`) picks one of the player's own
+ReShade presets. `runtime/reshade_import.c` keeps them under `<data root>/reshade/{presets,shaders,textures}`: a
+texture-pack install also stages a dropped bundle's `reshade-shaders/` and every root `.ini` whose first line holds
+`Techniques=`. The runtime (`runtime/nvn/vulkan/reshade/`, Vulkan only) compiles the `.fx` files with the vendored
+ReShade FX compiler (`third_party/reshade_fx`) into its own passes; it injects nothing and ships no shader. In
+`backend_present_now`, before `vk_present_draw`, the pass grades a copy of the game picture, so the menu and OSD are
+never graded and the temporal upscalers (FSR, DLSS) still take their colour from the graded image. Disabled, the hook
+costs two atomic loads. Ported from Longshot's native ReShade runtime; added for SS's presets: R8G8B8A8 and
+RG16F/R16F render targets, up to four render targets per pass, mip chains for textures that declare `MipLevels`, and
+the `source = "frametime" / "framecount" / "random"` uniforms rewritten every frame. A preset that samples DEPTH
+(DRME and most Henriko presets do) starts grading when a world draw gives the frame its camera depth, not on menus.
+The chosen preset and the switch's on/off state are kept in `reshade/selected.txt` and `reshade/enabled.txt` and
+restored at the next start, so the player's post-processing setting survives closing and reopening the app.
+
 ## Menus and settings
 
 The overlay menu and the start screen use Dear ImGui (`runtime/ui/`, `third_party/imgui`). Settings live in

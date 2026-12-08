@@ -1,11 +1,14 @@
 // SKY-28: the optional NVIDIA DLSS / DLAA engine on the shared temporal chain. Ported from Longshot's vk_dlss.cpp
 // (the owner's code, MIT here), reduced to this chain's inputs. NVIDIA's NGX SDK is not in this repo (its license):
 // a build with LARECOMP_NGX_SDK compiles the engine in; without it only the stubs at the end are here. The DLSS
-// runtime (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.<version>) is looked for in LARECOMP_VK_DLSS_DIR, then the
-// exe's folder and its ngx/ subfolder; the x86-64 releases ship it beside the exe. NGX's core (_nvngx.dll; Linux
-// libnvidia-ngx.so.1) comes with NVIDIA's driver and must never sit beside the game.
+// runtime (nvngx_dlss.dll; Linux libnvidia-ngx-dlss.so.<version>) and Frame Generation's (nvngx_dlssg.dll; Linux
+// libnvidia-ngx-dlssg.so.<version>) are looked for in LARECOMP_VK_DLSS_DIR, then the exe's folder and its ngx/ subfolder,
+// then the data folder (where a player puts files the game uses); the x86-64 releases ship them beside the exe. NGX's
+// core (_nvngx.dll; Linux libnvidia-ngx.so.1) comes with NVIDIA's driver and must never sit beside the game.
 #include "dlss.h"
 
+#include "../../hle/nv_core_find.h"
+#include "../../hle/nv_driver_version.h"
 #include "../../paths.h"
 #include "../../rt.h"
 
@@ -23,6 +26,7 @@
 
 #ifdef LARECOMP_NGX
 
+#include <nvsdk_ngx_defs_dlssg.h>  // (FrameGeneration_Available and the DLSS-G runtime's parameters: not in nvsdk_ngx_defs.h)
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_vk.h>
@@ -39,8 +43,10 @@ typedef struct {
     int f_mode;
     bool tried, ngx;
     DlssWhy why;
-    wchar_t wdirs[2][1024];
-    const wchar_t *wpaths[2];
+    DlssgWhy dlssg;  // DLSSG_NOT_CHECKED until dlssg_probe, once dlss_init has the device
+    bool dlssg_tried;
+    wchar_t wdirs[4][1024];
+    const wchar_t *wpaths[4];
     int npaths;
 } DlssLib;
 
@@ -53,49 +59,14 @@ static void log_why_once(void)
     else LOG("[temporal] dlss%s\n", g.f_mode == NVSDK_NGX_PerfQuality_Value_DLAA ? " (DLAA)" : "");
 }
 
-static bool dir_from_env_or_exe(char *out, size_t n, const char *sub)
-{
-    const char *e = getenv("LARECOMP_VK_DLSS_DIR");
-    if (e && *e) { snprintf(out, n, "%s", e); return true; }
-#ifdef _WIN32
-    char exe[MAX_PATH];
-    DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
-    if (!len || len >= MAX_PATH) return false;
-    char *slash = strrchr(exe, '\\');
-    if (slash) *slash = 0;
-    if (sub) snprintf(out, n, "%s\\%s", exe, sub);
-#else
-    char exe[1024];
-    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    if (len <= 0) return false;
-    exe[len] = 0;
-    char *slash = strrchr(exe, '/');
-    if (slash) *slash = 0;
-    if (sub) snprintf(out, n, "%s/%s", exe, sub);
-#endif
-    else snprintf(out, n, "%s", exe);
-    return true;
-}
-
-static bool runtime_present(const char *dir)
-{
-#ifdef _WIN32
-    char p[1200];
-    snprintf(p, sizeof p, "%s\\%s", dir, dlss_runtime_name());
-    FILE *f = fopen(p, "rb");
-    if (f) { fclose(f); return true; }
-    return false;
-#else
-    // (NGX takes the newest libnvidia-ngx-dlss.so.<version> it finds: any name with that prefix)
-    DIR *d = opendir(dir);
-    if (!d) return false;
-    bool found = false;
-    for (struct dirent *de; !found && (de = readdir(d));)
-        found = !strncmp(de->d_name, dlss_runtime_name(), strlen(dlss_runtime_name()));
-    closedir(d);
-    return found;
-#endif
-}
+// One folder NGX may find its runtimes in: its UTF-8 spelling (log, and the Linux file checks) and its wide one (NGX
+// takes wide strings; on Windows every file check uses it too, so the folder's name never goes through a code page:
+// issue #58, a player whose game sits in a non-ASCII folder saw "runtime files not found" with the DLL beside the exe).
+// wide[0] == 0: no spelling NGX can take (Linux: a folder named past ASCII).
+typedef struct {
+    char utf8[1024];
+    wchar_t wide[1024];
+} RtDir;
 
 // A path for NGX, which takes wide strings. Linux: NGX turns them back into bytes in the "C" locale, which fails past
 // ASCII (Longshot's vk_dlss.cpp wide()), so a folder named otherwise is skipped.
@@ -114,6 +85,97 @@ static bool widen(const char *s, wchar_t *out, size_t n)
 #endif
 }
 
+#ifdef _WIN32
+static bool rtdir_from_wide(RtDir *d, const wchar_t *w)
+{
+    if (!w || !*w || wcslen(w) >= 1024) return false;
+    wcscpy(d->wide, w);
+    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, d->utf8, (int)sizeof d->utf8, NULL, NULL)) snprintf(d->utf8, sizeof d->utf8, "?");
+    return true;
+}
+
+static bool rtdir_from_utf8(RtDir *d, const char *s)
+{
+    if (!s || !*s || strlen(s) >= sizeof d->utf8) return false;
+    snprintf(d->utf8, sizeof d->utf8, "%s", s);
+    return widen(s, d->wide, 1024);
+}
+#else
+static bool rtdir_from_utf8(RtDir *d, const char *s)
+{
+    if (!s || !*s || strlen(s) >= sizeof d->utf8) return false;
+    snprintf(d->utf8, sizeof d->utf8, "%s", s);
+    if (!widen(s, d->wide, 1024)) d->wide[0] = 0;
+    return true;
+}
+#endif
+
+// The folder holding the exe, and its ngx/ subfolder when sub is set
+static bool exe_dir(RtDir *d, const char *sub)
+{
+#ifdef _WIN32
+    wchar_t exe[1024];
+    DWORD len = GetModuleFileNameW(NULL, exe, 1024);
+    if (!len || len >= 1024) return false;
+    wchar_t *slash = wcsrchr(exe, L'\\');
+    if (slash) *slash = 0;
+    if (sub) {
+        wchar_t w[1100];
+        if (swprintf(w, 1100, L"%ls\\%hs", exe, sub) < 0) return false;
+        return rtdir_from_wide(d, w);
+    }
+    return rtdir_from_wide(d, exe);
+#else
+    char exe[1024], p[1100];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (len <= 0) return false;
+    exe[len] = 0;
+    char *slash = strrchr(exe, '/');
+    if (slash) *slash = 0;
+    if (sub) { snprintf(p, sizeof p, "%s/%s", exe, sub); return rtdir_from_utf8(d, p); }
+    return rtdir_from_utf8(d, exe);
+#endif
+}
+
+// <dir>/<name> exists (Linux: any file whose name starts with it: NGX takes the newest <name>.<version> it finds)
+static bool runtime_present(const RtDir *dir, const char *name)
+{
+#ifdef _WIN32
+    wchar_t p[1200];
+    if (swprintf(p, 1200, L"%ls\\%hs", dir->wide, name) < 0) return false;
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+#else
+    DIR *d = opendir(dir->utf8);
+    if (!d) return false;
+    bool found = false;
+    for (struct dirent *de; !found && (de = readdir(d));)
+        found = !strncmp(de->d_name, name, strlen(name));
+    closedir(d);
+    return found;
+#endif
+}
+
+// The folders NGX looks for its runtimes in: LARECOMP_VK_DLSS_DIR, the exe's folder and its ngx/ subfolder, then the
+// data folder (issue #34: players put the DLLs where the game's files are, not only beside the exe). The exe's folder
+// is always searched: LARECOMP_VK_DLSS_DIR adds a folder, it never replaces the exe's (it did, before issue #58).
+static int runtime_dirs(RtDir dirs[4])
+{
+    int nd = 0;
+#ifdef _WIN32
+    wchar_t env[1024];
+    DWORD el = GetEnvironmentVariableW(L"LARECOMP_VK_DLSS_DIR", env, 1024);
+    if (el && el < 1024 && rtdir_from_wide(&dirs[nd], env)) nd++;
+#else
+    const char *env = getenv("LARECOMP_VK_DLSS_DIR");
+    if (env && *env && rtdir_from_utf8(&dirs[nd], env)) nd++;
+#endif
+    if (nd < 4 && exe_dir(&dirs[nd], NULL)) nd++;
+    if (nd < 4 && exe_dir(&dirs[nd], "ngx")) nd++;
+    const char *root = rt_data_root();
+    if (nd < 4 && root && *root && rtdir_from_utf8(&dirs[nd], root)) nd++;
+    return nd;
+}
+
 static DlssWhy probe(void)
 {
     if (g.tried) return g.why;
@@ -126,33 +188,36 @@ static DlssWhy probe(void)
     vkGetPhysicalDeviceProperties(g.phys, &props);
     if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
 #ifdef _WIN32
-    wchar_t sysdir[MAX_PATH];
-    UINT syslen = GetSystemDirectoryW(sysdir, MAX_PATH);
-    if (!syslen || syslen >= MAX_PATH) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
-    wchar_t core[MAX_PATH + 32];
-    swprintf(core, MAX_PATH + 32, L"%s\\_nvngx.dll", sysdir);
-    if (GetFileAttributesW(core) == INVALID_FILE_ATTRIBUTES) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    // Recent drivers keep the core in their DriverStore package (registered under NGXCore), not System32 (#34).
+    // NGX's static loader loads _nvngx.dll by name and crashes its init when it cannot find it (#51, 0.8.7): checking
+    // it exists was not enough, its folder must join the DLL search path. The System32-only gate (0.8.8) stopped the
+    // crash by making DLSS unavailable on those drivers instead. (a missing core is not a driver-version verdict)
+    wchar_t coredir[MAX_PATH + 16];
+    if (!nv_core_dir(coredir, MAX_PATH + 16)) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
+    AddDllDirectory(coredir);  // (kept for the process: feature creation may load the core again, later)
+    LOG("[temporal] dlss: _nvngx.dll in %ls, starting NGX\n", coredir);  // (a crash right after this line is NGX's init)
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (!core) { g.why = DLSS_NEEDS_DRIVER; return g.why; }
+    if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
     dlclose(core);
 #endif
-    char dirs[2][1024];
-    int nd = 0;
-    if (dir_from_env_or_exe(dirs[nd], sizeof dirs[0], NULL)) nd++;
-    char ngx[1100];
-    if (dir_from_env_or_exe(ngx, sizeof ngx, "ngx")) snprintf(dirs[nd++], sizeof dirs[0], "%s", ngx);
+    RtDir dirs[4];
+    int nd = runtime_dirs(dirs);
     g.npaths = 0;
     for (int i = 0; i < nd; i++) {
-        if (!runtime_present(dirs[i]) || !widen(dirs[i], g.wdirs[g.npaths], 1024)) continue;
+        // (each folder searched is in the log, with the verdict: Longshot's vk_dlss.cpp names them too)
+        const bool present = runtime_present(&dirs[i], dlss_runtime_name());
+        LOG("[temporal] dlss: %s %s in %s\n", dlss_runtime_name(), present ? "found" : "not found", dirs[i].utf8);
+        if (!present || !dirs[i].wide[0]) continue;
+        wcscpy(g.wdirs[g.npaths], dirs[i].wide);
         g.wpaths[g.npaths] = g.wdirs[g.npaths];
         g.npaths++;
     }
     // NGX's own files: Windows the exe's folder; Linux the data folder (an AppImage's exe folder is read-only)
     wchar_t appdata[1024];
 #ifdef _WIN32
-    DWORD n = GetModuleFileNameW(NULL, appdata, MAX_PATH);
-    if (!n || n >= MAX_PATH) { g.why = DLSS_NO_RUNTIME; return g.why; }
+    DWORD n = GetModuleFileNameW(NULL, appdata, 1024);
+    if (!n || n >= 1024) { g.why = DLSS_NO_RUNTIME; return g.why; }
     wchar_t *slash = wcsrchr(appdata, L'\\');
     if (slash) *slash = 0;
 #else
@@ -168,6 +233,7 @@ static DlssWhy probe(void)
         g.why = DLSS_NEEDS_RTX;  // (no NGX from the driver: not an NVIDIA GPU, or an old driver)
         return g.why;
     }
+    LOG("[temporal] dlss: NGX started\n");
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&g.caps)) || !g.caps) {
         g.why = DLSS_NEEDS_RTX;
         return g.why;
@@ -178,12 +244,47 @@ static DlssWhy probe(void)
     NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
     NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &major);
     NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minor);
-    if (needs_driver) g.why = DLSS_NEEDS_DRIVER;
-    else if (!available) g.why = DLSS_NEEDS_RTX;
-    else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
-    else g.why = DLSS_OK, g.ngx = true;
-    if (g.why == DLSS_NEEDS_DRIVER) LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer\n", major, minor);
+    // (g.npaths: the folders that hold the runtime. None, and NGX says no: the runtime is the likely reason, not the GPU)
+    g.why = dlss_why_of_caps(needs_driver, available, g.npaths);
+    if (g.why == DLSS_OK) {
+        if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g.params)) || !g.params) g.why = DLSS_NEEDS_RTX;
+        else g.ngx = true;
+    }
+    if (g.why == DLSS_NEEDS_DRIVER)  // (the installed driver, decoded, next to NGX's minimum: a 617.14 report shows which)
+        LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer (installed %u.%u.%u)\n", major, minor,
+            nv_driver_major(props.driverVersion), nv_driver_minor(props.driverVersion), nv_driver_patch(props.driverVersion));
     return g.why;
+}
+
+// Whether DLSS Frame Generation could run here. NVIDIA's own answer is authoritative for the GPU, the driver and
+// Windows' hardware GPU scheduling (none of those is queryable through Vulkan), but it never makes the engine available
+// on its own: its runtime must sit where NGX looks, and this reason starts as NOT_CHECKED before the device exists.
+static DlssgWhy dlssg_probe(void)
+{
+    if (!g.tried) return DLSSG_NOT_CHECKED;  // (dlss_init probes both, after the device is made)
+    if (g.dlssg_tried) return g.dlssg;
+    g.dlssg_tried = true;
+    // (the switch and the GPU / driver / NGX checks are DLSS's to make: g.why has them once probe() ran)
+    if (g.why == DLSS_SWITCH_OFF) return g.dlssg = DLSSG_SWITCH_OFF;
+    if (g.why == DLSS_NEEDS_DRIVER) return g.dlssg = DLSSG_NEEDS_DRIVER;
+    if (g.why == DLSS_NO_RUNTIME) return g.dlssg = DLSSG_NO_RUNTIME;
+    if (g.why != DLSS_OK) return g.dlssg = DLSSG_NEEDS_RTX40;  // (no NGX / an RTX 20-30: its reason is the GPU's)
+    int available = 0, needs_driver = 0;
+    unsigned major = 0, minor = 0;
+    NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_Available, &available);
+    NVSDK_NGX_Parameter_GetI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_NeedsUpdatedDriver, &needs_driver);
+    NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_MinDriverVersionMajor, &major);
+    NVSDK_NGX_Parameter_GetUI(g.caps, NVSDK_NGX_Parameter_FrameGeneration_MinDriverVersionMinor, &minor);
+    if (needs_driver) {
+        LOG("[temporal] dlss-g: needs NVIDIA's driver %u.%u or newer\n", major, minor);
+        return g.dlssg = DLSSG_NEEDS_DRIVER;
+    }
+    if (!available) return g.dlssg = DLSSG_NEEDS_RTX40;
+    RtDir dirs[4];
+    int nd = runtime_dirs(dirs);
+    for (int i = 0; i < nd; i++)
+        if (runtime_present(&dirs[i], dlssg_runtime_name())) return g.dlssg = DLSSG_OK;
+    return g.dlssg = DLSSG_NO_RUNTIME;
 }
 
 // The quality mode whose recommended render size best matches ours (Longshot's mode_for, reduced).
@@ -300,6 +401,9 @@ void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys)
     g.inst = instance, g.dev = dev, g.phys = phys;
     probe();
     log_why_once();
+    DlssgWhy fg = dlssg_probe();
+    if (fg != DLSSG_OK) LOG("[temporal] dlss-g: unavailable: %s\n", dlssg_why_text(fg));
+    else LOG("[temporal] dlss-g\n");
 }
 
 void dlss_shutdown(void)
@@ -311,6 +415,8 @@ void dlss_shutdown(void)
 
 DlssWhy dlss_why(void) { return probe(); }
 bool dlss_available(void) { return probe() == DLSS_OK; }
+DlssgWhy dlssg_why(void) { return dlssg_probe(); }
+bool dlssg_available(void) { return dlssg_why() == DLSSG_OK; }
 const TemporalEngine *dlss_engine(void) { return dlss_available() ? &g_engine : NULL; }
 const TemporalEngine *dlaa_engine(void) { return dlss_available() ? &g_engine : NULL; }
 void dlss_set_frame(const DlssFrame *frame) { if (frame) g_frame = *frame; }
@@ -321,6 +427,8 @@ void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys) { (void
 void dlss_shutdown(void) {}
 DlssWhy dlss_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss: unavailable: %s\n", dlss_why_text(DLSS_NO_SDK)); } return DLSS_NO_SDK; }
 bool dlss_available(void) { return false; }
+DlssgWhy dlssg_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss-g: unavailable: %s\n", dlssg_why_text(DLSSG_NO_SDK)); } return DLSSG_NO_SDK; }
+bool dlssg_available(void) { return false; }
 const TemporalEngine *dlss_engine(void) { return NULL; }
 const TemporalEngine *dlaa_engine(void) { return NULL; }
 void dlss_set_frame(const DlssFrame *frame) { (void)frame; }

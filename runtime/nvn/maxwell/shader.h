@@ -49,6 +49,13 @@ typedef struct {
                             // reshaped (wider) render target, SkywardRecomp's ultrawide. (In the padding: old keys hash the same.)
 } ShaderKey;
 
+// A bindless handle read from the driver's texture table with a register index (TEX.B after SHL Ra, Rs, 3 and
+// LDC c[2][Ra + 0x20]: SSHD's particle and effect shaders, the index a flat varying) is sampled through a switch over
+// the table's first BINDLESS_INDEXED_SLOTS entries, each one a bindless ShaderTexture. 16: the draws seen bound
+// entries 0-7 only (a user's log of beacon artifacts, six shaders); raise it when a shader shows an index past it
+// (it samples nothing: transparent). The translator's limit is 31 textures a shader.
+#define BINDLESS_INDEXED_SLOTS 16
+
 typedef struct {
     uint32_t handle_offset;  // byte offset of the texture handle in the bound texture cbuf
     uint8_t type;            // TEXTYPE_*

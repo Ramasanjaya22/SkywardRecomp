@@ -563,10 +563,10 @@ static int dest_span(uint64_t w) {
 // The constant buffer word a bindless handle comes from: walks back from instruction `i` inside its basic block to the
 // last write of `reg`; true only when that is an unguarded LDC.32 c[idx][RZ + off] (a handle chosen at run time, or
 // computed, stays untracked; so does one a multi-register writer (dest_span) covers).
-static bool track_bindless(Ctx *c, size_t i, int reg, uint32_t *cbuf, uint32_t *offset) {
+static bool track_bindless(Ctx *c, size_t i, int reg, uint32_t *cbuf, uint32_t *offset, char *why, size_t wn) { // DIAG(linkle): why
     const uint64_t *code = (const uint64_t *)c->code;
     for (size_t k = i; k > 1;) {
-        if (c->labels && c->labels[k]) return false;  // a block starts here: other paths reach the TEX.B
+        if (c->labels && c->labels[k]) { snprintf(why, wn, "block starts at %#zx", k * 8); return false; }  // a block starts here: other paths reach the TEX.B
         if (--k % 4 == 0) continue;                   // (scheduling word)
         uint64_t w = code[k];
         int d = (int)bits(w, 0, 8);
@@ -576,10 +576,79 @@ static bool track_bindless(Ctx *c, size_t i, int reg, uint32_t *cbuf, uint32_t *
         bool texs = t6 == 0xd000000000000000ull || t6 == 0xd200000000000000ull;
         bool hit = (d != RZ && reg >= d && reg < d + span) || (texs && d2 != RZ && reg >= d2 && reg < d2 + 2);
         if (!hit) continue;
-        if (!ldc || span != 1 || d != reg || bits(w, 48, 3) != 4 || bits(w, 8, 8) != RZ || bits(w, 16, 4) != 7) return false;  // (guard PT, not negated)
+        if (!ldc || span != 1 || d != reg || bits(w, 48, 3) != 4 || bits(w, 8, 8) != RZ || bits(w, 16, 4) != 7) {  // (guard PT, not negated)
+            int n = snprintf(why, wn, "writer at %#zx d=%d span=%d ldc=%d cb=%llu r8=%llu r16=%llu word=%016llx", k * 8, d, span,
+                     (int)ldc, (unsigned long long)bits(w, 48, 3), (unsigned long long)bits(w, 8, 8),
+                     (unsigned long long)bits(w, 16, 4), (unsigned long long)w);
+            // DIAG(linkle): the LDC is register-indexed; name the writer of its address register to see if the
+            // index is a compile-time constant (foldable) or truly per-draw.
+            int ar = (int)bits(w, 8, 8);
+            if (ldc && ar != RZ) {
+                for (size_t j = k; j > 1;) {
+                    if (--j % 4 == 0) continue;
+                    uint64_t aw = code[j];
+                    int ad = (int)bits(aw, 0, 8), as = dest_span(aw);
+                    if (ad == RZ || ar < ad || ar >= ad + as) continue;
+                    if ((size_t)n < wn)
+                        snprintf(why + n, wn - (size_t)n, " addr r%d <- %016llx at %#zx imm %#llx", ar,
+                                 (unsigned long long)aw, j * 8, (unsigned long long)(aw & 0xffffffffULL));
+                    break;
+                }
+                if ((size_t)n < wn && !strstr(why, " addr r")) {
+                    size_t l = strlen(why);
+                    snprintf(why + l, wn - l, " addr r%d no writer", ar);
+                }
+            }
+            return false;
+        }
         *cbuf = (uint32_t)bits(w, 36, 5);
         *offset = (uint32_t)bits(w, 20, 16);
         return true;
+    }
+    snprintf(why, wn, "no writer for r%d in %zu words", reg, i);
+    return false;
+}
+
+// Whether instruction `w` writes register `reg` (its destination span, or a TEXS / TLDS second pair).
+static bool writes_reg(uint64_t w, int reg) {
+    int d = (int)bits(w, 0, 8), d2 = (int)bits(w, 28, 8), span = dest_span(w);
+    uint64_t t6 = w & 0xf600000000000000ull;
+    bool texs = t6 == 0xd000000000000000ull || t6 == 0xd200000000000000ull;
+    return (d != RZ && reg >= d && reg < d + span) || (texs && d2 != RZ && reg >= d2 && reg < d2 + 2);
+}
+
+// A bindless handle picked by a register: the last write of `reg` before instruction `i` is an unguarded LDC.32
+// c[2][Ra + base] (the driver's texture table, 8 bytes an entry, from 0x20), Ra is the unguarded SHL Ra, Rs, 3 of
+// the same block (so Ra >> 3 is the table index) and nothing rewrites Ra between the LDC and instruction `i`.
+// SSHD's particle and effect shaders: Rs is a flat varying, 79 TEX.B in 72 shaders. On success *base is the offset
+// of entry 0 and *addr the register Ra.
+static bool track_bindless_indexed(Ctx *c, size_t i, int reg, uint32_t *base, int *addr) {
+    const uint64_t *code = (const uint64_t *)c->code;
+    size_t kl = 0;
+    for (size_t k = i; k > 1 && !kl;) {
+        if (c->labels && c->labels[k]) return false;  // a block starts here: other paths reach the TEX.B
+        if (--k % 4 == 0) continue;
+        uint64_t w = code[k];
+        if (!writes_reg(w, reg)) continue;
+        bool ldc = (w & 0xfff8000000000000ull) == 0xef90000000000000ull;
+        uint32_t off = (uint32_t)bits(w, 20, 16);
+        if (!ldc || dest_span(w) != 1 || (int)bits(w, 0, 8) != reg || bits(w, 48, 3) != 4 || bits(w, 8, 8) == RZ ||
+            bits(w, 16, 4) != 7 || bits(w, 36, 5) != 2 || off < 0x20 || (off & 7))
+            return false;
+        *base = off;
+        *addr = (int)bits(w, 8, 8);
+        kl = k;
+    }
+    if (!kl) return false;
+    for (size_t k = kl + 1; k < i; k++)
+        if (k % 4 && writes_reg(code[k], *addr)) return false;
+    for (size_t k = kl; k > 1;) {
+        if (c->labels && c->labels[k]) return false;
+        if (--k % 4 == 0) continue;
+        uint64_t w = code[k];
+        if (!writes_reg(w, *addr)) continue;
+        // (SHL Ra, Rs, 3 and nothing else: no guard, no wrap or carry flags)
+        return w == (0x3848000000370000ull | (uint64_t)*addr | (bits(w, 8, 8) << 8));
     }
     return false;
 }
@@ -888,6 +957,34 @@ static void emit_texs(Ctx *c, uint64_t w, bool fetch) {
     write_tex_result(c, slot, call, mask, d0, d1, true, !bits(w, 59, 1));  // 0xd0/0xd2: .F16 results
 }
 
+// TEX.B whose handle is picked by a register (track_bindless_indexed): the texture is one of the first
+// BINDLESS_INDEXED_SLOTS entries of the driver's texture table, chosen per fragment, so the sample is a switch over
+// bindless slots (each one c[2][base + 8j], resolved at draw time like any bindless texture). Plain 2D with implicit
+// LOD only. Derivatives are taken before the switch: inside it they are undefined where the lanes of a quad pick
+// different cases (neighbouring particles), and they are carried into each slot's own coordinate scale (uvs).
+// An index past the last slot (or a table entry with no texture bound) reads nothing: transparent.
+static void emit_tex_indexed(Ctx *c, uint64_t w, uint32_t base, int ar) {
+    int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
+    uint32_t mask = (uint32_t)bits(w, 31, 4);
+    int slot[BINDLESS_INDEXED_SLOTS];
+    for (int j = 0; j < BINDLESS_INDEXED_SLOTS; j++) {
+        slot[j] = tex_slot_bindless(c, 2, base + 8u * (uint32_t)j, TEXTYPE_2D, false, false);
+        if (c->fail) return;
+    }
+    c->reg_used[a] = c->reg_used[a + 1] = c->reg_used[ar] = 1;
+    c->uses_rscale = true;
+    sp(&c->body, "    { vec2 buv = vec2(as_type<float>(r%d), as_type<float>(r%d)); vec2 bdx = dFdx(buv), bdy = dFdy(buv);\n", a, a + 1);
+    sp(&c->body, "      vec4 bt = vec4(0.0f);\n      switch (r%d >> 3u) {\n", ar);
+    for (int j = 0; j < BINDLESS_INDEXED_SLOTS; j++)
+        sp(&c->body,
+           "      case %uu: { vec2 bp = uvs(buv, rscale[%d]); bt = textureGrad(t%d, bp, uvs(buv + bdx, rscale[%d]) - bp, "
+           "uvs(buv + bdy, rscale[%d]) - bp); } break;\n",
+           (unsigned)j, slot[j] + 1, slot[j], slot[j] + 1, slot[j] + 1);
+    sp(&c->body, "      default: break;\n      }\n");
+    write_tex_result(c, slot[0], "bt", mask, d, RZ, false, false);
+    sp(&c->body, "    }\n");
+}
+
 // TEX (full form): coordinates from consecutive registers at gpr8, extra parameters at gpr20.
 static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), b = (int)bits(w, 20, 8);
@@ -899,7 +996,17 @@ static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     int lod_mode = bindless ? (int)bits(w, 37, 3) : (int)bits(w, 55, 3);  // 0 none, 1 lz, 2 lb, 3 ll, 6 lba, 7 lla
     if (bindless) {  // Vulkan only: the handle is the first meta register, the other operands follow it
         if (!c->glsl) { fail(c, "bindless tex"); return; }
-        if (!track_bindless(c, c->cur_pc / 8, b, &bl_cbuf, &bl_off)) { fail(c, "bindless tex (untracked)"); return; }
+        char why[160] = "";
+        if (!track_bindless(c, c->cur_pc / 8, b, &bl_cbuf, &bl_off, why, sizeof why)) {  // DIAG(linkle)
+            int ar;
+            if (c->stage == STAGE_FRAGMENT && target == 1 && !array && !dc && !aoffi && lod_mode == 0 &&
+                track_bindless_indexed(c, c->cur_pc / 8, b, &bl_off, &ar)) {
+                emit_tex_indexed(c, w, bl_off, ar);
+                return;
+            }
+            fail(c, "bindless tex (untracked) pc=%#x r%d %s", c->cur_pc, b, why);
+            return;
+        }
         b++;
     }
     int type = target == 0 ? (array ? TEXTYPE_1D_ARRAY : TEXTYPE_1D)
@@ -2388,6 +2495,23 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
             sp(&s, "  if (ltint[0].w > 0.0f) { vec3 g = c0.rgb; float l = dot(g, vec3(0.299f, 0.587f, 0.114f));\n"
                    "    c0.rgb = mix(g, ltint[0].rgb * pow(l, ltint[1].w) + ltint[1].rgb * l, ltint[0].w); }\n");
         if (tint) emit_recolour(&s, "c0", "vec3", "vec4");
+        {  // DIAG(linkle3): force solid magenta on FS hashes listed in LARECOMP_DIAG_MAGENTA_FSHASH (hmix of code+0x30)
+            static const char *want;
+            if (!want) want = getenv("LARECOMP_DIAG_MAGENTA_FSHASH");
+            if (want && *want && (c->omap_target & 0xF) && (!key || key->rt_kind[0] == 0)) {
+                uint64_t h = 1469598103934665603ull;
+                const uint8_t *cb = (const uint8_t *)c->code + 0x30;
+                for (int i = 0; i < 0x200; i++) { h ^= cb[i]; h *= 0x100000001B3ull; }
+                for (const char *p = want; *p;) {
+                    unsigned long long tok = strtoull(p, (char **)&p, 16);
+                    if ((uint32_t)(h >> 32) == (uint32_t)tok || h == tok) {
+                        sp(&s, "  c0 = vec4(1.0, 0.0, 1.0, 1.0);\n");
+                        break;
+                    }
+                    while (*p == ',') p++;
+                }
+            }
+        }
         if (c->omap_depth) {
             if (c->reg_used[r + 1]) sp(&s, "  gl_FragDepth = as_f(r%d);\n", r + 1);
             else sp(&s, "  gl_FragDepth = gl_FragCoord.z;\n");
@@ -2462,6 +2586,13 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     c->stage = stage;
     c->ipa_mode = -1;
     c->glsl = key && key->glsl;
+    // A stage the game never bound has no code (NULL) or a truncated blob: the header reads below would fault near
+    // address 0. Fail it like any other untranslatable program (msl NULL), so the draw path skips it.
+    if (!blob || max_size < (stage == STAGE_COMPUTE ? 8u : 0x88u)) {
+        fail(c, "no shader code (%zu bytes)", max_size);
+        free(c);
+        return info;
+    }
     const uint8_t *sph = blob + 0x30;
     const uint8_t *code = blob + 0x80;
     // compute programs have neither the 0x30-byte NVN header nor an SPH: code starts at the blob

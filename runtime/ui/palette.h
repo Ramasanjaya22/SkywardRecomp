@@ -44,6 +44,12 @@
 #define PAL_WARN_V4 ImVec4(0.98f, 0.8f, 0.5f, 1)
 #define PAL_ERR IM_COL32(245, 120, 110, 255)
 #define PAL_ERR_V4 ImVec4(0.961f, 0.471f, 0.431f, 1)
+#define PAL_DANGER_SOFT_V4 ImVec4(0.45f, 0.20f, 0.20f, 0.85f)  // a destructive button at rest (Remove)
+
+// Crest & Pinion emblem colours (the launcher's logo, runtime/ui/launcher.mm draw_crest)
+#define PAL_CREST_PRIMARY IM_COL32(244, 247, 251, 255)
+#define PAL_CREST_ACCENT IM_COL32(77, 166, 255, 255)
+#define PAL_CREST_GOLD IM_COL32(232, 190, 99, 255)
 
 // ImGui's widget colours from the palette (menu.mm and the launcher both call it)
 static inline void pal_apply_style(ImGuiStyle &s) {

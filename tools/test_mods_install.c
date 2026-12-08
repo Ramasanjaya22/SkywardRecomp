@@ -28,11 +28,16 @@ static int rm_tree(const char *path) {
 }
 bool plat_remove_tree(const char *dir) { return rm_tree(dir) == 0; }
 
+// Stub for the unit test: the pack code linked in for the VRAM estimate reads it in its scan (never called here).
+const char *rt_data_root(void) { return NULL; }
+
 int main(int argc, char **argv) {
     char err[256] = {0};
     if (argc < 3) return 2;
-    if (!strcmp(argv[1], "install") && argc == 7) {
-        bool ok = mods_install_from_staging(argv[2], argv[3], argv[4], atoi(argv[5]), atoi(argv[6]), err, sizeof err);
+    if (!strcmp(argv[1], "install") && (argc == 7 || argc == 8)) {
+        int replace = argc == 8 ? atoi(argv[7]) : 0;
+        bool ok = mods_install_from_staging(argv[2], argv[3], argv[4], atoi(argv[5]), atoi(argv[6]), replace, err,
+                                            sizeof err);
         printf("%s", ok ? "OK" : err);
         return ok ? 0 : 1;
     }
@@ -55,9 +60,27 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[1], "remove") && argc == 4) {
-        bool ok = mods_install_remove(argv[2], argv[3], err, sizeof err);
+        bool ok = mods_install_remove(argv[2], argv[3], false, err, sizeof err);
         printf("%s", ok ? "OK" : err);
         return ok ? 0 : 1;
+    }
+    if (!strcmp(argv[1], "stats") && argc == 4) {
+        ModsInstalledList list = {0};
+        mods_installed_load(argv[2], &list);
+        int found = 0;
+        for (int i = 0; i < list.n; i++)
+            if (!strcmp(list.items[i].name, argv[3])) {
+                printf("%d|%llu", list.items[i].files_n, (unsigned long long)list.items[i].bytes);
+                found = 1;
+            }
+        mods_installed_free(&list);
+        return found ? 0 : 1;
+    }
+    if (!strcmp(argv[1], "bytes") && argc == 4) {
+        uint64_t disk = 0, vram = 0;
+        if (!mods_texture_pack_bytes(argv[2], argv[3], &disk, &vram)) return 1;
+        printf("%llu|%llu", (unsigned long long)disk, (unsigned long long)vram);
+        return 0;
     }
     if (!strcmp(argv[1], "files") && argc == 4) {
         char side[2048];

@@ -2,8 +2,9 @@
 #define SKYWARD_DLSS_H
 
 // Optional NVIDIA DLSS / DLAA engine on the shared temporal chain (SKY-28). NVIDIA's NGX SDK is only compiled in when
-// a build points LARECOMP_NGX_SDK at it; the DLSS runtime (nvngx_dlss.dll, Linux libnvidia-ngx-dlss.so.*; the x86-64 releases ship it, tools/fetch_ngx.sh) is loaded from
-// LARECOMP_VK_DLSS_DIR or the exe's folder. Without either, nothing here runs.
+// a build points LARECOMP_NGX_SDK at it; the DLSS runtimes (nvngx_dlss.dll and Frame Generation's nvngx_dlssg.dll, Linux
+// libnvidia-ngx-dlss*.so.*; the x86-64 releases ship them, tools/fetch_ngx.sh) are loaded from LARECOMP_VK_DLSS_DIR, the
+// exe's folder or the data folder. Without any of those, nothing here runs.
 #include <vulkan/vulkan.h>
 
 #include "../temporal_chain.h"
@@ -28,6 +29,8 @@ void dlss_shutdown(void);
 
 DlssWhy dlss_why(void);
 bool dlss_available(void);
+DlssgWhy dlssg_why(void);  // DLSS Frame Generation's own reason (DLSSG_NOT_CHECKED until device init probes)
+bool dlssg_available(void);
 const TemporalEngine *dlss_engine(void);
 const TemporalEngine *dlaa_engine(void);
 void dlss_set_frame(const DlssFrame *frame);

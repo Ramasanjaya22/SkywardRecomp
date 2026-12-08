@@ -117,6 +117,8 @@ def container_entries(f, size):
 
 def load_keys(path):
     keys = {}
+    if path is None:  # a decrypted package (.dnsp / .dxci) needs no keys file
+        return keys
     for number, line in enumerate(path.read_text().splitlines(), 1):
         line = line.split('#', 1)[0].strip()
         if '=' in line:
@@ -150,17 +152,28 @@ def common_tickets(f, entries):
 
 
 def read_nca_header(f, offset, size, keys):
+    """(header, plain): plain is a decrypted dump's NCA (.dnsp / .dxci), whose header and sections are in the clear."""
     require(size >= 0xc00, 'Truncated NCA header')
-    require('header_key' in keys, 'This is not a prod.keys: header_key is missing')
     raw = read_at(f, offset, 0xc00)
-    hdr = b''.join(decrypt(keys['header_key'], modes.XTS(i.to_bytes(16, 'big')),
-                           raw[i * 512:(i + 1) * 512]) for i in range(6))
-    require(hdr[0x200:0x204] == b'NCA3', 'The package could not be decrypted: this prod.keys does not match it, or the .nsp is damaged')
+    # a decrypted NCA keeps its NCA3 magic in the clear at 0x200; an encrypted one has no such bytes there
+    plain = raw[0x200:0x204] == b'NCA3'
+    if plain:
+        hdr = raw
+    else:
+        require('header_key' in keys, 'This package is encrypted: prod.keys is needed (a decrypted .dnsp / .dxci needs none)')
+        hdr = b''.join(decrypt(keys['header_key'], modes.XTS(i.to_bytes(16, 'big')),
+                               raw[i * 512:(i + 1) * 512]) for i in range(6))
+        require(hdr[0x200:0x204] == b'NCA3', 'The package could not be decrypted: this prod.keys does not match it, or the .nsp is damaged')
     require(struct.unpack_from('<Q', hdr, 0x208)[0] == size, 'NCA size does not match container entry')
     for i in range(4):
         start, end = struct.unpack_from('<II', hdr, 0x240 + i * 16)
         require((start == end == 0) or 0xc00 <= start * 512 < end * 512 <= size, 'NCA section out of bounds')
-    return hdr
+    return hdr, plain
+
+
+def ctr_apply(key, iv, data):
+    """AES-CTR over data; key None: a decrypted NCA's section is already plain."""
+    return data if key is None else decrypt(key, modes.CTR(iv), data)
 
 
 def nca_ctr_key(hdr, keys, tickets):
@@ -183,8 +196,8 @@ def nca_inventory(f, entries, keys):
     for name, offset, length in entries:
         if not name.lower().endswith('.nca'):
             continue
-        hdr = read_nca_header(f, offset, length, keys)
-        record = dict(name=name, nca_offset=offset, size=length, content_type=hdr[0x205],
+        hdr, plain = read_nca_header(f, offset, length, keys)
+        record = dict(name=name, nca_offset=offset, size=length, content_type=hdr[0x205], plain=plain,
                       title_id=f'{struct.unpack_from("<Q", hdr, 0x210)[0]:016X}')
         records.append((record, hdr))
     return records
@@ -232,7 +245,7 @@ def extract_exefs(game, keys, output, update=False):
         kind, entries = container_entries(f, game.stat().st_size)
         tickets = common_tickets(f, entries)
         record, hdr = program_nca(nca_inventory(f, entries, keys), update=update)
-        ctr_key = nca_ctr_key(hdr, keys, tickets)
+        ctr_key = None if record['plain'] else nca_ctr_key(hdr, keys, tickets)
         for i in range(4):
             start, end = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
             if not start:
@@ -253,7 +266,7 @@ def extract_exefs(game, keys, output, update=False):
                 aligned = absolute & ~15
                 iv = fs[0x140:0x148][::-1] + (aligned // 16).to_bytes(8, 'big')
                 data = read_at(f, record['nca_offset'] + aligned, size + absolute - aligned)
-                return decrypt(ctr_key, modes.CTR(iv), data)[absolute - aligned:]
+                return ctr_apply(ctr_key, iv, data)[absolute - aligned:]
 
             hashes = section_read(hashoff, hashsize)
             require(hashlib.sha256(hashes).digest() == fs[8:40], 'ExeFS hash-table mismatch')
@@ -296,7 +309,7 @@ def extract_romfs(game, keys, manifest, output, base=None):
         actual, hdr = program_nca(nca_inventory(f, entries, keys), update=bool(base))
         require(actual['name'] == record['name'] and actual['size'] == record['size'] and
                 actual['nca_offset'] == record['nca_offset'], 'Source Program NCA changed; extract ExeFS again')
-        ctr_key = nca_ctr_key(hdr, keys, common_tickets(f, entries))
+        ctr_key = None if actual['plain'] else nca_ctr_key(hdr, keys, common_tickets(f, entries))
         for i in range(4):
             start, end = struct.unpack_from('<II', hdr, 0x240 + i * 16)
             if not start:
@@ -318,8 +331,7 @@ def extract_romfs(game, keys, manifest, output, base=None):
                 if generation is not None:  # (AES-CTR-EX: the subsection's counter replaces the section's generation)
                     high = high[:4] + generation.to_bytes(4, 'big')
                 iv = high + (aligned // 16).to_bytes(8, 'big')
-                return decrypt(ctr_key, modes.CTR(iv),
-                               read_at(f, record['nca_offset'] + aligned, size + skip))[skip:]
+                return ctr_apply(ctr_key, iv, read_at(f, record['nca_offset'] + aligned, size + skip))[skip:]
 
             if base:
                 read = bktr_merged_reader(read, fs, base_romfs_reader(base_file, keys))
@@ -400,7 +412,7 @@ def base_romfs_reader(f, keys):
     """read(relative, size) of the base game's RomFS section (plain AES-CTR), from the open base NSP f."""
     _, entries = container_entries(f, os.fstat(f.fileno()).st_size)
     record, hdr = program_nca(nca_inventory(f, entries, keys))
-    ctr_key = nca_ctr_key(hdr, keys, common_tickets(f, entries))
+    ctr_key = None if record['plain'] else nca_ctr_key(hdr, keys, common_tickets(f, entries))
     for i in range(4):
         start, end = struct.unpack_from('<II', hdr, 0x240 + i * 16)
         fs = hdr[0x400 + 512 * i:0x600 + 512 * i]
@@ -412,8 +424,7 @@ def base_romfs_reader(f, keys):
                 absolute = start * 512 + relative
                 aligned = absolute & ~15
                 iv = fs[0x140:0x148][::-1] + (aligned // 16).to_bytes(8, 'big')
-                return decrypt(ctr_key, modes.CTR(iv),
-                               read_at(f, record['nca_offset'] + aligned, size + absolute - aligned))[absolute - aligned:]
+                return ctr_apply(ctr_key, iv, read_at(f, record['nca_offset'] + aligned, size + absolute - aligned))[absolute - aligned:]
             return read
     raise ValueError('The base game has no RomFS section')
 
@@ -598,16 +609,16 @@ def main():
     args = parser.parse_args()
 
     config = {}
-    if not (args.base and args.keys and args.work):
+    if args.config.is_file():  # (its input section fills in what the command line leaves out, keys included)
         config = tomllib.loads(args.config.read_text(encoding='utf-8'))
     given = config.get('input', {})
     base = args.base or Path(given['base'])
     update = args.update or (Path(given['update']) if given.get('update') else None)
-    keys = args.keys or Path(given['keys'])
+    keys = args.keys or (Path(given['keys']) if given.get('keys') else None)  # (None: a decrypted package)
     work = args.work or ROOT / config.get('work', {}).get('dir', 'build')
     require(base.is_file(), f'Base game not found: {base}')
     require(not update or update.is_file(), f'Update not found: {update}')
-    require(keys.is_file(), f'Keys file not found: {keys}')
+    require(keys is None or keys.is_file(), f'Keys file not found: {keys}')
 
     versions = load_expected()
     extracted = work / 'extracted'

@@ -4,7 +4,8 @@
 //          2 shaders translated (3 ms), 12 texture uploads 4.1 MB, 5 full texture hashes, 9 submissions,
 //          gpu wait 2 ms, render cpu 18 ms, game cpu 11 ms
 // At most 20 lines a minute; the slow frames past that, and those during loads (not in play, or within 2 s of a
-// level change), are only counted, in one summary line per minute. Normal frames cost a few counter reads.
+// level change), are only counted, in one summary line per minute; with LARECOMP_SLOW_FRAME_LOADS=1 the load frames get
+// their line too, tagged "(load)". Normal frames cost a few counter reads.
 //
 // The counts are what happened between the two presents, on any thread: builds finish on worker threads, the render
 // thread translates the game's command lists, the game thread presents. Builds are counted (and timed) when they

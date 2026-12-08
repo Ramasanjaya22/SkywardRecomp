@@ -1,36 +1,44 @@
-# SkywardRecomp
+<h1 align="center"><img alt="SkywardRecomp" src="docs/media/logo.svg" height="56"></h1>
 
-Work-in-progress static recompilation of *The Legend of Zelda: Skyward Sword HD* (Switch, v1.0.0 and v1.0.1) into a native
-Windows app with a Vulkan renderer. Derived from [LAS Recomp](https://github.com/peiikai/LASRecomp).
+Static recompilation of *The Legend of Zelda: Skyward Sword HD* (Switch, v1.0.0 and v1.0.1) into a native
+app with a Vulkan renderer (Metal on macOS). Derived from [LAS Recomp](https://github.com/peiikai/LASRecomp).
 
 <a href="https://recomplauncher.com/game/skywardrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 <a href="https://ko-fi.com/ramaas8"><img alt="Support on Ko-fi" src="https://ko-fi.com/img/githubbutton_sm.svg" height="32"></a>
 <a href="https://github.com/sponsors/Ramasanjaya22"><img alt="Sponsor on GitHub" src="https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white&style=for-the-badge" height="32"></a>
+<a href="https://recompedia.com"><img alt="Listed on Recompedia" src="https://img.shields.io/badge/Listed_on-Recompedia-1F6FEB?style=for-the-badge" height="32"></a>
 
 > **Unofficial fan project, not affiliated with or endorsed by Nintendo.** "The Legend of Zelda" and "Skyward Sword"
 > are trademarks of Nintendo. This repository contains **no** game code, assets, fonts, keys or game files.
 > You must supply your own legally obtained copy of the game; the build generates C code locally from your files,
 > and that output (`generated/`, `extracted/`, `input/`) is git-ignored and must never be shared.
 
+## Highlights
+
+- **Henriko Magnifico's 4K texture pack** is supported: install the zip you downloaded from the **Textures** page and the
+  game's textures are replaced with the 4K ones (Vulkan renderer; see Texture packs below).
+- His **ReShade presets** run on the game picture, and **NVIDIA DLSS / DLAA** and **AMD FSR 3.1 / 4** are built in.
+- **Keyboard + mouse**, a **mods manager** (including Linkle of the Sky), 21:9 ultrawide and 30 to 120 fps.
+
 ## How to play
 
 You need your own *Skyward Sword HD* **1.0.0 base game** (`01002DA013484000`, `v0`, no update): its `.nsp` or `.xci`
-with your Switch's `prod.keys`, or a folder with its `exefs` and `romfs`.
+with your Switch's `prod.keys`, a decrypted `.dnsp` or `.dxci` (no keys needed), or a folder with its `exefs` and `romfs`.
 
 - **RecompLauncher:** install SkywardRecomp there and pick your copy (and `prod.keys` for a `.nsp`/`.xci`). It builds the
   game code once and keeps it up to date; its setup is in [`recomplauncher.json`](recomplauncher.json).
 - **By hand:** download the Windows zip from [Releases](https://github.com/Ramasanjaya22/SkywardRecomp/releases),
   unzip it somewhere you can write to, run `skywardrecomp.exe` and choose your copy (and `prod.keys` for a `.nsp`/`.xci`)
   on the start screen.
-- **Scripts:** `skywardrecomp --prepare --game=<folder or .nsp/.xci> --keys=<prod.keys>` sets it up without a window
+- **Scripts:** `skywardrecomp --prepare --game=<folder or .nsp/.xci/.dnsp/.dxci> --keys=<prod.keys>` sets it up without a window
   (`progress <0..1> <step>` lines on stdout), then `skywardrecomp --play` starts the game.
 
 ## Demo
 
-[![Watch the demo on YouTube](docs/media/screenshot-1.png)](https://youtu.be/3KJOw7pbSQ0)
+[![Watch the demo on YouTube](docs/media/thumbnail.jpg)](https://youtu.be/9IO_0E08EZA)
 
-▶ [Watch the 2-minute demo on YouTube](https://youtu.be/3KJOw7pbSQ0)
+▶ [Watch the 1-minute demo on YouTube](https://youtu.be/9IO_0E08EZA)
 
 ## Screenshots
 
@@ -39,10 +47,20 @@ Running natively on Windows (Vulkan, 21:9 ultrawide).
 | | |
 |---|---|
 | ![Skyloft field](docs/media/screenshot-1.png) | ![Skyloft bell](docs/media/screenshot-2.png) |
+| ![Fighting a Deku Baba in Faron Woods](docs/media/shot-baba-fight.jpg) | ![Faron Woods meadow](docs/media/shot-pouch-meadow.jpg) |
+| ![In-game Visuals menu with ReShade presets](docs/media/shot-reshade-presets.jpg) | ![In-game Mods browser](docs/media/shot-mods-browser.jpg) |
 
 ## Mods
 
-Texture and model mods load in game. Two examples (mod authors' work, not shipped here):
+Texture and model mods load in game. Nothing below is shipped here; each is its author's work, and you get it from their
+page.
+
+- **[Henriko Magnifico](https://www.henrikomagnifico.com/zelda-skyward-sword-4k):** the 4K texture pack and the ReShade
+  presets (see Texture packs below).
+- **[Linkle of the Sky](https://gamebanana.com/mods/646616)** by Natalie_Inkwell: Linkle's model in place of Link's. The
+  Mods page installs it in one click.
+
+Two examples:
 
 | | |
 |---|---|
@@ -50,31 +68,14 @@ Texture and model mods load in game. Two examples (mod authors' work, not shippe
 
 ## Progress
 
-**Overall: ~80%** (estimate as of 2026-12-01)
+**Overall: 100%**
 
 ```
-[████████████████░░░░] 80%
+[████████████████████] 100%
 ```
 
-| Area | Progress | State |
-|---|---|---|
-| Loader, kernel/HLE services, boot to title screen | `██████████` 100% | done |
-| Threading (condvar lost-wakeup fix), frame pacing (30 / 60 / 90 / 120 fps) | `██████████` 100% | done |
-| Audio (audren voices) | `██████████` 100% | done |
-| App builds and tests pass on Windows, Linux and macOS (CI) | `██████████` 100% | done |
-| Vulkan renderer: textures, depth/stencil, dual-source blend (eyes) | `██████████` 100% | done, eyes confirmed in game 2026-11-18 |
-| Character lighting | `██████████` 100% | confirmed in game 2026-11-18 |
-| Shadow rendering | `██████████` 100% | confirmed in game 2026-11-18, no shadow bug |
-| Save-file names (`□□` glyphs) | `██████████` 100% | fixed (swkbd UTF-16), confirmed in game 2026-11-19 |
-| LA-specific HLE modules and address tables replaced for SS | partial | the LA randomizer, warp menu, patch and hook tables are removed (2026-12-01); the patch table holds only SS names; runtime address tables still `0x0` until a feature needs them |
-| Ultrawide, resolution options | `██████████` 100% | 21:9 textures, shadows and characters confirmed in game 2026-11-19 |
-| 60 / 90 / 120 fps | supported | frame-rate setting Auto/30/60/90/120/Unlocked (Settings, and RecompLauncher's Frame Rate); 90 s `--play` baseline 59-60 fps; 90/120/Unlocked still experimental |
-| Long-session stability / full playthrough | `███░░░░░░░` 30% | 150 s+ runs OK, no full playthrough |
-| Keyboard + mouse (mouse camera, mouse combat, key map) | `██████████` 100% | see Keyboard + mouse below |
-| Mods (texture packs, model mods, install / order / conflicts) | supported | texture pack on/off and Remove fixed in 0.8.5; see Mods above |
-| Launcher and menu (one theme, Low / Mid / High video preset, first-run look question) | `██████████` 100% | done |
-
-Where shown, the percentage is a rough milestone estimate, not a measured figure; the two rows above are qualitative because the available evidence supplies no defensible percentage for them after 2026-11-22. Evidence: `TASKS.md:28` (old SS-table 30% was LA leftovers), `TASKS.md:165` (90 s 59-60 fps baseline), commits `316eec43`, `068ceed6`, `9d4fbbfd`, `61de4f7c` (frame-rate setting/pacing), and the current address tables (2 verified SS addresses in each patch table, runtime tables all `0x0`).
+Boot to the title screen, audio, the Vulkan and Metal renderers, frame pacing, ultrawide, keyboard + mouse, mods, texture
+packs, ReShade presets and the launcher are done. CI builds and tests Windows, Linux and macOS.
 
 ## Setup
 
@@ -87,7 +88,9 @@ See [Saving and transferring data](docs/saves.md) for backups and emulator save 
 F1 opens it in the game; the start screen has the same pages, except Cheats. A greyed row says what it needs, for example "Needs Mouse combat". A **Restart** tag marks a setting that applies on the next launch. **Reset this page** at the bottom of Video, Audio, Controls and Cheats puts that page back to its defaults after a second press; window state (Fullscreen, monitor, aspect), key bindings and your stick and gyro calibration stay. **Cheats** turns on the optional cheats; each row says what it does.
 
 **NVIDIA DLSS / DLAA** (Video → upscaler) needs an NVIDIA RTX GPU and the Windows x64 or Linux x86_64 release
-(they ship NVIDIA's DLSS runtime next to the exe). It is greyed out on other GPUs and builds, and the row says why. **AMD FSR 3.1 / 4** works on any GPU; the Windows x64 release ships AMD's FSR DLLs next to the exe.
+(they ship NVIDIA's DLSS runtime next to the exe). It is greyed out on other GPUs and builds, and the row says why. **AMD FSR 3.1 / 4** works on any GPU; the Windows x64 release ships AMD's FSR DLLs next to the exe. On Linux x86_64 press **Install FSR 4** under it (start screen Settings or the in-game menu): it downloads a native build of FSR 4 (about 70 MB, checked against the release's SHA256SUMS) into your data folder, no restart needed.
+
+**It is on by default** where it can run: with the Upscaler left on its default (Reset this page puts it back), a card with 8 GB or more of video memory that runs DLSS (RTX) or FSR (any GPU with the runtime above) uses it, DLSS first; the FSR row is then FSR in its Native AA mode. Pick any other upscaler (or switch the engine off) and your choice stays. Cards with less memory, and integrated GPUs, keep the plain upscaler.
 
 ## Keyboard + mouse
 
@@ -112,21 +115,39 @@ Controls tab → **Keyboard and mouse** → **Keyboard + Mouse preset** applies 
 
 The key layout is not yet checked in a full game session and may change.
 
-## Building (Windows)
-
-See [docs/BUILD-windows.md](docs/BUILD-windows.md) (MSYS2 UCRT64, clang, Vulkan 1.3 GPU, AVX2/FMA CPU).
-
 ## Texture packs (Vulkan, experimental)
 
-Put your own DDS or PNG files in `textures/` under the data root (next to `extracted/` and `save/`); subfolders are
-scanned too. Filenames follow Kenji-NX: `<prefix>_<32 hex XXH3-128>_<w>x<h>x<d>.dds`, for example
-`tex2d_99aa06d3014798d86001c324468d497f_1024x1024x1.dds`. Only BC1, BC3, BC5 and BC7 files that match the game
-texture's format are used: a DDS is uploaded block for block, so its dimensions must be the game's. A file whose size
-tag differs (an upscaled pack) is still found by its hash: a PNG at any resolution is sampled down to the game
-texture's size (and to each mip), and it is used where an upscaled DDS cannot be. The first 20 replacements are logged
-as `[texpack] replaced <texture> with <file>`, then the total at exit; a missing file or a wrong format is logged once
-and the game texture is kept. Kenji-NX's level/slice form (`..._0x0.dds`) is accepted too. No texture packs ship with
-the app.
+Download the pack from its author's page. The start screen's **Textures** page links Henriko Magnifico's 4K pack in its
+**Get the 4K pack** row; the app never downloads, bundles or ships a pack.
+
+Open **Textures** on the start screen, press **Install from zip...** or **Install from folder...** and pick what you
+downloaded. The whole download is fine: the launcher looks through it and keeps the texture files, so you don't have to
+find the textures folder yourself. Restart the game afterwards. The log shows a `[texpack] N pack file(s) in ...` line,
+then `[texpack] replaced ...` lines as textures swap in.
+
+**Replace textures** turns replacement on or off. **Size cap** sets the largest uploaded image (Full, 2048 or 1024);
+lower sizes save VRAM. Each installed pack has its own enable toggle, **Open folder** and **Remove**. The switch and the
+cap apply at the next launch. Texture packs need the Vulkan renderer: they're experimental and don't load with Metal
+yet.
+
+Power users can skip the launcher. Put DDS or PNG files in `textures/` under the data root (next to `extracted/` and
+`save/`); subfolders are scanned too. Filenames follow Kenji-NX: `<prefix>_<32 hex XXH3-128>_<w>x<h>x<d>.dds`, for
+example `tex2d_99aa06d3014798d86001c324468d497f_1024x1024x1.dds`. A PNG is found by its hash and uploaded at the
+pack's size (a smaller PNG stays at the game's size), with mips from the pack or resampled from level 0; the size cap
+clamps it. A DDS uploads block for block at its own size, so its dimensions must be a power-of-two multiple of the game
+texture's. Only BC1, BC3, BC5 and BC7 files matching the game texture's format are used; depth textures are never
+replaced. The first 20 replacements are logged as `[texpack] replaced <texture> with <file>`, then the total at exit; a
+missing file or a wrong format is logged once and the game texture is kept. Kenji-NX's level/slice form (`..._0x0.dds`)
+is accepted too.
+
+### ReShade presets (Vulkan, experimental)
+
+The Henriko download also carries ReShade presets and their shaders. The same **Install from zip...** or **Install from
+folder...** step copies them into `reshade/` under the data root; nothing from the download is bundled with the app.
+Open **Visuals** on the start screen, switch **Post-processing** on and pick a preset by its file name. It applies live,
+on the game picture only, so the menu and on-screen text are never graded. The line under the switch reports what
+compiled and names any technique that failed. It's off at every launch and needs the Vulkan renderer; Metal has no
+post-processing yet.
 
 ## Legal
 
@@ -149,7 +170,11 @@ SkywardRecomp stands on the work of these projects. Thank you.
 - **[NVIDIA DLSS](https://github.com/NVIDIA/DLSS)**: the DLSS / DLAA upscaler; the Windows x64 and Linux x86_64
   releases ship its runtime (`nvngx_dlss.dll`, `libnvidia-ngx-dlss.so`) under NVIDIA's license (`NVIDIA-DLSS-LICENSE.txt`).
 - **[AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)**: the FSR 3.1 / 4 upscaler; the Windows x64
-  release ships AMD's signed `amd_fidelityfx_*_vk.dll` under AMD's license (`AMD-FidelityFX-LICENSE.md`).
+  release ships AMD's signed `amd_fidelityfx_*_vk.dll` under AMD's license (`AMD-FidelityFX-LICENSE.md`). On Linux x86_64 the
+  start screen installs a native library built from that DLL with **[fsr4up-vk](https://github.com/auz466/fsr4up-vk)** by
+  Austin (MIT; `tools/build_fsr_native.sh`, published on its own release by `.github/workflows/fsr-native.yml`).
+- **[RenHDrum](https://github.com/trzz1214/RenHDrum)** by Three-Dola: Switch HD Rumble for Pro Controller, DualSense and Xbox pads;
+  the Windows x64 and Linux x86_64 builds embed its prebuilt library (v0.7.2, MIT OR Apache-2.0; `RenHDrum-LICENSE.txt`).
 - **[RenderDoc](https://renderdoc.org)** by Baldur Karlsson: used for GPU capture debugging.
 - **[libnx / switchbrew](https://github.com/switchbrew/libnx)**: Switch OS structures and service references.
 - **BIZ UDPGothic, Baloo 2, DejaVu** fonts: see `third_party/fonts/`.

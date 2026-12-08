@@ -56,8 +56,12 @@ jobs:
         run: python3 tools/test_settings_keys.py
       - name: Menu row labels (short, unique, not all capitals)
         run: python3 tools/test_menu_rows.py
+      - name: Preset saves keep comments and unknown keys
+        run: python3 tools/test_preset_patch.py
       - name: UI palette, type scale, contrast and scrim
         run: python3 tools/test_ui_palette.py
+      - name: UI pushes and pops its ImGui state evenly
+        run: python3 tools/test_ui_balance.py
       - name: Windowless setup for RecompLauncher (--prepare, no game files)
         run: DEPS="/opt/sdl3" python3 tools/test_prepare.py
       - name: Game-files delete guard (links, outside the data folder)
@@ -70,6 +74,26 @@ jobs:
         run: DEPS="/opt/sdl3" python3 tools/test_save_backup.py
       - name: Dynamic resolution controller (simulated GPU)
         run: python3 tools/test_dynres.py
+      - name: Graphics capability table (pure C)
+        run: python3 tools/test_gpu_caps.py
+      - name: Present slot scheduler (pure C)
+        run: python3 tools/test_present_slots.py
+      - name: Frame presenter measure path (pure C)
+        run: python3 tools/test_present_measure.py
+      - name: FSR 3.1 frame interpolation pass wiring (pure C)
+        run: python3 tools/test_frameinterp.py
+      - name: Frame generation scheduler (pure C)
+        run: python3 tools/test_framegen_sched.py
+      - name: HUD draw census classifier (pure C)
+        run: python3 tools/test_hud_census.py
+      - name: Actor motion census classifier (pure C)
+        run: python3 tools/test_actor_census.py
+      - name: Documented hooks have code
+        run: python3 tools/test_docs_hooks.py
+      - name: Documented build commands exist
+        run: python3 tools/test_docs_build.py
+      - name: No unapproved service stack (engineering constitution)
+        run: python3 tools/test_stack.py
       - name: Window crop at the present (the game's own dynamic resolution)
         run: python3 tools/test_window_crop.py
       - name: Frame pacing (simulated frames, hitches and slow machines)
@@ -78,6 +102,8 @@ jobs:
         run: python3 tools/test_fps_target.py
       - name: Perf summary test
         run: python3 tools/test_perfstat.py
+      - name: Slow-frame log test
+        run: python3 tools/test_slowframe.py
       - name: Game code flags and GEN_BIG marking
         run: python3 tools/test_gen_opt.py
       - name: Pipeline cache save policy
@@ -92,6 +118,16 @@ jobs:
         run: |
           clang++ -std=c++17 -O1 tools/test_update_tags.cpp -o build/test-update-tags
           build/test-update-tags
+      - name: Update install asset choice and checksum list
+        run: |
+          clang++ -std=c++17 -O1 tools/test_update_install.cpp -o build/test-update-install
+          build/test-update-install
+      - name: Native FSR 4 install (URL guard, ELF check, release tag)
+        run: |
+          clang++ -std=c++17 -O1 tools/test_fsr_install.cpp -o build/test-fsr-install
+          build/test-fsr-install
+      - name: Native FSR 4 packaging (constants, script, workflow, loader)
+        run: python3 tools/test_fsr_native_packaging.py
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_rumble.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-rumble
@@ -147,6 +183,8 @@ jobs:
         run: |
           python3 tools/test_mods_json.py
           python3 tools/test_mods_install.py
+          python3 tools/test_reshade_fx.py
+          python3 tools/test_texpack_packs.py
           python3 tools/test_mods_http.py
           python3 tools/test_zip_safe.py
           python3 tools/test_arch_safe.py
@@ -209,6 +247,26 @@ jobs:
         run: python3 tools/test_save_backup.py
       - name: Dynamic resolution controller (simulated GPU)
         run: python3 tools/test_dynres.py
+      - name: Graphics capability table (pure C)
+        run: python3 tools/test_gpu_caps.py
+      - name: Present slot scheduler (pure C)
+        run: python3 tools/test_present_slots.py
+      - name: Frame presenter measure path (pure C)
+        run: python3 tools/test_present_measure.py
+      - name: FSR 3.1 frame interpolation pass wiring (pure C)
+        run: python3 tools/test_frameinterp.py
+      - name: Frame generation scheduler (pure C)
+        run: python3 tools/test_framegen_sched.py
+      - name: HUD draw census classifier (pure C)
+        run: python3 tools/test_hud_census.py
+      - name: Actor motion census classifier (pure C)
+        run: python3 tools/test_actor_census.py
+      - name: Documented hooks have code
+        run: python3 tools/test_docs_hooks.py
+      - name: Documented build commands exist
+        run: python3 tools/test_docs_build.py
+      - name: No unapproved service stack (engineering constitution)
+        run: python3 tools/test_stack.py
       - name: Window crop at the present (the game's own dynamic resolution)
         run: python3 tools/test_window_crop.py
       - name: Frame pacing (simulated frames, hitches and slow machines)
@@ -217,6 +275,8 @@ jobs:
         run: python3 tools/test_fps_target.py
       - name: Perf summary test
         run: python3 tools/test_perfstat.py
+      - name: Slow-frame log test
+        run: python3 tools/test_slowframe.py
       - name: Game code flags and GEN_BIG marking
         run: python3 tools/test_gen_opt.py
       - name: Pipeline cache save policy
@@ -231,6 +291,14 @@ jobs:
         run: |
           clang++ -std=c++17 -O1 tools/test_update_tags.cpp -o build/test-update-tags
           build/test-update-tags
+      - name: Update install asset choice and checksum list
+        run: |
+          clang++ -std=c++17 -O1 tools/test_update_install.cpp -o build/test-update-install
+          build/test-update-install
+      - name: Native FSR 4 install (URL guard, ELF check, release tag)
+        run: |
+          clang++ -std=c++17 -O1 tools/test_fsr_install.cpp -o build/test-fsr-install
+          build/test-fsr-install
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_rumble.c -lSDL3 -o build/test-rumble
@@ -309,6 +377,8 @@ jobs:
         run: python3 tools/test_fps_target.py
       - name: Perf summary test
         run: python3 tools/test_perfstat.py
+      - name: Slow-frame log test
+        run: python3 tools/test_slowframe.py
       - name: Game code flags and GEN_BIG marking
         run: python3 tools/test_gen_opt.py
       - name: Pipeline cache save policy
@@ -348,6 +418,8 @@ jobs:
         run: python tools/test_vulkan_validation.py
       - name: Vulkan overlay command buffer (recorder thread)
         run: python tools/test_vulkan_overlay.py
+      - name: ReShade FX compile path (no GPU, SPIR-V headers from vulkan-devel)
+        run: python tools/test_reshade_fx.py
       - name: Windows guest thread stack regression
         run: |
           clang -std=gnu11 -O1 -Iruntime tools/test_windows_thread_stack.c -lpsapi -o build/test-thread-stack.exe

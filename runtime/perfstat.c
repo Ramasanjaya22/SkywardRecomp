@@ -87,9 +87,9 @@ int perfstat_frame(float busy_ms, float game_ms, float rq_wait_ms, float render_
     if (perfstat_mem(&ws, &priv, &pws))
         snprintf(mem, sizeof mem, "mem ws %llu priv %llu privws %llu MB", (unsigned long long)(ws >> 20),
                  (unsigned long long)(priv >> 20), (unsigned long long)(pws >> 20));
-    LOG("[perf] fps %.1f | busy p50 %.1f p95 %.1f | game p50 %.1f | rq wait p50 %.1f | render cpu p50 %.1f | %s ms | %s\n",
-        (double)frames / secs, perfstat_pct(busy, filled, 50), perfstat_pct(busy, filled, 95), perfstat_pct(game, filled, 50),
-        perfstat_pct(rq, filled, 50), perfstat_pct(rcpu, filled, 50), g, mem);
+    LOG("[perf] fps %.1f | busy p50 %.1f p95 %.1f p99 %.1f | game p50 %.1f | rq wait p50 %.1f | render cpu p50 %.1f | %s ms | %s\n",
+        (double)frames / secs, perfstat_pct(busy, filled, 50), perfstat_pct(busy, filled, 95), perfstat_pct(busy, filled, 99),
+        perfstat_pct(game, filled, 50), perfstat_pct(rq, filled, 50), perfstat_pct(rcpu, filled, 50), g, mem);
     t0 = now, frames = 0, ngpu = 0;
     return 1;
 }

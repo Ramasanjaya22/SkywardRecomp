@@ -86,6 +86,7 @@ KThread *kernel_create_main_thread(uint64_t entry, uint64_t stack_size, int prio
 void kernel_run_main(KThread *t, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3);
 uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
+int kernel_data_regions(uint64_t *addr, uint64_t *size, int max);  // writable guest regions (kernel.c)
 
 // ---- ipc.c
 typedef struct Service Service;

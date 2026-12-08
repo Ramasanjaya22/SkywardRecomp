@@ -1,6 +1,9 @@
 # your own game files and what's made from them (building from source puts them here)
 input/
 extracted/
+
+# downloaded third-party mod fixtures (not ours to ship)
+testdata/mods/
 generated/
 generated-*/
 /rando/
@@ -10,6 +13,8 @@ generated-*/
 # build output, caches, saves and settings
 build/
 /cache/
+/fsr/
+/fidelityfx_pipelines.bin
 save/
 /skywardrecomp.ini
 /gamecontrollerdb.txt

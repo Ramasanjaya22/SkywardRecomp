@@ -1,9 +1,10 @@
 #ifndef SKYWARD_FSR_H
 #define SKYWARD_FSR_H
 
-// Optional AMD FSR 3.1 / 4 engine on the shared temporal chain (SKY-26). The AMD DLLs are never bundled:
-// they are loaded from LARECOMP_VK_FSR_DIR or the exe's folder. Without them nothing here runs and the
-// existing upscalers are untouched.
+// Optional AMD FSR 3.1 / 4 engine on the shared temporal chain (SKY-26). The AMD DLLs are never bundled in the app:
+// they are loaded from LARECOMP_VK_FSR_DIR or the exe's folder (Windows zip), and on Linux also from the data folder's
+// fsr/, where the start screen installs the native library (runtime/ui/fsr_install.mm). Without them nothing here runs
+// and the existing upscalers are untouched.
 #include <vulkan/vulkan.h>
 
 #include "../temporal_chain.h"
@@ -29,6 +30,7 @@ void fsr_shutdown(void);
 
 FsrWhy fsr_why(void);
 bool fsr_available(void);
+bool fsr_recheck(void);  // the library was installed while running: probe again (only while none is loaded)
 const TemporalEngine *fsr_engine(void);
 void fsr_set_frame(const FsrFrame *frame);
 

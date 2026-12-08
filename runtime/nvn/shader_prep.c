@@ -869,8 +869,13 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         const IdxEnt *ev = idx_find(r.vs), *ef = r.kind == 'G' ? idx_find(r.fs) : NULL;
         ShaderBlob bv = {0}, bf = {0};
         uint8_t *dv = ev ? blob_read(ev, &bv, files) : NULL, *df = ef ? blob_read(ef, &bf, files) : NULL;
-        if (!dv || (r.kind == 'G' && !df)) missing++;
-        else if (renderer_prepare(&r, &bv, &bf)) *(own ? &prepared_seen : &prepared) += 1;
+        if (!dv || (r.kind == 'G' && !df)) {
+            if (missing++ < 20) {  // name them: a mod's own variant is the usual reason one is absent
+                char rec[2048];
+                shader_rec_format(&r, rec, sizeof rec);
+                LOG("[shader] no %s blob for %s\n", dv ? "fs" : "vs", rec);
+            }
+        } else if (renderer_prepare(&r, &bv, &bf)) *(own ? &prepared_seen : &prepared) += 1;
         else failed++;
         free(dv);
         free(df);

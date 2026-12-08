@@ -35,19 +35,24 @@ extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#include "nvn/gpu_caps.h"
 #ifndef __APPLE__
-#include "nvn/vulkan/fsr.h"  // fsr_available(): the row is only offered when AMD's DLLs can run here
-#include "nvn/vulkan/dlss.h"  // dlss_available(): likewise for NVIDIA's runtime on an RTX GPU
-#endif
+#include "nvn/vulkan/framegen_sched.h"   // the maker that would fill this row, and its cap
+#endif  // engine availability, reason and the one selector: every upscaler row reads the table
 #include "menu.h"
 extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: this is the event loop's)
 void input_reset(void);
 extern "C" int game_in_play(void);  // hle/warp.c
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
 extern "C" void cheats_draw(float scale);  // cheats.mm
+#if defined(__linux__) && defined(__x86_64__)
+extern "C" void fsr_install_menu_row(void);  // fsr_install.mm: "Install FSR 4", only while FSR's library is missing
+#endif
 void controls_tab_draw(float scale);  // controls_ui.mm
 void build_page(float scale);  // build_page.mm (start screen only)
 void support_draw(float scale);  // support.mm (start screen only)
+void textures_draw(float scale);  // textures.mm (start screen only)
+void visuals_draw(float scale);  // visuals.mm (start screen and the in-game F1 menu; the preset switches live)
 bool input_free_cam_active(void);  // runtime/hle/input.c
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -317,9 +322,9 @@ void menu_tabs_focus_tab(int id) { s_want_tab = id, s_want_focus = true, s_want_
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
     ImGui::StyleColorsDark();
-    s.WindowRounding = 14; s.FrameRounding = 8; s.GrabRounding = 8; s.TabRounding = 8; s.ChildRounding = 10;
-    s.WindowPadding = ImVec2(28, 24); s.FramePadding = ImVec2(14, 8); s.ItemSpacing = ImVec2(14, 12);
-    s.WindowBorderSize = 0; s.ScrollbarSize = 18;
+    s.WindowRounding = 16; s.FrameRounding = 8; s.GrabRounding = 8; s.TabRounding = 8; s.ChildRounding = 14;
+    s.WindowPadding = ImVec2(48, 40); s.FramePadding  = ImVec2(19, 12); s.ItemSpacing   = ImVec2(21, 19);
+    s.WindowBorderSize = 0; s.ScrollbarSize = 21;
     pal_apply_style(s);
 }
 
@@ -401,12 +406,13 @@ static void tab_display(void) {
         static int tier = -1;
         if (tier < 0) tier = g_gpu_tier;
         char d[400];
-        snprintf(d, sizeof d, "Sets resolution, upscaler, anti-aliasing, shadows, ambient occlusion and anisotropic "
-                 "filtering in one go. This PC's graphics card is detected as %s. Low: lightest. High: sharpest shadows "
-                 "and ambient occlusion. The screen filter and the window are left as they are.",
+        snprintf(d, sizeof d, "Sets resolution, upscaler, anti-aliasing, shadows, ambient occlusion, anisotropic "
+                 "filtering and the frame rate in one go. This PC's graphics card is detected as %s. Low: lightest. "
+                 "High: sharpest, and on a card that runs AMD FSR or NVIDIA DLSS: 120 fps with frame generation on Auto. "
+                 "The screen filter and the window are left as they are.",
                  g_gpu_tier_names[g_gpu_tier]);
         if (opt_choice("Quality preset", &tier, g_gpu_tier_names, 3, g_gpu_tier, d, false))
-            settings_apply_recommended(tier), settings_save();
+            settings_apply_recommended(tier, gpu_caps_best_temporal()), settings_save();
     }
     opt_section("Display");
     const char *aspects[] = {"Unlocked", "Original 16:9"};
@@ -467,7 +473,7 @@ static void tab_display(void) {
     }
     // (Free camera and ZR sword rows live on the Controls tab: rows are grouped by topic, SKY-13)
 
-    opt_section("Resolution and upscaling");
+    opt_section("Upscaling");
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (1x-2x only: 3x/4x render targets are not optimised yet - 4x ran out of GPU memory and broke the picture for players; 0.8.5 hides them)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-2x; user 2026-10-11)
@@ -475,6 +481,8 @@ static void tab_display(void) {
     static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, 2};
     enum { RES_MATCH_AT = 3 };
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
+    bool native_aa = gpu_caps_selected_native_aa();  // the stored Native AA while this device can run it
+    if (native_aa) opt_disable_next("Renders at the display's size while Native AA is on.");
     {
         int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
         for (int i = 0; i < NRES; i++) {
@@ -501,15 +509,14 @@ static void tab_display(void) {
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
         static const char *ups[] = {"Bilinear", "AMD FSR 1"};
-        bool temporal = g_settings.upscaler == UPSCALE_FSR || g_settings.upscaler == UPSCALE_DLSS ||
-                        g_settings.upscaler == UPSCALE_DLAA;
+        bool temporal = gpu_caps_selected_temporal();
         const char *ud = temporal
             ? "How the image is scaled up to the window when it renders at a lower resolution. A temporal upscaler is on "
               "below; turn it off to choose this one."
             : "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: edge-aware "
               "upscaling and sharpening, sharper. Bilinear: plain and soft.";
 #endif
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
+        int ui = gpu_caps_selected_is(GPU_ENGINE_BILINEAR) ? 0 : 1;
 #ifndef __APPLE__
         if (temporal) opt_disable_next();
 #endif
@@ -519,46 +526,36 @@ static void tab_display(void) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == (int)gpu_caps_sharp_base() ? 1 : 0, ud))
             g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : UPSCALE_SHARP, g_settings.upscaler_auto = false;
     }
 #ifndef __APPLE__
     {   // the temporal engines: one switch each (the stored value is one enum, so turning one on turns the others off)
-        int up = g_settings.upscaler;
-        bool fsr_ok = fsr_available(), dlss_ok = dlss_available();
         char d[512];
-        bool on = up == UPSCALE_FSR;
+        bool on = gpu_caps_selected_is(GPU_ENGINE_FSR);
         snprintf(d, sizeof d, "Temporal upscaling with AMD's FSR 3.1 / 4 engine, on top of the game's own image.");
-        if (!fsr_ok) {
+        if (!gpu_caps_available(GPU_ENGINE_FSR)) {
             size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", fsr_why_text(fsr_why()));
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_FSR)));
             opt_disable_next();
         }
         if (opt_toggle("AMD FSR 3.1 / 4", &on, false, d)) {
             g_settings.upscaler = on ? UPSCALE_FSR : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
-        on = up == UPSCALE_DLSS;
+#if defined(__linux__) && defined(__x86_64__)
+        fsr_install_menu_row();
+#endif
+        on = gpu_caps_selected_is(GPU_ENGINE_DLSS);
         snprintf(d, sizeof d, "NVIDIA's temporal upscaler (needs an RTX GPU). Reconstructs the image from the game's own "
                  "lower resolution.");
-        if (!dlss_ok) {
+        if (!gpu_caps_available(GPU_ENGINE_DLSS)) {
             size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_DLSS)));
             opt_disable_next();
         }
         if (opt_toggle("NVIDIA DLSS", &on, false, d)) {
             g_settings.upscaler = on ? UPSCALE_DLSS : UPSCALE_SHARP;
-            g_settings.upscaler_auto = false;
-        }
-        on = up == UPSCALE_DLAA;
-        snprintf(d, sizeof d, "DLSS's anti-aliasing at full size, without scaling the image.");
-        if (!dlss_ok) {
-            size_t l = strlen(d);
-            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", dlss_why_text(dlss_why()));
-            opt_disable_next();
-        }
-        if (opt_toggle("NVIDIA DLAA", &on, false, d)) {
-            g_settings.upscaler = on ? UPSCALE_DLAA : UPSCALE_SHARP;
             g_settings.upscaler_auto = false;
         }
     }
@@ -569,11 +566,81 @@ static void tab_display(void) {
         if (opt_choice("Sharpening", &v, sh, 2, 0, "Contrast-adaptive sharpening of the final image (RCAS)."))
             g_settings.sharpen = v != 0;
     }
+    opt_section("Anti-aliasing");
     static const char *aa[] = {"Off", "SMAA"};
-    opt_section("Image quality");
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
                "Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
                "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
+#ifndef __APPLE__
+    {   // Native AA: the temporal engines at the display's size (the Internal resolution row is locked while one is on)
+        char d[512];
+        bool on = gpu_caps_selected_is(GPU_ENGINE_DLAA);
+        snprintf(d, sizeof d, "NVIDIA's DLSS at the display's size: its anti-aliasing without scaling the image.");
+        if (!gpu_caps_available(GPU_ENGINE_DLAA)) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_DLAA)));
+            opt_disable_next();
+        }
+        if (opt_toggle("NVIDIA DLAA", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_DLAA : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+        on = gpu_caps_selected_is(GPU_ENGINE_FSR_AA);
+        snprintf(d, sizeof d, "AMD's FSR at the display's size: its temporal anti-aliasing without scaling the image.");
+        if (!gpu_caps_available(GPU_ENGINE_FSR_AA)) {
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_FSR_AA)));
+            opt_disable_next();
+        }
+        if (opt_toggle("AMD FSR Native AA", &on, false, d)) {
+            g_settings.upscaler = on ? UPSCALE_FSR_AA : UPSCALE_SHARP;
+            g_settings.upscaler_auto = false;
+        }
+    }
+#endif
+
+#ifndef __APPLE__
+    opt_section("Frame generation");
+    {
+        static const char *fg_modes[] = {"Off", "Auto", "Fixed"};
+        const char *maker = framegen_sched_maker();
+        int mode = framegen_menu_mode(g_settings.framegen);
+        char d[512];
+        if (!framegen_sched_probed()) {
+            // Nothing has asked the device yet: leave the row usable and let the engine report on the next
+            // frame, instead of locking it on a state we have not measured.
+            snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones. The maker is picked "
+                     "when it starts; the log says why if none can run on this device.");
+        } else if (maker && *maker) {
+            snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones (%s). Auto follows the "
+                     "display's refresh; Fixed asks for a set number, which the maker may cap.", maker);
+            // Camera motion is captured only for a temporal upscaler, so with bilinear/FSR 1 there is nothing to
+            // interpolate and the row would look broken. Say so instead of silently doing nothing.
+            if (!gpu_caps_selected_temporal()) {
+                size_t l = strlen(d);
+                snprintf(d + l, sizeof d - l, " Needs a temporal upscaler (FSR 3.1, DLSS, DLAA or FSR Native AA) "
+                         "for the motion it works from.");
+            }
+        } else {
+            snprintf(d, sizeof d, "Fills the gap between the game's own frames with made ones. Not available here: "
+                     "no frame generator could start on this device (the log says why).");
+            opt_disable_next();
+        }
+        if (opt_choice("Frame generation", &mode, fg_modes, 3, 0, d))
+            g_settings.framegen = framegen_menu_value(mode, g_settings.framegen);
+        if (mode == 2 && maker && *maker) {   // no maker: the multiplier row would be a dead control
+            static const char *mult[] = {"2x", "3x", "4x", "5x", "6x", "7x", "8x"};
+            int mi = g_settings.framegen > 1 ? g_settings.framegen - 2 : 0;
+            if (mi > 6) mi = 6;
+            if (opt_choice("Made frames", &mi, mult, 7, 0,
+                           "How many made frames follow each of the game's own: more is smoother and costs more. A "
+                           "maker that caps lower than this uses its own maximum."))
+                g_settings.framegen = mi + 2;
+        }
+    }
+#endif
+
+    opt_section("Image quality");
     static const char *shadows[] = {"Default", "High"};
     opt_choice("Shadows", &g_settings.shadow_quality, shadows, 2, SHADOW_DEFAULT,
                "The shadows that objects and characters cast. High draws them at twice the Switch's resolution, so their "
@@ -819,6 +886,8 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
     if (in_game) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, page_saves, 0, 10);
     else if (save_data) add_page(surface, "saves", "Saves", SHELL_ICON_SAVE, save_data, 0, 10);
     add_page(surface, "mods", "Mods", SHELL_ICON_MOD, mods_tab_draw, 0, 11);
+    if (!in_game) add_page(surface, "textures", "Textures", SHELL_ICON_TEX, textures_draw, 0, 14);
+    add_page(surface, "visuals", "Visuals", SHELL_ICON_FX, visuals_draw, 0, 15);
     if (in_game) add_page(surface, "quit", "Quit", SHELL_ICON_EXIT, page_quit, 0, 9);
     else {
         add_page(surface, "build", "Build", SHELL_ICON_WRENCH, build_page, 0, 12);
@@ -839,6 +908,7 @@ static bool tabs_body(float scale, ImFont *font, ImFont *font_big, bool in_game,
 
 bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, ImFont *font_caption, bool in_game, void (*prelaunch)(float),
                     void (*save_data)(float), void (*files)(float)) {
+    mods_set_in_game(in_game);
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big, g_ui_caption = font_caption;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)

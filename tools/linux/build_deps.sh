@@ -31,6 +31,7 @@ fetch https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarch
       a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive-3.8.11.tar.xz
 fetch https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.350.1.tar.gz \
       6d1bb65e49520344cc0a48af3dc02e993781efff14c7ebdcb8ae9fa23ddf7e83 Vulkan-Headers-1.4.350.1.tar.gz
+fetch https://github.com/KhronosGroup/SPIRV-Headers/archive/29981f65241605e08b0ede4cfeb999fe3b723c6a.tar.gz       232899f1ad4104fb5bc377b94596c7621575eee62ad9a9e8f929b63a7dd8a7ad SPIRV-Headers-29981f6.tar.gz
 fetch https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.3.0.tar.gz \
       c4f6bbe6b5a45c2eb610ca9d231158e313086d5b1a40c9922cb42b597419b14e VulkanMemoryAllocator-3.3.0.tar.gz
 
@@ -68,6 +69,12 @@ fi
 if [ ! -f "$P/include/vulkan/vulkan.h" ]; then
     unpack Vulkan-Headers-1.4.350.1.tar.gz vulkan-headers
     cp -R "$W/vulkan-headers/include/vulkan" "$W/vulkan-headers/include/vk_video" "$P/include/"
+fi
+# (the vendored ReShade compiler includes <spirv.hpp>; the commit is the one shaderc's DEPS pins, so the headers match
+# the SPIR-V the shipped shaderc makes. Ubuntu 22.04 has no such package: the release's AppImage build lacked it.)
+if [ ! -f "$P/include/spirv/unified1/spirv.hpp" ]; then
+    unpack SPIRV-Headers-29981f6.tar.gz spirv-headers
+    mkdir -p "$P/include/spirv" && cp -R "$W/spirv-headers/include/spirv/unified1" "$P/include/spirv/"
 fi
 if [ ! -f "$P/include/vma/vk_mem_alloc.h" ]; then
     unpack VulkanMemoryAllocator-3.3.0.tar.gz vma

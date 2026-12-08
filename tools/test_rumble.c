@@ -39,6 +39,19 @@ bool SDL_RumbleGamepad(SDL_Gamepad *p, Uint16 l, Uint16 h, Uint32 ms) {
     assert(p == (SDL_Gamepad *)1); calls++; low = l; high = h; duration = ms;
     return supported;
 }
+// RenHDrum (runtime/hd_rumble.h) is a recording fake here: attach/detach need a real SDL pad, the bridge is Windows-only.
+static bool hd_active_pad;
+static unsigned hd_vib, hd_silence, hd_down;
+static int hd_side;
+static float hd_la, hd_ha;
+void hd_rumble_attach(void *g) { (void)g; }
+void hd_rumble_detach(void *g) { (void)g; }
+bool hd_rumble_active(void *g) { return g && hd_active_pad; }
+void hd_rumble_vibration(int side, float la, float lhz, float ha, float hhz) {
+    (void)lhz; (void)hhz; hd_vib++; hd_side = side; hd_la = la; hd_ha = ha;
+}
+void hd_rumble_silence(void) { hd_silence++; }
+void hd_rumble_shutdown(void) { hd_down++; }
 // Unrelated HID service cases in the same switch; never called by these tests.
 KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) { abort(); }
 KSharedMem *kernel_create_shared_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle) { abort(); }
@@ -75,6 +88,7 @@ int main(void) {
     pad = (SDL_Gamepad *)1; rumble_frame_ms = ticks;
     single(0x03000000, (RumbleValue){.low_amp=.5f, .high_amp=.25f});
     input_rumble_poll(); assert(low == 32768 && high == 16384 && duration == 250);
+    assert(hd_vib == 1 && hd_side == 0 && hd_la == .5f && hd_ha == .25f);  // RenHDrum got the raw guest values
     uint8_t query[16] = {0}; uint32_t query_handle = 0x03000000;
     memcpy(query, &query_handle, 4);
     IpcResp actual = request(202, query, sizeof query); RumbleValue readback;
@@ -110,12 +124,26 @@ int main(void) {
     g_settings.rumble_strength = 50; single(handles[0], (RumbleValue){.low_amp=1});
     input_rumble_poll(); assert(low == 32767); g_settings.rumble_strength = 100;  // Intensity 50%
     single(handles[0], (RumbleValue){0}); input_rumble_poll(); assert(low == 0);
+    // RenHDrum: a pad it drives gets no SDL rumble; output held back by the poll is silenced once and not forwarded
+    hd_active_pad = true; unsigned hv = hd_vib; single(handles[0], (RumbleValue){.low_amp=1});
+    assert(hd_vib == hv + 1 && hd_side == 0 && hd_la == 1);
+    before = calls; input_rumble_poll(); assert(low == 0 && high == 0 && calls == before);
+    hd_active_pad = false; single(handles[0], (RumbleValue){0}); input_rumble_poll();
+    unsigned hs = hd_silence; menu = true; input_rumble_poll(); assert(hd_silence == hs + 1);
+    hv = hd_vib; single(handles[0], (RumbleValue){.low_amp=1}); assert(hd_vib == hv);
+    input_rumble_poll(); assert(hd_silence == hs + 1);
+    menu = false; input_rumble_poll(); single(handles[0], (RumbleValue){.low_amp=1}); assert(hd_vib == hv + 1);
+    permission = 0; request(204, &permission, 1); assert(hd_silence == hs + 2);
+    permission = 1; request(204, &permission, 1);
+    single(handles[0], (RumbleValue){0}); input_rumble_poll();
+    hs = hd_silence; input_rumble_shutdown(); assert(hd_down == 1 && hd_silence > hs);
+    rumble_frame_ms = ticks;  // (stop clears the frame clock: the game is running again)
     pad = NULL; single(handles[0], (RumbleValue){.low_amp=1}); before = calls;
     input_rumble_poll(); assert(calls == before); pad = (SDL_Gamepad *)1;
     input_rumble_poll(); assert(low == 0); // no replay on reconnect
     supported = false; single(handles[0], (RumbleValue){.low_amp=1});
     input_rumble_poll(); assert(rumble_warned); // graceful unsupported hardware
     input_rumble_reset(); assert(low == 0 && high == 0 && input_rumble_permitted());
-    puts("PASS: IPC, mapping, mixing, permission, renewal, stop, stall, focus/menu, reconnect, unsupported, reset");
+    puts("PASS: IPC, mapping, mixing, permission, renewal, stop, stall, focus/menu, RenHDrum hand-off, reconnect, unsupported, reset");
     return 0;
 }

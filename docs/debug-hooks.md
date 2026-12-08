@@ -32,6 +32,11 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_LAUNCHER_AUTOPLAY` | 1, `once` | Press PLAY on the start screen at once. `once`: only the first time, so a "Title screen" reboot stays on the start screen. |
 | `LARECOMP_LAUNCHER_PLAY_AT` | seconds | Press PLAY on the start screen that many seconds in. |
 | `LARECOMP_NO_UPDATE_CHECK` | 1 | Skip the update check on the start screen. |
+| `HOS_RENHDRUM` | 0 | Turn RenHDrum (HD Rumble) off for this run: the SDL rumble is used (docs/rumble.md). |
+| `LARECOMP_PKEXEC` | program | Linux, the controller's one-time authorization (docs/linux.md): the program run instead of `pkexec`. A test stand-in. |
+| `LARECOMP_UDEV_DIR` | folder | The same: where the udev rule is written instead of `/etc/udev/rules.d`. |
+| `LARECOMP_NO_UPDATE_INSTALL` | 1 | No in-launcher update download and no update notification (the update pill only re-checks; updates never open a browser). |
+| `LARECOMP_NO_UPDATE_NOTIFY` | 1 | No update-available banner on the start screen (the update pill and checklist still show it). |
 | `LARECOMP_INPUT` | script (see below) | Scripted controller input for player 1. Also skips the start screen and blocks your own input. |
 | `LARECOMP_NO_USER_INPUT` | 0 / 1 | Ignore keyboard, mouse and controllers. On by default when a scripted input hook is set; `0` lets your input through during a scripted run. |
 | `LARECOMP_HOST_INPUT` | script (see below) | Scripted host input that goes through the bindings and menus like a player's: keys, controller buttons, typing, mouse, window resize, screenshots. |
@@ -130,6 +135,7 @@ Use it with `LARECOMP_INPUT` (to get into a save) and `LARECOMP_SAVE_DIR` (so th
 | `LARECOMP_WEATHER_PUSH` | 1 | Blizzard wind pushes Link, as the randomizer option will. |
 | `LARECOMP_MENU_AT` | frame | Open the overlay menu at that frame. |
 | `LARECOMP_MENU_TAB` | tab number | The tab the overlay menu opens on (0 Video, 1 Audio, 2 Cheats, 6 General, 8 Controls, 9 Quit, 10 Saves, 11 Mods). |
+| `LARECOMP_RESHADE` | preset file | Select that ReShade preset (a `.ini` name in `reshade/presets/`) at the first presented frame, as the Visuals page would, so scripted runs can test post-processing. It also becomes the saved choice, overriding whatever the player had. Ray-traced presets and the depth they need: [reshade-raytracing.md](reshade-raytracing.md). |
 | `LARECOMP_FONT` | font file | Use this file for the system fonts the game asks for (.ttf, .otf, .ttc, .bfttf). |
 
 ## Logging and diagnostics
@@ -141,6 +147,7 @@ All of these write to the log (`skywardrecomp.log` in the data folder, or the ru
 | `LARECOMP_FPS_INTERVAL` | seconds | How often the fps line is logged (default 2). |
 | `LARECOMP_LOG_HITCH_MS` | ms | Log every gap between presents longer than this. |
 | `LARECOMP_SLOW_FRAME_MS` | ms | Log a `[slow]` line for frames slower than this, with what the renderer did (default 50, 0 off). |
+| `LARECOMP_SLOW_FRAME_LOADS` | 1 | With `LARECOMP_SLOW_FRAME_MS`: also give the frames of a load (not in play, or within 2 s of a level change) their `[slow] ... (load)` line, with what the renderer did. They share the 20 lines a minute; without it they are only counted. |
 | `LARECOMP_HANG_DUMP` | seconds | Write a `[hang]` dump when the game or renderer is stuck this long (default 30, 0 off). |
 | `LARECOMP_LOG_FILES` | 1 | Log each game file read. |
 | `LARECOMP_LOG_LEVELREQ` | 1 | Log each level change request (level and spawn point). |
@@ -238,7 +245,10 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_VK_DEVLOST_TRACE` | 0 / 1 | Log the steps before a device lost. |
 | `LARECOMP_VK_JITTER` | 0 / 1 | Jitter the scene camera by a sub-pixel each frame (`runtime/nvn/temporal.h`), when the game renders below the output size. For a temporal upscaler that accumulates frames; none reads it yet, so alone it shimmers. The Y sign follows the window origin (`temporal_jitter_camera`): `tools/test_temporal.py` checks the math, the game does not. |
 | `LARECOMP_VK_MOTION` | 0 / 1 | Motion vectors: the last world draw's camera and depth, reprojected into post image 5 (`motion_run`, `runtime/nvn/vulkan/exec.c`). The temporal FSR engine reads image 5 when the FSR row is selected. Logs `[motion]` lines on each change: `reset: <reason>`, or `running`. The Y sign and the reset rules are not checked in game. |
-| `LARECOMP_VK_FSR` | 0 / 1 | Optional AMD FSR 3.1 / 4 temporal upscaler (`=0` hides the Video tab row). The DLLs are found in `LARECOMP_VK_FSR_DIR`, then beside the exe; the Windows x64 release ships them (`tools/fetch_fsr.sh`). Logs `[temporal]` lines with the chosen engine or the reason it cannot run. |
+| `LARECOMP_VK_FSR` | 0 / 1 | Optional AMD FSR 3.1 / 4 temporal upscaler (`=0` hides the Video tab row). The DLLs are found in `LARECOMP_VK_FSR_DIR`, then beside the exe, then (Linux) in the data folder's `fsr/`, where the start screen's **Install FSR 4** puts the native library; the Windows x64 release ships them (`tools/fetch_fsr.sh`). Logs `[temporal]` lines with the chosen engine or the reason it cannot run. |
+| `LARECOMP_FSR_INSTALL` | 1 | Linux x86-64 start screen: install the native FSR 4 at the first frame, as if **Install FSR 4** had been pressed (only while the library is the missing piece). Logs `[launcher] fsr:` lines. |
+| `LARECOMP_FSR_LOCAL_DIR` | folder | With the install above (or the row): take `SkywardRecomp-fsr4-linux-x86_64.so` and `SHA256SUMS` from this folder instead of the release, so the checks and the install run without the network. |
+| `LARECOMP_VK_DLSS` | 0 / 1 | Optional NVIDIA DLSS / DLAA temporal upscaler (`=0` hides the Video tab row). The runtime (`nvngx_dlss.dll`) is found in `LARECOMP_VK_DLSS_DIR`, then beside the exe (and its `ngx/` folder), then in the data folder; the x86-64 releases ship it (`tools/fetch_ngx.sh`), next to the exe. NVIDIA's NGX core (`_nvngx.dll`) comes from the driver (System32, its registered folder, or the DriverStore package that holds it) and is added to the DLL search path before NGX starts. Logs `[temporal] dlss` lines naming each folder searched and the reason DLSS cannot run. |
 | `LARECOMP_WRITE_TRACKING` | 0 | Linux: turn off write tracking of guest memory. |
 
 ## Frame pacing and performance
@@ -283,6 +293,18 @@ Read by scripts in `tools/`, not by the app.
 | Variable | Values | What it does |
 |---|---|---|
 | `LARECOMP_MIN_FREE_GB` | GB | `tools/game_slot.sh`: free memory to wait for before a test copy starts (default 10). |
+
+## Frame generation and the two censuses
+
+These came with the frame-generation work. `LARECOMP_INTERP` (`on` / `off` / `measure`) and
+`LARECOMP_INTERP_HZ` are in the table above; the rest:
+
+| Variable | Values | What it does |
+|---|---|---|
+| `LARECOMP_INTERP_FAIL` | `1` | Test hook: every frame-generator record fails, so the fallback can be exercised on a real run. One line in the log, then the real frame is presented. |
+| `LARECOMP_HUD_CENSUS` | `1` | Diagnostic: logs every draw after the last world draw for 60 frames, then prints `[hud] verdict: SEPARABLE` or `NOT-SEPARABLE`. Off by default and no rendering change while off. |
+| `LARECOMP_HUD_CENSUS_SHOT` | frame number | With the census on, also writes `build/hud_pre.png`: the picture copied at the classified boundary, so it can be compared with a normal `LARECOMP_WINDOW_SHOT`. |
+| `LARECOMP_ACTOR_CENSUS` | `1` | Diagnostic: logs which world-draw families carry a per-object (non-camera) matrix block, then prints `[actor] verdict: FEASIBLE` or `CAMERA-ONLY`. Decides whether per-object motion vectors are possible at all. |
 
 Narrow one-off probes (memory dumps and watches at fixed addresses, single-shader skips, per-feature tuning, menu
 screenshot helpers and extra trace switches) are left out here. They are documented in the comment where each one is

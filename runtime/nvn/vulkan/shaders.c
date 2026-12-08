@@ -255,6 +255,16 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(c, 1.0);\n"
                "}\n";
     }
+    if (!strcmp(name, "overlay.frag")) {
+        *stage = STAGE_FRAGMENT;
+        // The menu's image, as ImGui wrote it into a transparent target: colour premultiplied by alpha. The presenter's
+        // pipeline blends it over the picture with ONE / ONE_MINUS_SRC_ALPHA (exec.c present_kind_pipeline).
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(location = 0) in vec2 uv;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() { o = texture(t, uv); }\n";
+    }
     // ---- decoded video, NV12 -> RGBA (exec.c vk_convert_nv12): limited range BT.601, as swscale did (the movies
     // declare no matrix). Fullscreen triangle; Vulkan NDC y points down, so uv = p.
     if (!strcmp(name, "nv12.vert")) {

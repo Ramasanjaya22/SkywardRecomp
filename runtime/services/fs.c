@@ -295,6 +295,7 @@ static void mods_scan(void) {
     read_order(base);
     ModRoot *roots = NULL;
     int n = 0, cap = 0;
+    int seen_id[64], n_seen = 0; // one romfs layer per mod: variants of one mod share romfs paths
     char dirs[2][1200];
     snprintf(dirs[0], sizeof dirs[0], "%s/load/01002DA013484000", base);
     snprintf(dirs[1], sizeof dirs[1], "%s/mods", base);
@@ -305,6 +306,16 @@ static void mods_scan(void) {
         while ((e = readdir(dh))) {
             if (e->d_name[0] == '.') continue;
             if (mods_name_disabled(e->d_name)) continue;
+            { // two variants of one mod enabled layer the same romfs paths and mix model/textures
+                char *end = NULL;
+                long sid = strtol(e->d_name, &end, 10);
+                if (end != e->d_name && *end == '-' && sid > 0) {
+                    int dup = 0;
+                    for (int k = 0; k < n_seen; k++) if (seen_id[k] == (int)sid) dup = 1;
+                    if (dup) { LOG("[fs] mods: skip %s, another copy of mod %ld is enabled\n", e->d_name, sid); continue; }
+                    if (n_seen < 64) seen_id[n_seen++] = (int)sid;
+                }
+            }
             add_root(&roots, &n, &cap, e->d_name, "romfs", dirs[d]);
         }
         closedir(dh);
@@ -316,12 +327,29 @@ static void mods_scan(void) {
     g_mod_n = n;
     free(roots);
 }
+// A mod that ships a region folder the game doesn't have ("US/Layout/DoButton.arc" against the game's
+// "Layout/DoButton.arc") still means that file: try the region prefixes when the exact path is absent.
+// So does the game's name without its extension ("Sound/WZSound" for "Sound/WZSound.brsar"): the female voice mod's
+// readme says to rename its file "WZSound", which drops ".brsar" where Windows shows extensions.
 static bool mods_romfs_override(const char *path, char *out, size_t cap) {
     if (g_mod_n < 0) mods_scan();
+    static const char *const regions[] = {"US/", "EU/", "JP/"};
+    bool regional = !strncmp(path, "US/", 3) || !strncmp(path, "EU/", 3) || !strncmp(path, "JP/", 3);
+    const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
+    int stem = dot && (!slash || dot > slash) ? (int)(dot - path) : 0;
     for (int i = 0; i < g_mod_n; i++) {
         snprintf(out, cap, "%s/%s", g_mod_roots[i], path);
         struct stat sb;
         if (!stat(out, &sb) && S_ISREG(sb.st_mode)) return true;
+        if (stem) {
+            snprintf(out, cap, "%s/%.*s", g_mod_roots[i], stem, path);
+            if (!stat(out, &sb) && S_ISREG(sb.st_mode)) return true;
+        }
+        if (regional) continue;
+        for (int r = 0; r < 3; r++) {
+            snprintf(out, cap, "%s/%s%s", g_mod_roots[i], regions[r], path);
+            if (!stat(out, &sb) && S_ISREG(sb.st_mode)) return true;
+        }
     }
     return false;
 }

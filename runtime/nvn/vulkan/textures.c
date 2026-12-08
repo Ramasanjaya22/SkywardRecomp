@@ -527,30 +527,30 @@ static void destroy_image(TexBackend *b) {
     b->mem = VK_NULL_HANDLE;
 }
 
-// Recreate a texture's backing VkImage as RGBA8 (UNORM or sRGB) when a PNG texture pack replaces a compressed
-// (BCn) or non-RGBA8 guest texture. Preserves dimensions, mip levels, array layers, and lean_usage format list.
-static bool recreate_image_rgba8(TexBackend *b, bool srgb) {
-    VkFormat vf = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-    if (b->image && b->format == vf) return true;
+// Recreate a texture's backing VkImage at a pack image's size: RGBA8 (UNORM or sRGB) for a PNG pack, the guest's
+// block format for a DDS copied block for block. The image gets the pack's own dimensions and mip chain; array
+// layers, samples and lean_usage's format list stay as the guest image had them.
+static bool recreate_image_sized(TexBackend *b, VkFormat vf, uint32_t w, uint32_t h, uint32_t levels) {
+    if (b->image && b->format == vf && b->width == w && b->height == h && b->levels == levels) return true;
     VkImageType type = b->base_type == VK_IMAGE_VIEW_TYPE_1D || b->base_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY
                            ? VK_IMAGE_TYPE_1D
                            : b->base_type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkImageCreateFlags flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-    if (type == VK_IMAGE_TYPE_2D && b->layers >= 6 && b->width == b->height && b->samples == 1)
+    if (type == VK_IMAGE_TYPE_2D && b->layers >= 6 && w == h && b->samples == 1)
         flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     VkImageFormatListCreateInfo fl = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
     VkFormat view_fmt[2] = {vf, srgb_twin(vf)};
     uint8_t nview_fmt = 0;
     if (g_vk.lean_usage) {
-        nview_fmt = 2;
-        fl.viewFormatCount = 2;
-        fl.pViewFormats = view_fmt;
+        nview_fmt = view_fmt[1] != VK_FORMAT_UNDEFINED ? 2 : 1;
+        if (nview_fmt == 1) flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        else fl.viewFormatCount = 2, fl.pViewFormats = view_fmt;
     }
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = fl.viewFormatCount ? &fl : NULL,
                             .flags = flags, .imageType = type, .format = vf,
-                            .extent = {b->width, b->height, b->depth}, .mipLevels = b->levels, .arrayLayers = b->layers,
+                            .extent = {w, h, b->depth}, .mipLevels = levels, .arrayLayers = b->layers,
                             .samples = (VkSampleCountFlagBits)b->samples, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = usage, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
@@ -561,11 +561,23 @@ static bool recreate_image_rgba8(TexBackend *b, bool srgb) {
     b->image = img;
     b->mem = mem;
     b->format = vf;
+    b->width = w;
+    b->height = h;
+    b->levels = levels;
     b->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     b->nview_fmt = nview_fmt;
     if (nview_fmt) { b->view_fmt[0] = view_fmt[0]; b->view_fmt[1] = view_fmt[1]; }
     vk_image_init_layout(vk_upload_cmd(), b->image, b->aspect);
     return true;
+}
+
+// A dropped replacement goes back to the game texture's own image (guest dimensions and format) before the guest
+// data is uploaded again.
+static void restore_guest_image(NvnTexture *t, TexBackend *b) {
+    if (!b->pack_w && !b->pack_h && !b->pack_levels) return;
+    b->pack_w = b->pack_h = b->pack_levels = 0;
+    destroy_image(b);
+    create_image(t, b);
 }
 
 // Live game textures: an in-place reboot (vk_textures_reset) destroys them all.
@@ -626,6 +638,8 @@ void vk_textures_reset(void) {
     extern void vk_alias_reset(void);
     vk_alias_reset();
     while (g_nlive > 0) backend_texture_destroyed(g_live[g_nlive - 1]);
+    extern uint32_t vk_view_gen;
+    vk_view_gen++;
     vk_collect_dead();
     LOG("[vk] reboot: %d textures released\n", n);
 }
@@ -704,36 +718,86 @@ static void dump_hash_name(const char *name, uint64_t guest_hash, NvnTexture *t)
         return;
     }
 }
-// Kenji-NX identity (MIT): XXH3-128 of the fully linearized guest texture, all levels and layers.
-// A PNG pack entry is resampled to the guest's size, so the file's own dimensions (guest or an upscale) do not matter.
-static bool pack_use_png(NvnTexture *t, TexBackend *b, const char *path, const char *stem, const char *name,
-                         bool had_png) {
+// The global switch (texpack, LARECOMP_TEXPACK=0/1) and the PNG size cap the player chose (texpack_max, Full = 0).
+// Read at use time, so an env override needs no settings write; the pack scan is once per process, so a change takes
+// effect at the next launch.
+static bool texpack_gate_on(void) {
+    const char *e = getenv("LARECOMP_TEXPACK");
+    if (e && *e) return atoi(e) != 0;
+    return g_settings.texpack;
+}
+static uint32_t texpack_pack_cap(void) {
+    const char *e = getenv("LARECOMP_TEXPACK_MAX");
+    int n = e && *e ? atoi(e) : g_settings.texpack_max;
+    return n == 1024 || n == 2048 ? (uint32_t)n : 0;  // out of range: full
+}
+
+// The full mip chain of a size (level 0 down to 1x1).
+static uint32_t pack_full_levels(uint32_t w, uint32_t h) {
+    uint32_t sz = w > h ? w : h, n = 1;
+    while (sz > 1) { sz >>= 1; n++; }
+    return n;
+}
+
+// The pack file's own stem (no folder, no .png): per-mip files are named after it, not after the guest texture
+// (an upscaled pack names its files with the pack's dimensions, issue #21).
+static void pack_path_stem(char *out, size_t n, const char *path) {
+    const char *base = path;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
+    size_t len = strlen(base);
+    if (len > 4) len -= 4;  // ".png" (the pack scan only hands PNGs here)
+    if (len >= n) len = n - 1;
+    memcpy(out, base, len);
+    out[len] = 0;
+}
+
+// The chain a PNG pack provides: level 0 plus contiguous per-mip <stem>_<lv>x0.png files, else the full chain.
+static uint32_t pack_png_chain(const char *stem, uint32_t w, uint32_t h) {
+    uint32_t full = pack_full_levels(w, h);
+    char mname[300];
+    for (uint32_t lv = 1; lv < full; lv++) {
+        snprintf(mname, sizeof mname, "%s_%ux0.png", stem, (unsigned)lv);
+        if (!texpack_packs_find(mname)) return lv;
+    }
+    return full;
+}
+
+// A PNG pack uploads at the planned size: the pack's own level 0 (or the cap's), its own chain from per-mip files,
+// else level 0 resampled. A pack smaller than the guest is never downscaled: it uploads at the guest's size.
+static bool pack_use_png(NvnTexture *t, TexBackend *b, const char *path, const char *name) {
     VkFmt mf = fmt_of(t->format);
     TexPackPng *png = (TexPackPng *)calloc(1, sizeof *png);
     if (!png) return false;
-    // The filename's w/h are the guest dimensions; the image itself may match or be an upscale of them.
-    // Per-mip <stem>_<lv>x<layer>.png files are loaded when present; otherwise level 0 is resampled.
     if (!texpack_packs_png_load(path, png) || !png->rgba) {
         texpack_packs_png_free(png); free(png);
-        if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
+        restore_guest_image(t, b);
         return false;
     }
-    snprintf(png->stem, sizeof png->stem, "%s", stem);
+    pack_path_stem(png->stem, sizeof png->stem, path);
+    TexPackPlan plan;
     bool srgb = b->astc_bw ? b->astc_srgb : is_srgb_vk_format(mf.vf);
-    if (!recreate_image_rgba8(b, srgb)) {
+    VkFormat vf = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    if (!texpack_packs_plan_dimensions(t->layout.width, t->layout.height, t->layout.levels,
+                                       png->w, png->h, pack_png_chain(png->stem, png->w, png->h),
+                                       texpack_pack_cap(), &plan) ||
+        !recreate_image_sized(b, vf, plan.w, plan.h, plan.levels)) {
         texpack_packs_png_free(png); free(png);
+        restore_guest_image(t, b);
         return false;
     }
+    b->pack_w = plan.w;
+    b->pack_h = plan.h;
+    b->pack_levels = plan.levels;
     b->pack_png = png;
     texpack_packs_log_hit(name, path);
     return true;
 }
 
+// Kenji-NX identity (MIT): XXH3-128 of the fully linearized guest texture, all levels and layers.
 static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
     bool dump = dump_hash_enabled();
     if (b->pack_checked && b->pack_data_hash == guest_hash) return b->pack != NULL || b->pack_png != NULL;
-    if (!texpack_packs_enabled() && !dump) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
-    bool had_png = b->pack_png != NULL;
+    if (!(texpack_packs_enabled() && texpack_gate_on()) && !dump) { b->pack_checked = true; b->pack_data_hash = guest_hash; return false; }
     if (b->pack) { texpack_packs_dds_free((TexPackDds *)b->pack); free(b->pack); b->pack = NULL; }
     if (b->pack_png) { texpack_packs_png_free((TexPackPng *)b->pack_png); free(b->pack_png); b->pack_png = NULL; }
     b->pack_checked = true;
@@ -756,9 +820,9 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
 
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
-    uint32_t levels = t->layout.levels < b->levels ? t->layout.levels : b->levels;
+    uint32_t levels = t->layout.levels ? t->layout.levels : 1;  // the identity covers every guest level
     const FormatInfo *fi = t->layout.fmt;
-    if (!fi || !fi->bpb) return false;
+    if (!fi || !fi->bpb) { restore_guest_image(t, b); return false; }
     uint8_t bpb = fi->bpb;
     size_t total = 0;
     for (uint32_t layer = 0; layer < layers; layer++)
@@ -766,9 +830,9 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
             LevelLayout l = tegra_level(&t->layout, lv);
             total += (size_t)l.wb * l.hb * l.d * bpb;
         }
-    if (!total || total > (256u << 20)) return false;
+    if (!total || total > (256u << 20)) { restore_guest_image(t, b); return false; }
     uint8_t *buf = (uint8_t *)malloc(total);
-    if (!buf) return false;
+    if (!buf) { restore_guest_image(t, b); return false; }
     size_t off = 0;
     uint64_t layer_size = tegra_layer_size(&t->layout);
     bool linear = (t->flags & 0x10) != 0;
@@ -819,33 +883,92 @@ static bool pack_select(NvnTexture *t, TexBackend *b, uint64_t guest_hash) {
         if (path) is_png = true;
     }
     if (!path) {  // upscaled packs (issue #21) name their files with the pack's dimensions: same hash, any size.
-        // A DDS is uploaded block-for-block and still needs the guest's size and blocks (checked on load); a PNG resamples.
+        // A DDS is checked against the plan's multiple rule below; a PNG is resampled to its planned size.
         if (!b->astc_bw && bc) path = texpack_packs_find_hash(name, true);
         if (!path) { path = texpack_packs_find_hash(name, false); is_png = path != NULL; }
     }
     if (!path) {
-        if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
+        restore_guest_image(t, b);
         static int misses;
         if (misses++ < 3) fprintf(stderr, "[texpack] no pack for %s\n", name);
         return false;
     }
-    if (is_png) return pack_use_png(t, b, path, stem, name, had_png);
-    if (had_png && !b->astc_bw && b->format != mf.vf) { destroy_image(b); create_image(t, b); }
+    if (is_png) return pack_use_png(t, b, path, name);
+    // A DDS replaces the guest's blocks block for block: its size must be the guest's or an exact power-of-two
+    // multiple of it (the plan refuses 384 over 128), and it uploads its own chain at its own size.
     TexPackDds *p = (TexPackDds *)calloc(1, sizeof *p);
-    bool usable = p && texpack_packs_dds_load(path, p) && p->w == t->layout.width &&
-                  p->h == t->layout.height && p->bc == bc && p->bpb == bpb;
+    TexPackPlan plan;
+    bool usable = p && texpack_packs_dds_load(path, p) && p->bc == bc && p->bpb == bpb &&
+                  b->format == mf.vf &&  // (the guest image kept its block format; a fallback cannot take blocks)
+                  texpack_packs_plan_dimensions(t->layout.width, t->layout.height, t->layout.levels,
+                                                p->w, p->h, p->levels, 0, &plan) &&
+                  plan.w == p->w && plan.h == p->h &&  // (a smaller DDS cannot be block-upscaled)
+                  recreate_image_sized(b, mf.vf, plan.w, plan.h, plan.levels);
     if (usable) {
         b->pack = p;
+        b->pack_w = plan.w;
+        b->pack_h = plan.h;
+        b->pack_levels = plan.levels;
         texpack_packs_log_hit(name, path);
         return true;
     }
     if (p) { texpack_packs_dds_free(p); free(p); }
-    // A DDS replaces the guest's blocks in place, so an upscaled one cannot be used; a PNG of the same texture can.
+    // A DDS that cannot replace the guest's blocks may still have a PNG of the same texture.
     const char *png_path = texpack_packs_find_hash(name, false);
-    if (png_path) return pack_use_png(t, b, png_path, stem, name, had_png);
+    if (png_path) return pack_use_png(t, b, png_path, name);
     static bool told;
     if (!told) { told = true; fprintf(stderr, "[texpack] %s: format/size mismatch, using game texture\n", name); }
+    restore_guest_image(t, b);
     return false;
+}
+
+// A PNG pack uploads at the planned size (level 0's dimensions and mip chain), not at the guest's size: level 0 is
+// the pack file (resampled only when the cap shrank it), each further level its per-mip file, else level 0.
+static void upload_pack_png(TexBackend *b, VkCommandBuffer cb, uint32_t layers) {
+    const TexPackPng *base = (const TexPackPng *)b->pack_png;
+    for (uint32_t layer = 0; layer < layers; layer++) {
+        for (uint32_t lv = 0; lv < b->pack_levels; lv++) {
+            uint32_t lw = level_w(b, lv), lh = level_h(b, lv);
+            TexPackPng mip_png;
+            bool has_mip = false;
+            if ((lv > 0 || layer > 0) && base->stem[0]) {
+                char mname[300];
+                snprintf(mname, sizeof mname, "%s_%ux%u.png", base->stem, (unsigned)lv, (unsigned)layer);
+                const char *mpath = texpack_packs_find(mname);
+                if (mpath && texpack_packs_png_load(mpath, &mip_png) && mip_png.rgba) has_mip = true;
+            }
+            const uint8_t *px = texpack_packs_png_sample(has_mip ? &mip_png : base, lw, lh);
+            if (px) {
+                VkSpan s = vk_transient((uint64_t)lw * lh * 4, 16);
+                memcpy(s.ptr, px, (size_t)lw * lh * 4);
+                VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = lw, .bufferImageHeight = lh,
+                                        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
+                                        .imageExtent = {lw, lh, 1}};
+                vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
+                rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+            }
+            if (has_mip) texpack_packs_png_free(&mip_png);
+        }
+    }
+}
+
+// A DDS pack replaces the guest's blocks: its own chain goes to the image block for block at the pack's size.
+static void upload_pack_dds(TexBackend *b, VkCommandBuffer cb, uint32_t layers) {
+    TexPackDds *p = (TexPackDds *)b->pack;
+    for (uint32_t layer = 0; layer < layers; layer++) {
+        for (uint32_t lv = 0; lv < b->pack_levels; lv++) {
+            const uint8_t *pd; size_t pb; uint32_t pw, ph;
+            if (!texpack_packs_dds_level(p, lv, &pd, &pb, &pw, &ph)) continue;
+            VkSpan s = vk_transient(pb, 16);
+            memcpy(s.ptr, pd, pb);
+            VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = ((pw + 3) / 4) * 4,
+                                    .bufferImageHeight = ((ph + 3) / 4) * 4,
+                                    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
+                                    .imageExtent = {pw, ph, 1}};
+            vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
+            rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+        }
+    }
 }
 
 static void upload_texture(NvnTexture *t, TexBackend *b) {
@@ -915,37 +1038,14 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
+    if (b->pack_png && b->pack_w && b->pack_h) { upload_pack_png(b, cb, layers); return; }
+    if (b->pack && b->pack_w && b->pack_h) { upload_pack_dds(b, cb, layers); return; }
     uint64_t layer_size = tegra_layer_size(&t->layout);
     bool linear = (t->flags & 0x10) != 0;
     uint32_t levels = t->layout.levels < b->levels ? t->layout.levels : b->levels;
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
-            if (b->pack_png) {  // PNG texture pack (replaces ASTC, BCn, or uncompressed colour texture as RGBA8)
-                const TexPackPng *base = (const TexPackPng *)b->pack_png;
-                TexPackPng mip_png;
-                bool has_mip = false;
-                if ((lv > 0 || layer > 0) && base->stem[0]) {
-                    char mname[280];
-                    snprintf(mname, sizeof mname, "%s_%ux%u.png", base->stem, (unsigned)lv, (unsigned)layer);
-                    const char *mpath = texpack_packs_find(mname);
-                    if (mpath && texpack_packs_png_load(mpath, &mip_png) && mip_png.rgba) has_mip = true;
-                }
-                const uint8_t *px = texpack_packs_png_sample(has_mip ? &mip_png : base, l.w, l.h);
-                if (px) {
-                    VkSpan s = vk_transient((uint64_t)l.w * l.h * 4, 16);
-                    memcpy(s.ptr, px, (size_t)l.w * l.h * 4);
-                    VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
-                                            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
-                                            .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv),
-                                                            l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
-                    vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
-                    rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
-                    if (has_mip) texpack_packs_png_free(&mip_png);
-                    continue;
-                }
-                if (has_mip) texpack_packs_png_free(&mip_png);
-            }
             if (b->astc_bw) {  // blocks -> linear block rows -> RGBA8 texels
                 const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
                 uint8_t *blocks = malloc((uint64_t)l.wb * l.hb * 16);
@@ -973,15 +1073,6 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 for (uint32_t y = 0; y < l.hb; y++) memcpy(lin + (uint64_t)y * row, src + (uint64_t)y * t->stride, row);
             } else {
                 tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
-            }
-            if (b->pack && !expand) {
-                const uint8_t *pd; size_t pb; uint32_t pw, ph;
-                if (texpack_packs_dds_level((TexPackDds *)b->pack, lv, &pd, &pb, &pw, &ph) && pb == sz) {
-                    memcpy(lin, pd, pb);
-                } else if (lv == 0) {
-                    static bool told;
-                    if (!told) { told = true; fprintf(stderr, "[texpack] mip missing or size mismatch, using game texture\n"); }
-                }
             }
             if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, lin, l.w, l.h, row);
             if (expand) {  // RGB8 -> RGBA8
@@ -1105,6 +1196,7 @@ static ViewEnt view_tab[VIEW_TAB];
 void vk_views_forget(TexBackend *b) { views_forget(b); }
 uint32_t vk_view_gen;  // bumped whenever a cached view may be destroyed (exec.c's per-frame texture memo)
 static void views_forget(TexBackend *b) {
+    extern uint32_t vk_view_gen;
     vk_view_gen++;
     for (int i = 0; i < VIEW_TAB; i++)
         if (view_tab[i].b == b) { defer((Dead){.view = view_tab[i].view}); view_tab[i].b = NULL; view_tab[i].view = VK_NULL_HANDLE; }

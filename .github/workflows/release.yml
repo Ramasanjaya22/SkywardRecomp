@@ -108,7 +108,7 @@ jobs:
           path: ~/Library/Caches/pip
           key: pip-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
       - name: Generator helpers
-        run: make gen-helper
+        run: make gen-helper extract-helper
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       - name: App and disk image
@@ -325,6 +325,8 @@ jobs:
           cd dist
           ls -la
           [ "$(ls | wc -l)" = 4 ] || { echo "::error::expected 4 files"; exit 1; }
+          sha256sum * > SHA256SUMS  # (checksums of the four files, as release-auto.yml writes them)
+          cat SHA256SUMS
           if [ "$EVENT" = release ]; then  # (published on GitHub: attach the files, the notes get the sha256 table)
             gh release view "$TAG" --json body -q .body | grep -v '^> The download files are being built' > ../body.md || true
             { cat ../body.md; echo; echo "| File | sha256 |"; echo "|---|---|"

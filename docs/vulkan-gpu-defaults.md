@@ -22,6 +22,7 @@ Vendor IDs: 0x13B5 Arm (Mali), 0x5143 Qualcomm (Adreno), 0x8086 Intel, 0x1002 AM
 | Guest heap imported in chunks as the game binds them (not pinned whole) | Windows, any GPU | RX 9060 XT (4.1 GB working set at the title screen down to 1.3-1.4 GB, same fps) | ba9327d0 | `LARECOMP_VK_GMEM_LAZY` |
 | Anti-Lag 2 (cut the render queue before present) | AMD (0x1002), with `VK_AMD_anti_lag` | AMD Vulkan driver | roadmap §4 | `LARECOMP_VK_ANTILAG` |
 | AMD FSR 3.1 / 4 temporal upscaler (opt-in in the Video tab; needs AMD's DLLs) | any GPU AMD lists an upscaler for | RX 9060 XT (in-game check pending) | SKY-26 | `LARECOMP_VK_FSR` (`=0` hides the row), `LARECOMP_VK_FSR_DIR` |
+| First-run / "Quality preset" High: FSR Native AA (FSR 4 on RDNA 4), 120 fps target, frame generation Auto | High tier (video memory) with an FSR or DLSS engine available | RX 9060 XT at 4K (check pending, see the 2026-12-07 plan) | | `LARECOMP_VK_FSR=0` (no FSR engine; a card with DLSS still gets the preset through DLSS), or change the three rows in Video |
 
 Notes:
 

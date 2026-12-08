@@ -706,12 +706,56 @@ static bool draw_text(float *cv, const char *text) {
     return true;
 }
 
+// A key name inside its keycap (kPromptKeySquare for 1-3 characters, kPromptKeyWide for longer names): the text at 60%
+// of the cap's inner height, centred, at most 80% of the inner width. The inner box is found from the centre row and
+// column: the cap's outline is the first covered pixel outwards from the centre.
+static bool draw_keycap(float *cv, const char *key) {
+    const unsigned char *cap = strlen(key) <= 3 ? kPromptKeySquare : kPromptKeyWide;
+    int c = CV / 2, ix0 = c, ix1 = c, iy0 = c, iy1 = c;
+    while (ix0 > 0 && cap[c * CV + ix0] <= 127) ix0--;
+    while (ix1 < CV - 1 && cap[c * CV + ix1] <= 127) ix1++;
+    while (iy0 > 0 && cap[iy0 * CV + c] <= 127) iy0--;
+    while (iy1 < CV - 1 && cap[iy1 * CV + c] <= 127) iy1++;
+    if (ix0 <= 0 || ix1 >= CV - 1 || iy0 <= 0 || iy1 >= CV - 1 || ix1 - ix0 < 4 || iy1 - iy0 < 4) return false;
+    float *tx = calloc((size_t)CV * CV, sizeof(float));
+    if (!tx) return false;
+    bool ok = draw_text(tx, key);
+    int x0 = CV, y0 = CV, x1 = -1, y1 = -1;
+    for (int i = 0; ok && i < CV * CV; i++)
+        if (tx[i] > 0.02f) {
+            int x = i % CV, y = i / CV;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    if (!ok || x1 < 0) { free(tx); return false; }
+    float bw = (float)(ix1 - ix0 - 1), bh = (float)(iy1 - iy0 - 1);
+    float k = fminf(0.60f * bh / (float)(y1 - y0 + 1), 0.80f * bw / (float)(x1 - x0 + 1));  // canvas px per text px
+    float mx = (ix0 + ix1) / 2.0f, my = (iy0 + iy1) / 2.0f;
+    float tcx = (x0 + x1 + 1) / 2.0f, tcy = (y0 + y1 + 1) / 2.0f;
+    for (int i = 0; i < CV * CV; i++) cv[i] = cap[i] / 255.0f;
+    for (int y = iy0 + 1; y < iy1; y++)
+        for (int x = ix0 + 1; x < ix1; x++) {
+            int sx = (int)floorf(tcx + (x + 0.5f - mx) / k), sy = (int)floorf(tcy + (y + 0.5f - my) / k);
+            if (sx < 0 || sy < 0 || sx >= CV || sy >= CV) continue;
+            if (tx[sy * CV + sx] > cv[y * CV + x]) cv[y * CV + x] = tx[sy * CV + sx];
+        }
+    free(tx);
+    return true;
+}
+
 // The new label `role` (R_* / L_*, canvas coverage), or `key` (the key's name, as text) while the keyboard / mouse is
-// the last input, or `icon` (PROMPT_MOUSE_*: a mouse button's picture). symbol = true: a square pictogram (fitted by
-// its size, not cap height). Stick glyphs change only for an icon.
+// the last input (inside its keycap when `keycap`), or `icon` (PROMPT_MOUSE_*: a mouse button's picture). symbol = true:
+// a square pictogram (fitted by its size, not cap height). Stick glyphs change only for an icon.
 _Static_assert(sizeof kPromptIconLmb == CV * CV, "prompt icon size");
-static bool draw_label(int role, int style, const char *key, int icon, float *cv, bool *symbol) {
+static bool draw_label(int role, int style, const char *key, bool keycap, int icon, float *cv, bool *symbol) {
     memset(cv, 0, sizeof(float) * CV * CV);
+    if (key && keycap) {
+        *symbol = true;
+        if (draw_keycap(cv, key)) return true;
+        memset(cv, 0, sizeof(float) * CV * CV);
+    }
     if (key) {
         *symbol = false;
         return draw_text(cv, key);
@@ -882,7 +926,11 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
         for (int k = 0; k < 4; k++) lab[k] /= nl;
         bool symbol;
         int icon = mouse_icon(role);
-        if (!draw_label(prompt_label(role), style, key_text(role), icon, cv, &symbol)) goto done;
+        const char *key = key_text(role);
+        // a key shows inside its keycap when the cap's text would be at least 9 px tall (else plain text, as before)
+        float kw = (float)(sx1 - sx0 + 1), kh = (float)(sy1 - sy0 + 1);
+        bool keycap = key && (strlen(key) <= 3 ? fminf(kw, kh) * 0.62f : kw * 0.75f) * 0.60f >= 9.0f;
+        if (!draw_label(prompt_label(role), style, key, keycap, icon, cv, &symbol)) goto done;
         // paint the old label (and its anti-aliased fringe) over with the body colour
         for (int i = 0; i < n; i++) {
             int x = i % w, y = i / w, near = 0, in = S[i];
@@ -896,7 +944,7 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
                     int xx = x + dx, yy = y + dy;
                     in = xx >= 0 && yy >= 0 && xx < w && yy < h && S[yy * w + xx];
                 }
-            if (near && in) for (int k = 0; k < 4; k++) px[i * 4 + k] = (uint8_t)lroundf(body[k]);
+            if ((near || keycap) && in) for (int k = 0; k < 4; k++) px[i * 4 + k] = (uint8_t)lroundf(body[k]);  // (a keycap: the whole old art goes)
         }
         // fit the new label: text at the old label's height (narrower than the shape), symbols by the old label's size
         int cx0 = CV, cy0 = CV, cx1 = -1, cy1 = -1;
@@ -917,6 +965,7 @@ static void relabel(uint8_t *img, int W, int x0, int y0, int w, int h, int ach, 
             if (role == R_PLUS || role == R_MINUS) s = lw;  // ("-" has almost no height)
             s = fminf(s, fminf(iw, ih) * 0.62f);
             if (icon != PROMPT_MOUSE_NONE) s = fminf(iw, ih) * 0.80f;  // (a mouse is taller than wide: by the shape's size)
+            if (keycap) s = strlen(key) <= 3 ? fminf(iw, ih) * 0.62f : iw * 0.75f;  // (a keycap: square, or wide by its width; the controller symbols' size)
             th = s * ch / fmaxf(cw, ch);
             tcx = (sx0 + sx1 + 1) / 2.0f, tcy = (sy0 + sy1 + 1) / 2.0f;
         } else {

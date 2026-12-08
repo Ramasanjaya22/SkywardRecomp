@@ -255,6 +255,22 @@ int main(int argc, char **argv) {
         CHECK(strstr(text, "no game data"), "F: package without data:\n%s", text);
     }
 
+    // X: decrypted packages (.dnsp) and cartridge images (.dxci) are packages too (issue #36), found like a .nsp / .xci
+    path_of(p, sizeof p, "X_dnsp", "game.dnsp"); pfs0(p, BASE, 4, 0);
+    path_of(p, sizeof p, "X_dnsp", ""); find(p, &g);
+    CHECK(ends_with(g.nsp, "/X_dnsp/game.dnsp"), "X: picked '%s'", g.nsp);
+    path_of(p, sizeof p, "X_dxci", "game.dxci"); xci(p, 0);
+    path_of(p, sizeof p, "X_dxci", ""); find(p, &g);
+    CHECK(ends_with(g.nsp, "/X_dxci/game.dxci"), "X2: picked '%s'", g.nsp);
+
+    // K: which packages need prod.keys: a decrypted .dnsp / .dxci doesn't (issue #36)
+    CHECK(!game_package_needs_keys("Zelda [01002DA013484000][v0].dnsp"), "K: a .dnsp needs no keys");
+    CHECK(!game_package_needs_keys("/games/Zelda.dxci"), "K: a .dxci needs no keys");
+    CHECK(!game_package_needs_keys("ZELDA.DNSP") && !game_package_needs_keys("Zelda.DxCi"), "K: the extension's case doesn't matter");
+    CHECK(game_package_needs_keys("Zelda [01002DA013484000][v0].nsp") && game_package_needs_keys("/games/Zelda.xci"), "K: a .nsp / .xci still needs keys");
+    CHECK(game_package_needs_keys("Zelda.nsz") && game_package_needs_keys("Zelda.nca") && game_package_needs_keys("Zelda") && game_package_needs_keys("Zelda.dnsp.bak"),
+          "K: other or no extension is treated as encrypted (the safe default)");
+
     // G: empty folder, and a folder of unrelated files only
     path_of(p, sizeof p, "G_empty", ""); mkdirs(p); find(p, &g);
     CHECK(!g.nsp[0] && !g.exefs[0] && !g.romfs[0] && !g.unusable, "G: empty folder finds nothing");

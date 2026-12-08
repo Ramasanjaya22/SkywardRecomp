@@ -187,10 +187,14 @@ jobs:
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       # (make dist: the exe holds no game code, no GPL codec libraries)
-      # NVIDIA DLSS / DLAA (x86-64 only: NVIDIA ships no ARM64 build): the pinned SDK, sha256-checked; make dist ships
-      # its runtime, nvngx_dlss.dll, next to the exe with NVIDIA's license (redistribution allowed by the owner's agreement)
+      # NVIDIA DLSS / DLAA and DLSS Frame Generation (x86-64 only: NVIDIA ships no ARM64 build): the pinned SDK,
+      # sha256-checked; make dist ships its runtimes, nvngx_dlss.dll and nvngx_dlssg.dll, next to the exe with NVIDIA's
+      # license (redistribution allowed by the owner's agreement)
       - name: NVIDIA DLSS SDK
-        run: tools/fetch_ngx.sh build/ngx-sdk && echo "LARECOMP_NGX_SDK=$(cygpath -m build/ngx-sdk)" >> "$GITHUB_ENV"
+        run: |
+          tools/fetch_ngx.sh build/ngx-sdk
+          test -f build/ngx-sdk/nvngx_dlssg.dll  # (DLSS Frame Generation's runtime: the release asserts it in the zip)
+          echo "LARECOMP_NGX_SDK=$(cygpath -m build/ngx-sdk)" >> "$GITHUB_ENV"
       # AMD FSR 3.1 / 4 (x64 only): the pinned FidelityFX SDK DLLs, sha256-checked, into build/; make dist ships them
       - name: AMD FSR DLLs
         run: tools/fetch_fsr.sh
@@ -205,6 +209,8 @@ jobs:
           # (RecompLauncher's setup, next to the exe: README "How to play")
           [ -f "$D/recomplauncher.json" ] || { echo "::error::no recomplauncher.json in the zip"; exit 1; }
           [ -f "$D/nvngx_dlss.dll" ] || { echo "::error::no nvngx_dlss.dll (DLSS) in the zip"; exit 1; }
+          [ -f "$D/nvngx_dlssg.dll" ] || { echo "::error::no nvngx_dlssg.dll (DLSS Frame Generation) in the zip"; exit 1; }
+          [ -f "$D/NVIDIA-DLSS-LICENSE.txt" ] || { echo "::error::no NVIDIA-DLSS-LICENSE.txt (DLSS and DLSS-G runtimes) in the zip"; exit 1; }
           [ -f "$D/amd_fidelityfx_upscaler_vk.dll" ] || { echo "::error::no amd_fidelityfx_upscaler_vk.dll (FSR) in the zip"; exit 1; }
           ls -la build/dist
       # the zip itself, unpacked: its generator starts, its compiler builds the game code entry
@@ -366,6 +372,10 @@ jobs:
           [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
           [ "${{ matrix.arch }}" != x86_64 ] || ls "$A"/usr/bin/libnvidia-ngx-dlss.so.* >/dev/null ||
             { echo "::error::no libnvidia-ngx-dlss.so (DLSS) in the AppImage"; exit 1; }
+          [ "${{ matrix.arch }}" != x86_64 ] || ls "$A"/usr/bin/libnvidia-ngx-dlssg.so.* >/dev/null ||
+            { echo "::error::no libnvidia-ngx-dlssg.so (DLSS Frame Generation) in the AppImage"; exit 1; }
+          [ "${{ matrix.arch }}" != x86_64 ] || [ -f "$A/usr/bin/NVIDIA-DLSS-LICENSE.txt" ] ||
+            { echo "::error::no NVIDIA-DLSS-LICENSE.txt (DLSS and DLSS-G runtimes) in the AppImage"; exit 1; }
           find "$A" -type f \( -perm /111 -o -name '*.so*' \) | while read -r f; do
             if readelf -Ws --wide "$f" 2>/dev/null | grep ' f_70' >/dev/null; then echo "::error::game code in $f"; exit 1; fi
           done
@@ -422,7 +432,7 @@ jobs:
           path: ~/Library/Caches/pip
           key: pip-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
       - name: Generator helpers
-        run: make gen-helper
+        run: make gen-helper extract-helper
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       - name: App and disk image
