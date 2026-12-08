@@ -42,7 +42,10 @@ git -C "$SRC" fetch -q --depth 1 origin "$FSR4UP_COMMIT"
 git -C "$SRC" checkout -q FETCH_HEAD
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$FSR4UP_COMMIT" ] || { echo "fsr4up-vk: fetched $(git -C "$SRC" rev-parse HEAD), wanted $FSR4UP_COMMIT"; exit 1; }
 
-# the Vulkan headers at their pinned commit; CMake finds them first through CMAKE_PREFIX_PATH (checked after the build)
+# the Vulkan headers at their pinned commit. fsr4up-vk's CMake finds them (CMAKE_PREFIX_PATH) but never hands them to the
+# compiler, so a host's older /usr/include would win (the CI runner's did: no VK_EXT_shader_float8, 2026-12-08). They go on
+# the compiler's own include path instead, ahead of the system directories for g++ and clang++, and a trial compile below
+# shows which file it reads.
 rm -rf "$HDR"
 mkdir -p "$HDR"
 git -C "$HDR" init -q
@@ -50,6 +53,12 @@ git -C "$HDR" remote add origin "$VULKAN_HEADERS_REPO"
 git -C "$HDR" fetch -q --depth 1 origin "$VULKAN_HEADERS_COMMIT"
 git -C "$HDR" checkout -q FETCH_HEAD
 [ "$(git -C "$HDR" rev-parse HEAD)" = "$VULKAN_HEADERS_COMMIT" ] || { echo "Vulkan-Headers: fetched $(git -C "$HDR" rev-parse HEAD), wanted $VULKAN_HEADERS_COMMIT"; exit 1; }
+export CPLUS_INCLUDE_PATH="$PWD/$HDR/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
+probe=$(printf '%s\n' '#include <vulkan/vulkan_core.h>' '#ifndef VK_EXT_SHADER_FLOAT8_EXTENSION_NAME' '#error old Vulkan headers' '#endif' |
+        ${CXX:-c++} -std=c++20 -x c++ -fsyntax-only -H - 2>&1) ||
+    { echo "the compiler does not see the pinned Vulkan headers (no VK_EXT_shader_float8): $probe"; exit 1; }
+printf '%s\n' "$probe" | grep -q "^\.* $PWD/$HDR/include/vulkan/vulkan_core\.h\$" ||
+    { echo "the compiler read other Vulkan headers than $HDR: $(printf '%s\n' "$probe" | grep -m1 'vulkan_core\.h')"; exit 1; }
 
 # its own build: extracts AMD's shaders and data from the DLL (read as data, never run) and links the library
 ( cd "$SRC" && CMAKE_PREFIX_PATH="$OLDPWD/$HDR${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" tools/build/linux.sh "$OLDPWD/$DLL" )
