@@ -19,6 +19,14 @@ GA_ADDR(SS_RUN_SPEED_SITE,                0x7000a7346c)
 GA_ADDR(SS_BEETLE_TIME_SITE,              0x7000279ce4)
 GA_ADDR(SS_HIT_RANGE_SITE,                0x7000ace138)
 GA_ADDR(SS_GAME_SPEED_SITE,               0x700104a4e8)
-// SS: the actor notify walk's listener load (ldp x0, x1, [x21, #0x10]); its loop body is patched in
-// tools/patches.py (issue #56: a null listener entry crashed the walk on the entering-Bazaar scene change)
-GA_ADDR(NOTIFY_NULL_LISTENER_SITE,        0x7000b11448)
+// SS: the five walks of an actor's sound list (dAcBase_c::mSoundList): each walk's `csel node, sentinel, head, eq`;
+// it and the walk's next load are patched in tools/patches.py (issues #56 #62 #69: a node linked on into a dead
+// actor's list crashed the walks on the entering-Bazaar scene change). 1-3: postExecute's calc, 4-5: preDelete's.
+GA_ADDR(SOUND_LIST_WALK_1,                0x7000b1143c)
+GA_ADDR(SOUND_LIST_WALK_2,                0x7000ddc75c)
+GA_ADDR(SOUND_LIST_WALK_3,                0x7000ec66cc)
+GA_ADDR(SOUND_LIST_WALK_4,                0x7000ec6378)
+GA_ADDR(SOUND_LIST_WALK_5,                0x7000ec63dc)
+// SS: the NPC's SoundInfo::initSource loading the node's actor just before it appends the node (`ldr x10, [x19, #0x430]`):
+// reports a node that is already linked (issue #69: who linked the fortune teller's node into a second list)
+GA_ADDR(NPC_SOUND_INFO_APPEND_SITE,       0x700050d168)

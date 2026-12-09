@@ -175,6 +175,8 @@ jobs:
           build/test-simd-rounding
       - name: Game address table tests
         run: python3 tools/test_game_addresses.py
+      - name: Actor sound list walk tests
+        run: python3 tools/test_sound_list.py
       - name: Update (1.0.1) RomFS merge tests
         run: |
           python3 -m venv build/ci-venv
@@ -343,6 +345,8 @@ jobs:
           build/test-active-pad
       - name: Game address table tests
         run: python3 tools/test_game_addresses.py
+      - name: Actor sound list walk tests
+        run: python3 tools/test_sound_list.py
       - name: Update (1.0.1) RomFS merge tests
         run: |
           python3 -m venv build/ci-venv

@@ -229,14 +229,6 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
     return s ? s : plat_symbol(pc, offset);
 }
 
-// Issue #56: patches.py skips a null listener in the actor notify walk instead of faulting on its vtable load
-// (the walk reached a zeroed entry on the scene change into the Bazaar). Log the first few skips so a rerun
-// shows the walk hit one rather than silently passing; the count also bounds how often the entry was null.
-void rt_skip_null_listener(void) {
-    static int n;
-    if (n++ < 20) fprintf(stderr, "[notify] null listener skipped (issue #56)\n");
-}
-
 // For the crash log: a register that holds a pointer into writable guest memory is printed with the first 12 words it
 // points to. For a C++ object the first is its vtable pointer, which names the class (issue #56: a null deref in a
 // base-class method shared by 500 vtables could not be traced to a class from the registers alone). Twelve words reach

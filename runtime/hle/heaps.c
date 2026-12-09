@@ -41,7 +41,7 @@ static void fail_once(const char *what, uint64_t lr, uint64_t size) {
 // Unit heaps are fixed pools (e.g. 256 x 0x50-byte objects per loaded area: bushsanity's extra actors ran out at
 // ~450 actors around Link). Every unit heap gets UNIT_SCALE times the units in a buffer of ours (the game's own
 // buffer stays unused); freed again in DestroyUnitHeap. LARECOMP_UNIT_HEAP_SCALE overrides (1 = the game's sizes).
-typedef struct { uint64_t head; void *mem; } UnitBuf;
+typedef struct { uint64_t head; void *mem; uint64_t size; } UnitBuf;
 static UnitBuf g_unit[256];
 static pthread_mutex_t g_unit_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -89,13 +89,27 @@ HLE_FUNC("_ZN2nn4lmem14CreateUnitHeapEPvmmiiPNS0_6detail8HeapHeadE", heap_create
     if (mem) {
         pthread_mutex_lock(&g_unit_lock);
         for (int i = 0; i < 256; i++)
-            if (!g_unit[i].mem) { g_unit[i].head = c->x[0] ? c->x[0] : head; g_unit[i].mem = mem; break; }
+            if (!g_unit[i].mem) { g_unit[i].head = c->x[0] ? c->x[0] : head; g_unit[i].mem = mem; g_unit[i].size = size * (uint64_t)k; break; }
         pthread_mutex_unlock(&g_unit_lock);
     }
     if (ENV("LARECOMP_LOG_HEAPS"))
         LOG("[heaps] unit heap %#llx bytes, unit %#llx (%llu units, x%d) from lr %llx -> %llx\n", (unsigned long long)size,
             (unsigned long long)unit, unit ? (unsigned long long)(size / unit) : 0ull, mem ? k : 1, (unsigned long long)lr,
             (unsigned long long)c->x[0]);
+}
+
+// Is [p, p + len) inside one of our unit heap buffers? They are host memory the game uses as its own, outside the
+// kernel's regions (runtime/hle/sound_list.c: a pooled object's SoundInfo is a node like any other).
+int rt_unit_heap_contains(uint64_t p, uint64_t len) {
+    int found = 0;
+    pthread_mutex_lock(&g_unit_lock);
+    for (int i = 0; i < 256 && !found; i++)
+        if (g_unit[i].mem) {
+            uint64_t a = (uint64_t)(uintptr_t)g_unit[i].mem;
+            found = p >= a && p + len <= a + g_unit[i].size;
+        }
+    pthread_mutex_unlock(&g_unit_lock);
+    return found;
 }
 
 HLE_FUNC("_ZN2nn4lmem15DestroyUnitHeapEPNS0_6detail8HeapHeadE", heap_destroy_unit) {

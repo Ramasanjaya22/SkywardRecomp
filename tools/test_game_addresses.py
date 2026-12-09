@@ -40,8 +40,8 @@ SS_NAMES = {'FRAME_CTRL_INTERVAL_SITE', 'FRAME_TIMESTEP', 'G3D_CULL_ASPECT_SITE'
             'SS_HIT_RANGE_SITE', 'SS_GAME_SPEED_SITE',
             'SS_RAM_HEARTS_CUR', 'SS_RAM_HEARTS_MAX', 'SS_RAM_RUPEES', 'SS_RAM_TYCOON_WALLET',
             'SS_RAM_STAMINA', 'SS_RAM_SHIELD_SLOT', 'SS_RAM_LOFTWING_A', 'SS_RAM_LOFTWING_B', 'SS_RAM_MOONJUMP_Y',
-            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C', 'NOTIFY_NULL_LISTENER_SITE',
-            'GAME_SCENE_PTR'}  # the names of the table: each has a verified SS value; a name is added with its feature
+            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C', 'SOUND_LIST_WALK_1', 'SOUND_LIST_WALK_2',
+            'SOUND_LIST_WALK_3', 'SOUND_LIST_WALK_4', 'SOUND_LIST_WALK_5', 'NPC_SOUND_INFO_APPEND_SITE', 'GAME_SCENE_PTR'}  # the names of the table: each has a verified SS value; a name is added with its feature
 assert list(VERSIONS)[0] == 'v1_0_0'
 tables = {}
 for key in VERSIONS:
@@ -82,14 +82,53 @@ patch_values, runtime_values = tables['v1_0_0']
 frame_ctrl = patch_values['FRAME_CTRL_INTERVAL_SITE']  # (SS's own: the frame rate setting's two sites, nothing of LA's)
 g3d_cull = patch_values['G3D_CULL_ASPECT_SITE']  # (and the culling frustum's aspect, ultrawide)
 actor_cull = patch_values['ACTOR_CULL_ASPECT_SITE']  # (and the camera's own culling frustum, ultrawide)
-notify = patch_values['NOTIFY_NULL_LISTENER_SITE']  # (and the actor notify walk's loop body, issue #56)
-assert frame_ctrl and g3d_cull and actor_cull and notify and not patches.HOOKS and \
+walks = [(patch_values[f'SOUND_LIST_WALK_{k}'], node, sent, nxt)  # (and the five sound list walks, issues #56 #62 #69)
+         for k, (node, sent, nxt) in enumerate(((21, 20, 0x1c), (21, 20, 0x1c), (22, 21, 0x1c), (22, 20, 0x20),
+                                                (21, 20, 0x30)), 1)]
+assert [w[1:] for w in walks] == [w[1:] for w in patches.SOUND_LIST_WALKS]
+assert frame_ctrl and g3d_cull and actor_cull and all(w[0] for w in walks) and not patches.HOOKS and \
     set(patches.PATCHES) == {frame_ctrl, frame_ctrl + 0x64, frame_ctrl + 0x88, g3d_cull, actor_cull,
-                             notify, notify + 4, notify + 8, notify + 12, notify + 16,
+                             *(w[0] for w in walks), *(w[0] + w[3] for w in walks), patch_values['NPC_SOUND_INFO_APPEND_SITE'],
                              patch_values['SS_INVINCIBLE_SITE'], patch_values['SS_MOVE_SPEED_SITE'],
                              patch_values['SS_RUN_SPEED_SITE'], patch_values['SS_BEETLE_TIME_SITE'],
                              patch_values['SS_HIT_RANGE_SITE'], patch_values['SS_GAME_SPEED_SITE']}, \
-    'SS patches only its frame controller, culling aspects, the notify walk and cheat sites (tools/patches.py clears LA\'s patches and hooks)'
+    'SS patches only its frame controller, culling aspects, the sound list walks and cheat sites (tools/patches.py clears LA\'s patches and hooks)'
+# the sound list walk patches: each checks its own registers (the head select's node and sentinel, the next load's
+# node, the cmp after it) and hands them to runtime/hle/sound_list.c; another walk's registers are refused
+for _site, _node, _sent, _nxt in walks:
+    _img = bytearray(_nxt + 8)
+    struct.pack_into('<I', _img, 0, 0x9a800000 | 8 << 16 | _sent << 5 | _node)  # csel node, sent, x8, eq
+    struct.pack_into('<II', _img, _nxt, 0xf9401400 | _node << 5 | _node, 0xeb00001f | _sent << 16 | _node << 5)
+    _gen = SimpleNamespace(nso=SimpleNamespace(image=_img), base=_site)
+    _first, _next = patches.PATCHES[_site](_gen, _site), patches.PATCHES[_site + _nxt](_gen, _site + _nxt)
+    assert f'c->x[{_node}] = rt_sound_list_first(c->x[8], c->x[{_sent}])' in _first, _first
+    assert f'c->x[{_node}] = rt_sound_list_next(c->x[{_node}], c->x[{_sent}])' in _next, _next
+    _other = 21 if _node == 22 else 22
+    for _off, _bad in ((0, 0x9a800000 | 8 << 16 | _sent << 5 | _other), (_nxt, 0xf9401400 | _other << 5 | _other)):
+        _keep = _img[_off:_off + 4]
+        struct.pack_into('<I', _img, _off, _bad)
+        try:
+            patches.PATCHES[_site + _off](_gen, _site + _off)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError('a sound list walk patch accepted another register')
+        _img[_off:_off + 4] = _keep
+# the NPC initSource append check: checks its load and initSource's frame (lr at sp+0x18), loads x10 as the game did
+_site = patch_values['NPC_SOUND_INFO_APPEND_SITE']
+_img = bytearray(0x28)
+struct.pack_into('<I', _img, 0, 0xa9017bfd)     # stp x29, x30, [sp, #0x10]
+struct.pack_into('<I', _img, 0x24, 0xf9421a6a)  # ldr x10, [x19, #0x430]
+_gen = SimpleNamespace(nso=SimpleNamespace(image=_img), base=_site - 0x24)
+_code = patches.PATCHES[_site](_gen, _site)
+assert 'c->x[10] = v' in _code and 'rt_sound_info_append_check(c->x[19] + 0x428, v, lr)' in _code and 'c->sp + 0x18' in _code, _code
+struct.pack_into('<I', _img, 0x24, 0xf9421a6b)  # (another register: refused)
+try:
+    patches.PATCHES[_site](_gen, _site)
+except AssertionError:
+    pass
+else:
+    raise AssertionError('the initSource append check accepted another instruction')
 # the culling aspect patch: checks its word, reads the camera field s10 was loaded from and writes s10 only
 _img = bytearray(16)
 struct.pack_into('<I', _img, 4, 0xbd41c50a)  # ldr s10, [x8, #0x1c4]

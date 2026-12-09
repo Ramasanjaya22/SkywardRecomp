@@ -103,62 +103,62 @@ if ACTOR_CULL_ASPECT_SITE:
     PATCHES[ACTOR_CULL_ASPECT_SITE] = _actor_cull_aspect
 
 
-# Issue #56 (crash entering the Bazaar): the shared actor method at vtable slot 8 walks its listener list
-# (sentinel at +0xd8, head at +0x100, node stride via +0x28, listener+arg pair at +0x10) and calls each
-# listener's slot 10 with no null check. The reporter's log faults on `ldr x8, [x0]` with x0 (the listener
-# loaded from a node) all zeros while the node register still pointed at a mapped node on the scene change:
-# either a listener was unlinked and zeroed behind the walk, or the walk reached a node linked before its
-# listener was set. A null listener is not notified on Switch either way (nothing to call), so the loop body
-# skips a null listener, and a null node or next pointer ends the walk at the sentinel. With a valid listener
-# every replacement loads and calls exactly what the original instruction did, return address included.
-NOTIFY_NULL_LISTENER_SITE = A.NOTIFY_NULL_LISTENER_SITE
+# Issues #56, #62, #69 (crash entering the Bazaar): an actor's sound list (the SS decomp's dAcBase_c::mSoundList:
+# sentinel owner+0xd8, head +0x100; a node's actor at +0x08, source at +0x10, next at +0x28) is walked by five loops in
+# the whole of main, each `csel node, sentinel, head, eq` before it and `ldr node, [node, #0x28]` / `cmp` / `b.ne` at
+# its end: postExecute's calc in three classes, preDelete's stop and shutdown. The reporters' list had the fortune
+# teller's own node linked on into a dead actor's list, and the walks faulted in its zeroed memory. Both instructions go
+# through runtime/hle/sound_list.c, which accepts a node only when it is the owner's own (its actor at +0x08) and else
+# ends the walk at the last good node and repairs the list; a list the game built right takes the game's own path.
+# (site: the csel; node / sentinel registers; the next load's offset from the csel)
+SOUND_LIST_WALKS = [(A.SOUND_LIST_WALK_1, 21, 20, 0x1c), (A.SOUND_LIST_WALK_2, 21, 20, 0x1c),
+                    (A.SOUND_LIST_WALK_3, 22, 21, 0x1c), (A.SOUND_LIST_WALK_4, 22, 20, 0x20),
+                    (A.SOUND_LIST_WALK_5, 21, 20, 0x30)]
 
 
-def _notify_load_pair(gen, a):
+def _sound_list_walk(node, sent):
+    def first(gen, a):
+        w = _word(gen, a)
+        head = (w >> 16) & 31
+        assert w & ~(31 << 16) == 0x9a800000 | sent << 5 | node, hex(w)  # csel node, sent, head, eq
+        return (f'{{ extern uint64_t rt_sound_list_first(uint64_t, uint64_t); '
+                f'c->x[{node}] = rt_sound_list_first(c->x[{head}], c->x[{sent}]); }}'
+                f'  /* {a:#x}: csel x{node}, x{sent}, x{head}, eq (issue #69: the first node, if it is the actor\'s own) */')
+
+    def next_(gen, a):
+        w = _word(gen, a)
+        assert w == 0xf9401400 | node << 5 | node, hex(w)  # ldr node, [node, #0x28]
+        assert _word(gen, a + 4) == 0xeb00001f | sent << 16 | node << 5, hex(_word(gen, a + 4))  # cmp node, sent
+        return (f'{{ extern uint64_t rt_sound_list_next(uint64_t, uint64_t); '
+                f'c->x[{node}] = rt_sound_list_next(c->x[{node}], c->x[{sent}]); }}'
+                f'  /* {a:#x}: ldr x{node}, [x{node}, #0x28] (issue #69: the next node, if it is the actor\'s own) */')
+    return first, next_
+
+
+for _site, _node, _sent, _next in SOUND_LIST_WALKS:
+    if _site:
+        PATCHES[_site], PATCHES[_site + _next] = _sound_list_walk(_node, _sent)
+
+
+# Who links a node twice (issue #69): the NPC's SoundInfo::initSource appends its node (npc+0x428) to the list of the
+# node's actor (npc+0x430) with no check that it is linked already. The load of that actor, just before the append, also
+# hands the node, the actor and initSource's caller (its saved lr at sp+0x18) to rt_sound_info_append_check, which
+# reports a node that is already linked and changes nothing.
+NPC_SOUND_INFO_APPEND_SITE = A.NPC_SOUND_INFO_APPEND_SITE
+
+
+def _npc_sound_info_append(gen, a):
     w = _word(gen, a)
-    assert w == 0xa94106a0, hex(w)  # ldp x0, x1, [x21, #0x10]
-    return ('{ uint64_t lo = 0, hi = 0; if (c->x[21]) { memcpy(&lo, (const void *)(uintptr_t)(c->x[21] + 16), 8); '
-            'memcpy(&hi, (const void *)(uintptr_t)(c->x[21] + 24), 8); } c->x[0] = lo; c->x[1] = hi; }'
-            f'  /* {a:#x}: ldp x0, x1, [x21, #0x10] (issue #56: a null node reads as a null listener) */')
+    assert w == 0xf9421a6a, hex(w)  # ldr x10, [x19, #0x430]
+    assert _word(gen, a - 0x24) == 0xa9017bfd, hex(_word(gen, a - 0x24))  # stp x29, x30, [sp, #0x10] (lr at sp+0x18)
+    return ('{ extern void rt_sound_info_append_check(uint64_t, uint64_t, uint64_t); uint64_t v, lr; '
+            'memcpy(&v, (const void *)(uintptr_t)(c->x[19] + 0x430), 8); memcpy(&lr, (const void *)(uintptr_t)(c->sp + 0x18), 8); '
+            'c->x[10] = v; rt_sound_info_append_check(c->x[19] + 0x428, v, lr); }'
+            f'  /* {a:#x}: ldr x10, [x19, #0x430] (issue #69: report a node appended while already linked) */')
 
 
-def _notify_load_vtable(gen, a):
-    w = _word(gen, a)
-    assert w == 0xf9400008, hex(w)  # ldr x8, [x0]
-    return ('{ c->x[8] = 0; if (c->x[0]) memcpy(&c->x[8], (const void *)(uintptr_t)c->x[0], 8); }'
-            f'  /* {a:#x}: ldr x8, [x0] (issue #56: no vtable load for a null listener) */')
-
-
-def _notify_load_slot(gen, a):
-    w = _word(gen, a)
-    assert w == 0xf9402908, hex(w)  # ldr x8, [x8, #0x50]
-    return ('{ if (c->x[0]) memcpy(&c->x[8], (const void *)(uintptr_t)(c->x[8] + 0x50), 8); else c->x[8] = 0; }'
-            f'  /* {a:#x}: ldr x8, [x8, #0x50] (issue #56: no slot load for a null listener) */')
-
-
-def _notify_call(gen, a):
-    w = _word(gen, a)
-    assert w == 0xd63f0100, hex(w)  # blr x8
-    return ('{ extern void rt_skip_null_listener(void); if (c->x[0]) { c->pc = c->x[8]; c->x[30] = '
-            f'{a + 4:#x}ull; rt_dispatch(c); }} else rt_skip_null_listener(); }}'
-            f'  /* {a:#x}: blr x8 (issue #56: a null listener is skipped, not called) */')
-
-
-def _notify_next(gen, a):
-    w = _word(gen, a)
-    assert w == 0xf94016b5, hex(w)  # ldr x21, [x21, #0x28]
-    return ('{ uint64_t n = 0; if (c->x[21]) memcpy(&n, (const void *)(uintptr_t)(c->x[21] + 0x28), 8); '
-            'c->x[21] = n ? n : c->x[20]; }'
-            f'  /* {a:#x}: ldr x21, [x21, #0x28] (issue #56: a null next ends the walk at the sentinel) */')
-
-
-if NOTIFY_NULL_LISTENER_SITE:
-    PATCHES[NOTIFY_NULL_LISTENER_SITE] = _notify_load_pair
-    PATCHES[NOTIFY_NULL_LISTENER_SITE + 4] = _notify_load_vtable
-    PATCHES[NOTIFY_NULL_LISTENER_SITE + 8] = _notify_load_slot
-    PATCHES[NOTIFY_NULL_LISTENER_SITE + 12] = _notify_call
-    PATCHES[NOTIFY_NULL_LISTENER_SITE + 16] = _notify_next
-
+if NPC_SOUND_INFO_APPEND_SITE:
+    PATCHES[NPC_SOUND_INFO_APPEND_SITE] = _npc_sound_info_append
 
 # Skyward Sword HD cheats (runtime/ui/cheats.mm, Issue #23): the community Switch sites whose original words are
 # verified in both supported builds. A site keeps the game's own instruction when its setting is off, so the menu
