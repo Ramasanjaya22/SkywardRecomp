@@ -383,12 +383,6 @@ static TexBackend *tex_backend(NvnTexture *t) {
     return b;
 }
 
-// runtime/nvn/texpatch.c id of a texture already in use (-1: none / not identified yet)
-int renderer_texpatch_of(NvnTexture *t) {
-    const TexBackend *b = (const TexBackend *)t->backend;
-    return b && b->tp > 0 ? b->tp - 1 : -1;
-}
-
 // A scalable render target starts cleared in full (Vulkan: textures.c create_image). Dynamic resolution draws into its
 // top-left part only, and the game's blurs (bloom, depth of field) sample a few texels past that part's edges, where a
 // new texture holds whatever its memory held before - bit patterns that read as NaN / infinity in a float target
@@ -590,9 +584,9 @@ static void upload_texture(NvnTexture *t, TexBackend *b, id<MTLBlitCommandEncode
     if (always_full < 0) always_full = getenv("LARECOMP_TEX_FULLHASH") ? 1 : 0;
     bool full = b->dynamic || !b->uploaded || always_full;
     if (!full && g_frame_counter - b->full_frame >= 120 && full_hash_budget >= total) { full = true; full_hash_budget -= total; }
-    bool identified_now = !b->tp;  // (button prompts / Hero Mode icon: re-uploaded when their look changes)
+    bool identified_now = !b->tp;  // (button prompts: re-uploaded when their look changes)
     if (identified_now) b->tp = texpatch_marker(t);
-    bool restyle = b->tp > 0 && b->tp <= TEXPATCH_RECOLOUR_BASE && b->uploaded && b->tp_gen != texpatch_generation();
+    bool restyle = b->tp > 0 && b->uploaded && b->tp_gen != texpatch_generation();
     bool fast = tex_fast_hash();  // (runtime/nvn/tex_hash.h; LARECOMP_TEX_FASTHASH=0: the previous hashes)
     if (!full && !restyle) {
         uint64_t sh = fast ? tex_hash_sample(mem, total) : fnv_sample(mem, total);

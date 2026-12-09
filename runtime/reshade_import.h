@@ -29,6 +29,14 @@ bool reshade_import_scan(const char *root, ReshadeImportScan *out);
 // and nothing is copied. presets_staged may be NULL.
 bool reshade_import_stage(const char *root, const char *src_root, int *presets_staged, char *err, size_t err_size);
 
+// The small set the app ships (reshade-defaults/ next to the program, or third_party/reshade_defaults in a checkout:
+// shaders/, presets/, textures/, NOTICES.md and version.txt). Copies the files the player doesn't have yet into
+// <root>/reshade/, never over an existing one, then writes reshade/defaults.txt with the set's version: a file the player
+// deletes stays deleted until the version changes. *added counts the files copied (may be NULL). A missing set or
+// version.txt copies nothing and succeeds; false only when a copy fails (the marker is then not written, so the next
+// start tries again).
+bool reshade_import_seed(const char *root, const char *defaults, int *added);
+
 // The player's ON/OFF choice for post-processing, kept beside selected.txt as reshade/enabled.txt ("1" on, "0" off).
 // The runtime writes it when the Visuals page changes the switch and reads it once at startup, so the effect comes
 // back on after a restart. Missing or any other content reads as off. False only when the file can't be written.

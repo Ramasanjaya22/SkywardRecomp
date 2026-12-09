@@ -6,11 +6,14 @@
 // then the data folder (where a player puts files the game uses); the x86-64 releases ship them beside the exe. NGX's
 // core (_nvngx.dll; Linux libnvidia-ngx.so.1) comes with NVIDIA's driver and must never sit beside the game.
 #include "dlss.h"
+#include "dlss_guard.h"
 
 #include "../../hle/nv_core_find.h"
 #include "../../hle/nv_driver_version.h"
 #include "../../paths.h"
 #include "../../rt.h"
+#include "../../settings.h"
+#include "../gpu_caps.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +51,7 @@ typedef struct {
     wchar_t wdirs[4][1024];
     const wchar_t *wpaths[4];
     int npaths;
+    bool paths_built;
 } DlssLib;
 
 static DlssLib g;
@@ -55,6 +59,7 @@ static DlssFrame g_frame;
 
 static void log_why_once(void)
 {
+    if (g.why == DLSS_NOT_STARTED) return;  // (probe() said so)
     if (g.why != DLSS_OK) LOG("[temporal] dlss: unavailable: %s\n", dlss_why_text(g.why));
     else LOG("[temporal] dlss%s\n", g.f_mode == NVSDK_NGX_PerfQuality_Value_DLAA ? " (DLAA)" : "");
 }
@@ -176,67 +181,298 @@ static int runtime_dirs(RtDir dirs[4])
     return nd;
 }
 
-static DlssWhy probe(void)
+static bool switch_off(void)
 {
-    if (g.tried) return g.why;
-    g.tried = true;
     const char *e = getenv("LARECOMP_VK_DLSS");
-    if (e && *e && !atoi(e)) { g.why = DLSS_SWITCH_OFF; return g.why; }
-    // Not NVIDIA, or no NGX from the driver: NVIDIA's static loader crashes when the driver's core is absent (seen on
-    // AMD with _nvngx.dll), so the GPU and the core are checked before NGX is touched.
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(g.phys, &props);
-    if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
+    return e && *e && !atoi(e);
+}
+
+// LARECOMP_VK_DLSS=1: start NGX even when DLSS is not the chosen upscaler, and past the crash guard
+static bool ngx_forced(void)
+{
+    const char *e = getenv("LARECOMP_VK_DLSS");
+    return e && *e && atoi(e);
+}
+
+// Whether this run starts NGX at all (dlss_why.h dlss_ngx_wanted): NGX's init is where a crash on an RTX 50 with FSR
+// chosen ended a player's log, so a player who does not use DLSS never reaches NGX's code.
+static bool ngx_wanted(void)
+{
+    return dlss_ngx_wanted(gpu_caps_selected_is(GPU_ENGINE_DLSS) || gpu_caps_selected_is(GPU_ENGINE_DLAA),
+                           g_settings.upscaler_auto, g_settings.recommended_pending, ngx_forced());
+}
+
+// ---- the crash guard (dlss_guard.h): a note in the data folder around every NGX call, so a start that finds one left
+// behind (the last run died inside NGX) keeps NGX off instead of crashing the same way again. NGX's identity for it is
+// the driver's core: Windows its folder (a new one with every driver package), Linux the kernel driver's version line.
+// A crash under one identity does not block another: a driver update tries NGX again. LARECOMP_VK_DLSS=1 tries it anyway,
+// and a forced run that gets through every NGX call clears the note.
+static const char *guard_identity(void)
+{
+    static char id[512];
+    if (id[0]) return id;
 #ifdef _WIN32
-    // Recent drivers keep the core in their DriverStore package (registered under NGXCore), not System32 (#34).
-    // NGX's static loader loads _nvngx.dll by name and crashes its init when it cannot find it (#51, 0.8.7): checking
-    // it exists was not enough, its folder must join the DLL search path. The System32-only gate (0.8.8) stopped the
-    // crash by making DLSS unavailable on those drivers instead. (a missing core is not a driver-version verdict)
     wchar_t coredir[MAX_PATH + 16];
-    if (!nv_core_dir(coredir, MAX_PATH + 16)) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
-    AddDllDirectory(coredir);  // (kept for the process: feature creation may load the core again, later)
-    LOG("[temporal] dlss: _nvngx.dll in %ls, starting NGX\n", coredir);  // (a crash right after this line is NGX's init)
+    if (nv_core_dir(coredir, MAX_PATH + 16) && WideCharToMultiByte(CP_UTF8, 0, coredir, -1, id, (int)sizeof id, NULL, NULL) > 0)
+        return id;
+#else
+    FILE *f = fopen("/proc/driver/nvidia/version", "r");
+    if (f) {
+        if (fgets(id, sizeof id, f)) id[strcspn(id, "\r\n")] = 0;
+        fclose(f);
+    }
+    if (id[0]) return id;
+#endif
+    snprintf(id, sizeof id, "ngx");
+    return id;
+}
+
+static const char *guard_dir(void)
+{
+    const char *root = rt_data_root();
+    return root && *root ? root : NULL;
+}
+
+static void guard_enter(void)
+{
+    if (guard_dir()) dlss_guard_enter(guard_dir(), guard_identity());
+}
+
+static void guard_leave(void)
+{
+    if (guard_dir()) dlss_guard_leave(guard_dir());
+}
+
+// An earlier start died inside NGX under this driver: no NGX call is made (once per run: the check turns a pending note
+// into a crashed one, and a forced run skips it)
+static bool guard_blocked(void)
+{
+    static int state = -1;
+    if (state >= 0) return state;
+    state = 0;
+    if (!guard_dir() || ngx_forced()) return false;
+    if (dlss_guard_check(guard_dir(), guard_identity()) == DLSS_GUARD_CRASHED_BEFORE) {
+        state = 1;
+        LOG("[temporal] dlss: NVIDIA's NGX never returned on an earlier start: it stays off until the NVIDIA driver changes "
+            "(%s in the data folder says so; LARECOMP_VK_DLSS=1 tries it anyway)\n", DLSS_GUARD_CRASHED);
+    }
+    return state;
+}
+
+// NVIDIA's driver core is installed (Windows: _nvngx.dll in System32, the folder the driver registered, or its DriverStore
+// package; Linux: libnvidia-ngx.so.1 loads). Files and the registry only: NGX is not touched. NVIDIA's static loader
+// crashes when the core is absent (seen on AMD with _nvngx.dll), so every NGX call below waits for this.
+static bool driver_core(void)
+{
+#ifdef _WIN32
+    wchar_t coredir[MAX_PATH + 16];
+    return nv_core_dir(coredir, MAX_PATH + 16);
 #else
     void *core = dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (!core) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
+    if (!core) return false;
     dlclose(core);
+    return true;
 #endif
+}
+
+// Before the first NGX call, once: NGX's static loader loads _nvngx.dll by name and crashes its init when it cannot find
+// it (#51, 0.8.7): the driver's folder must join the DLL search path (a System32-only gate, 0.8.8, stopped the crash by
+// making DLSS unavailable on drivers that keep the core in their DriverStore package instead; a missing core is not a
+// driver-version verdict).
+static void ngx_begin(void)
+{
+#ifdef _WIN32
+    static bool done;
+    if (done) return;
+    done = true;
+    wchar_t coredir[MAX_PATH + 16];
+    if (!nv_core_dir(coredir, MAX_PATH + 16)) return;
+    AddDllDirectory(coredir);  // (kept for the process: feature creation may load the core again, later)
+    LOG("[temporal] dlss: _nvngx.dll in %ls\n", coredir);
+#endif
+}
+
+// The folders NGX is pointed at (g.wpaths): those of runtime_dirs() that hold the DLSS runtime, each once (a zip install
+// has the exe's folder as its data folder too). Every folder searched is in the log, with the verdict (Longshot's
+// vk_dlss.cpp names them too). Filesystem only.
+static void build_paths(void)
+{
+    if (g.paths_built) return;
+    g.paths_built = true;
     RtDir dirs[4];
     int nd = runtime_dirs(dirs);
     g.npaths = 0;
     for (int i = 0; i < nd; i++) {
-        // (each folder searched is in the log, with the verdict: Longshot's vk_dlss.cpp names them too)
         const bool present = runtime_present(&dirs[i], dlss_runtime_name());
         LOG("[temporal] dlss: %s %s in %s\n", dlss_runtime_name(), present ? "found" : "not found", dirs[i].utf8);
         if (!present || !dirs[i].wide[0]) continue;
+        bool again = false;
+        for (int k = 0; k < g.npaths; k++)
+#ifdef _WIN32
+            again |= !_wcsicmp(g.wdirs[k], dirs[i].wide);
+#else
+            again |= !wcscmp(g.wdirs[k], dirs[i].wide);
+#endif
+        if (again) continue;
         wcscpy(g.wdirs[g.npaths], dirs[i].wide);
         g.wpaths[g.npaths] = g.wdirs[g.npaths];
         g.npaths++;
     }
-    // NGX's own files: Windows the exe's folder; Linux the data folder (an AppImage's exe folder is read-only)
-    wchar_t appdata[1024];
+}
+
+// NGX's own files: Windows the exe's folder; Linux the data folder (an AppImage's exe folder is read-only)
+static bool app_data_dir(wchar_t *out, size_t n)
+{
 #ifdef _WIN32
-    DWORD n = GetModuleFileNameW(NULL, appdata, 1024);
-    if (!n || n >= 1024) { g.why = DLSS_NO_RUNTIME; return g.why; }
-    wchar_t *slash = wcsrchr(appdata, L'\\');
+    DWORD len = GetModuleFileNameW(NULL, out, (DWORD)n);
+    if (!len || len >= n) return false;
+    wchar_t *slash = wcsrchr(out, L'\\');
     if (slash) *slash = 0;
+    return true;
 #else
-    if (!widen(rt_data_root(), appdata, 1024)) widen("/tmp", appdata, 1024);
+    if (!widen(rt_data_root(), out, n)) widen("/tmp", out, n);
+    return true;
 #endif
+}
+
+// ---- the Vulkan extensions NGX needs, enabled when the instance and the device are made
+// NGX's init reaches its own Vulkan entry points through the instance and device it is handed (vkGetInstanceProcAddr /
+// vkGetDeviceProcAddr). Its header says the extensions it needs "should be called before the VkInstance / VkDevice is
+// created so that the correct extensions can be enabled" (nvsdk_ngx_vk.h, NVSDK_NGX_VULKAN_GetFeature*ExtensionRequirements);
+// this host enabled none of them, and a player's log ended inside NGX's init. NGX is asked only on the same terms as its
+// init (ngx_wanted, the driver core present, an NVIDIA GPU for the device), and only names the loader / driver lists are
+// enabled: an unlisted one would fail vkCreateInstance / vkCreateDevice, which is worse than the engine missing.
+// Device *features* an extension needs are not enabled here; the names go to the log so the next report shows them.
+typedef struct { char name[VK_MAX_EXTENSION_NAME_SIZE]; } ExtName;
+static ExtName g_inst_ext[16], g_dev_ext[16];
+
+static bool ext_listed(const VkExtensionProperties *list, uint32_t n, const char *name)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if (!strcmp(list[i].extensionName, name)) return true;
+    return false;
+}
+
+static bool name_in(const char *const *names, unsigned count, const char *name)
+{
+    for (unsigned i = 0; i < count; i++)
+        if (!strcmp(names[i], name)) return true;
+    return false;
+}
+
+// What NGX needs to know to answer: the same feature and project it is initialised with, and the folders it looks in.
+static void discovery_info(NVSDK_NGX_FeatureDiscoveryInfo *fi, NVSDK_NGX_FeatureCommonInfo *ci, wchar_t *appdata, size_t n)
+{
+    memset(fi, 0, sizeof *fi);
+    memset(ci, 0, sizeof *ci);
+    ci->PathListInfo.Path = g.wpaths;
+    ci->PathListInfo.Length = (unsigned)g.npaths;
+    if (!app_data_dir(appdata, n)) appdata[0] = 0;
+    fi->SDKVersion = NVSDK_NGX_Version_API;
+    fi->FeatureID = NVSDK_NGX_Feature_SuperSampling;
+    fi->Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+    fi->Identifier.v.ProjectDesc.ProjectId = kProjectId;
+    fi->Identifier.v.ProjectDesc.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM;
+    fi->Identifier.v.ProjectDesc.EngineVersion = "1.0";
+    fi->ApplicationDataPath = appdata;
+    fi->FeatureInfo = ci;
+}
+
+// Appends NGX's required extensions that `supported` lists to names[count..cap) (those already there are skipped).
+static unsigned take_required(const VkExtensionProperties *req, uint32_t nreq, const VkExtensionProperties *supported,
+                              uint32_t nsup, ExtName *store, unsigned nstore, const char **names, unsigned count,
+                              unsigned cap, const char *what)
+{
+    char list[512] = "";
+    unsigned used = 0;
+    for (uint32_t i = 0; i < nreq; i++) {
+        const char *name = req[i].extensionName;
+        const bool ok = ext_listed(supported, nsup, name);
+        size_t l = strlen(list);
+        snprintf(list + l, sizeof list - l, "%s%s%s", l ? ", " : "", name, ok ? "" : " (not offered here)");
+        if (!ok || name_in(names, count, name)) continue;
+        if (count >= cap || used >= nstore) { LOG("[temporal] dlss: no room for %s extension %s\n", what, name); continue; }
+        snprintf(store[used].name, sizeof store[used].name, "%s", name);
+        names[count++] = store[used++].name;
+    }
+    LOG("[temporal] dlss: NGX needs %s extensions: %s\n", what, nreq ? list : "none");
+    return count;
+}
+
+unsigned dlss_instance_extensions(const char **names, unsigned count, unsigned cap)
+{
+    if (switch_off() || !ngx_wanted() || !driver_core() || guard_blocked()) return count;
+    ngx_begin();
+    build_paths();
+    NVSDK_NGX_FeatureDiscoveryInfo fi;
+    NVSDK_NGX_FeatureCommonInfo ci;
+    wchar_t appdata[1024];
+    discovery_info(&fi, &ci, appdata, 1024);
+    uint32_t n = 0;
+    VkExtensionProperties *req = NULL;
+    LOG("[temporal] dlss: asking NGX for its instance extensions (a crash right after this line is in NGX)\n");
+    guard_enter();
+    NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&fi, &n, &req);
+    guard_leave();
+    if (NVSDK_NGX_FAILED(r) || (n && !req)) { LOG("[temporal] dlss: NGX gave no instance extensions (%#x)\n", (unsigned)r); return count; }
+    uint32_t ns = 0;
+    vkEnumerateInstanceExtensionProperties(NULL, &ns, NULL);
+    VkExtensionProperties *sup = calloc(ns ? ns : 1, sizeof *sup);
+    if (!sup) return count;
+    vkEnumerateInstanceExtensionProperties(NULL, &ns, sup);
+    count = take_required(req, n, sup, ns, g_inst_ext, 16, names, count, cap, "instance");
+    free(sup);
+    return count;
+}
+
+unsigned dlss_device_extensions(VkInstance instance, VkPhysicalDevice phys, const char **names, unsigned count,
+                                unsigned cap)
+{
+    if (switch_off() || !ngx_wanted() || !driver_core() || guard_blocked()) return count;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(phys, &props);
+    if (props.vendorID != 0x10DE) return count;
+    ngx_begin();
+    build_paths();
+    NVSDK_NGX_FeatureDiscoveryInfo fi;
+    NVSDK_NGX_FeatureCommonInfo ci;
+    wchar_t appdata[1024];
+    discovery_info(&fi, &ci, appdata, 1024);
+    uint32_t n = 0;
+    VkExtensionProperties *req = NULL;
+    LOG("[temporal] dlss: asking NGX for its device extensions (a crash right after this line is in NGX)\n");
+    guard_enter();
+    NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, phys, &fi, &n, &req);
+    guard_leave();
+    if (NVSDK_NGX_FAILED(r) || (n && !req)) { LOG("[temporal] dlss: NGX gave no device extensions (%#x)\n", (unsigned)r); return count; }
+    uint32_t ns = 0;
+    vkEnumerateDeviceExtensionProperties(phys, NULL, &ns, NULL);
+    VkExtensionProperties *sup = calloc(ns ? ns : 1, sizeof *sup);
+    if (!sup) return count;
+    vkEnumerateDeviceExtensionProperties(phys, NULL, &ns, sup);
+    count = take_required(req, n, sup, ns, g_dev_ext, 16, names, count, cap, "device");
+    free(sup);
+    return count;
+}
+
+// NGX's init and its answer about DLSS: the part of probe() that is NVIDIA's code (guarded: probe() brackets it)
+static void probe_ngx(const VkPhysicalDeviceProperties *props, const wchar_t *appdata)
+{
     NVSDK_NGX_FeatureCommonInfo info;
     memset(&info, 0, sizeof info);
     info.PathListInfo.Path = g.wpaths;
     info.PathListInfo.Length = (unsigned)g.npaths;
+    LOG("[temporal] dlss: starting NGX (a crash right after this line is NGX's init)\n");
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_Init_with_ProjectID(
             kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", appdata, g.inst, g.phys, g.dev, vkGetInstanceProcAddr,
             vkGetDeviceProcAddr, &info, NVSDK_NGX_Version_API))) {
         g.why = DLSS_NEEDS_RTX;  // (no NGX from the driver: not an NVIDIA GPU, or an old driver)
-        return g.why;
+        return;
     }
     LOG("[temporal] dlss: NGX started\n");
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&g.caps)) || !g.caps) {
         g.why = DLSS_NEEDS_RTX;
-        return g.why;
+        return;
     }
     int available = 0, needs_driver = 0;
     unsigned major = 0, minor = 0;
@@ -252,7 +488,34 @@ static DlssWhy probe(void)
     }
     if (g.why == DLSS_NEEDS_DRIVER)  // (the installed driver, decoded, next to NGX's minimum: a 617.14 report shows which)
         LOG("[temporal] dlss: needs NVIDIA's driver %u.%u or newer (installed %u.%u.%u)\n", major, minor,
-            nv_driver_major(props.driverVersion), nv_driver_minor(props.driverVersion), nv_driver_patch(props.driverVersion));
+            nv_driver_major(props->driverVersion), nv_driver_minor(props->driverVersion), nv_driver_patch(props->driverVersion));
+}
+
+static DlssWhy probe(void)
+{
+    if (g.tried) return g.why;
+    g.tried = true;
+    if (switch_off()) { g.why = DLSS_SWITCH_OFF; return g.why; }
+    // Not NVIDIA, or no NGX from the driver: the GPU and the core are checked before NGX is touched.
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(g.phys, &props);
+    if (props.vendorID != 0x10DE) { g.why = DLSS_NEEDS_RTX; return g.why; }
+    if (!driver_core()) { g.why = DLSS_NO_DRIVER_CORE; return g.why; }
+    if (!ngx_wanted()) {
+        LOG("[temporal] dlss: NGX not started: DLSS is not the chosen upscaler (choose it in Video, then restart)\n");
+        g.why = DLSS_NOT_STARTED;
+        return g.why;
+    }
+    if (guard_blocked()) { g.why = DLSS_CRASHED; return g.why; }
+    ngx_begin();
+    build_paths();
+    wchar_t appdata[1024];
+    if (!app_data_dir(appdata, 1024)) { g.why = DLSS_NO_RUNTIME; return g.why; }
+    guard_enter();
+    probe_ngx(&props, appdata);
+    guard_leave();
+    // (a forced run that got through every NGX call: the earlier crash was another NGX's, or was fixed)
+    if (ngx_forced() && guard_dir()) dlss_guard_remove(guard_dir(), DLSS_GUARD_CRASHED);
     return g.why;
 }
 
@@ -263,6 +526,7 @@ static DlssgWhy dlssg_probe(void)
 {
     if (!g.tried) return DLSSG_NOT_CHECKED;  // (dlss_init probes both, after the device is made)
     if (g.dlssg_tried) return g.dlssg;
+    if (g.why == DLSS_NOT_STARTED || g.why == DLSS_CRASHED) return DLSSG_NOT_CHECKED;  // (NGX is not running: nothing to ask; not cached)
     g.dlssg_tried = true;
     // (the switch and the GPU / driver / NGX checks are DLSS's to make: g.why has them once probe() ran)
     if (g.why == DLSS_SWITCH_OFF) return g.dlssg = DLSSG_SWITCH_OFF;
@@ -321,7 +585,9 @@ static bool make_feature(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh)
     cp.Feature.InTargetWidth = ow, cp.Feature.InTargetHeight = oh;
     cp.Feature.InPerfQualityValue = mode;
     cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    guard_enter();  // (feature creation is NGX's code too: a crash here is noted like one in its init)
     NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(g_frame.cb, 1, 1, &g.feature, g.params, &cp);
+    guard_leave();
     if (NVSDK_NGX_FAILED(r) || !g.feature) {
         LOG("[temporal] dlss: its feature was not made (%#x) for %ux%u -> %ux%u\n", (unsigned)r, rw, rh, ow, oh);
         g.feature = NULL;
@@ -402,6 +668,7 @@ void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys)
     probe();
     log_why_once();
     DlssgWhy fg = dlssg_probe();
+    if (fg == DLSSG_NOT_CHECKED) return;  // (NGX not started: DLSS Frame Generation is not asked either)
     if (fg != DLSSG_OK) LOG("[temporal] dlss-g: unavailable: %s\n", dlssg_why_text(fg));
     else LOG("[temporal] dlss-g\n");
 }
@@ -425,6 +692,12 @@ void dlss_set_frame(const DlssFrame *frame) { if (frame) g_frame = *frame; }
 
 void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys) { (void)instance, (void)dev, (void)phys; }
 void dlss_shutdown(void) {}
+unsigned dlss_instance_extensions(const char **names, unsigned count, unsigned cap) { (void)names, (void)cap; return count; }
+unsigned dlss_device_extensions(VkInstance instance, VkPhysicalDevice phys, const char **names, unsigned count, unsigned cap)
+{
+    (void)instance, (void)phys, (void)names, (void)cap;
+    return count;
+}
 DlssWhy dlss_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss: unavailable: %s\n", dlss_why_text(DLSS_NO_SDK)); } return DLSS_NO_SDK; }
 bool dlss_available(void) { return false; }
 DlssgWhy dlssg_why(void) { static bool logged; if (!logged) { logged = true; LOG("[temporal] dlss-g: unavailable: %s\n", dlssg_why_text(DLSSG_NO_SDK)); } return DLSSG_NO_SDK; }

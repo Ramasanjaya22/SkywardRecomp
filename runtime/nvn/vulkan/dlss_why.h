@@ -12,6 +12,8 @@ typedef enum {
     DLSS_NEEDS_RTX,    // NGX started but DLSS is not available (not an RTX GPU)
     DLSS_NEEDS_DRIVER, // NVIDIA's driver is too old for DLSS (NGX's own verdict)
     DLSS_NO_DRIVER_CORE, // NVIDIA's driver core (_nvngx.dll / libnvidia-ngx.so.1) is missing: not a version verdict
+    DLSS_NOT_STARTED,  // the GPU and the driver core are there, but NGX is not started: DLSS is not the chosen upscaler (see below)
+    DLSS_CRASHED,      // an NGX call never returned on an earlier start (dlss_guard.h): NGX stays off until the driver changes
     DLSS_WHY_COUNT
 } DlssWhy;
 
@@ -23,6 +25,13 @@ DlssWhy dlss_why_of_caps(bool needs_driver, bool available, int folders_with_run
 
 // The runtime file name NGX loads on this OS.
 const char *dlss_runtime_name(void);
+
+// Whether this run starts NGX (its Vulkan extension queries and its init). NGX is NVIDIA's code and its init is where one
+// player's log ended in a crash (an RTX 50 on a new driver) with FSR chosen: the engine they did not use took the game
+// down. So it starts only when it can be used: DLSS / DLAA is the chosen upscaler, "auto" (which may resolve to DLSS on
+// an RTX card), the first-run recommended preset still to apply, or LARECOMP_VK_DLSS=1. Anything else: DLSS_NOT_STARTED,
+// and choosing DLSS in the menu takes effect at the next start. Pure: tools/test_dlss.py.
+bool dlss_ngx_wanted(bool dlss_or_dlaa_chosen, bool upscaler_auto, bool recommended_pending, bool forced_on);
 
 // Why the optional NVIDIA DLSS Frame Generation engine (DLSS-G / MFG) cannot run: the same shape as DlssWhy, kept apart
 // because the two runtimes and the GPU requirements differ (DLSS-G needs an RTX 40+ and hardware GPU scheduling on

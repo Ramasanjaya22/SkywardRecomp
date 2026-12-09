@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <strings.h>
+#include <ctype.h>
 #include <time.h>
 
 #include "paths.h"
@@ -218,6 +220,159 @@ static void ryujinx_root(char *out, size_t cap, const char *data)
 #endif
 }
 
+#ifndef _WIN32
+/* A dual-boot PC: Windows drives mounted here (any folder under /mnt, /media or /run/media; LARECOMP_SAVE_VOLUMES, a
+   colon-separated list of drive roots, searches those instead). On a drive that holds Users/ or Windows/, an emulator's
+   folder under Users/<name>/AppData/Roaming, and a portable one (a folder named nand with user/ in it, a few levels
+   down). Found once per five minutes: a scan reads a few thousand entries, and the start screen asks every 15 seconds. */
+#define EXTRA_MAX 16
+#define EXTRA_SCAN_ENTRIES 4000
+#define EXTRA_PORTABLE_DEPTH 5
+
+typedef struct {
+    const EmuDef *def;
+    char path[1100];
+} ExtraRoot;
+
+static ExtraRoot g_extra[EXTRA_MAX];
+static int g_extra_n;
+static time_t g_extra_at;
+
+static bool dir_at(const char *p)
+{
+    struct stat st;
+    return !stat(p, &st) && S_ISDIR(st.st_mode);
+}
+
+/* dir/<name>, the entry's case ignored (a Windows drive may spell Users / AppData either way) */
+static bool child_ci(const char *dir, const char *want, char *out, size_t cap)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    bool ok = false;
+    if (!d) return false;
+    while (!ok && (e = readdir(d)))
+        if (!strcasecmp(e->d_name, want)) ok = (size_t)snprintf(out, cap, "%s/%s", dir, e->d_name) < cap;
+    closedir(d);
+    return ok;
+}
+
+static void extra_add(const EmuDef *def, const char *path)
+{
+    int i;
+    if (g_extra_n >= EXTRA_MAX || !dir_at(path)) return;
+    for (i = 0; i < g_extra_n; ++i)
+        if (!strcmp(g_extra[i].path, path)) return;
+    g_extra[g_extra_n].def = def;
+    snprintf(g_extra[g_extra_n].path, sizeof g_extra[g_extra_n].path, "%s", path);
+    g_extra_n++;
+}
+
+/* The emulator a portable folder belongs to: a folder on its path is named for it; else Eden's layout (the others share it) */
+static const EmuDef *def_of_path(const char *path)
+{
+    char low[1100], pat[64];
+    size_t i;
+    snprintf(low, sizeof low, "%s", path);
+    for (char *c = low; *c; ++c) *c = (char)tolower((unsigned char)*c);
+    for (i = 0; i < sizeof EMUS / sizeof EMUS[0]; ++i) {
+        snprintf(pat, sizeof pat, "/%s", EMUS[i].process);
+        if (strstr(low, pat)) return &EMUS[i];
+    }
+    return &EMUS[0];
+}
+
+static const char *const PORTABLE_SKIP[] = {"windows", "program files", "program files (x86)", "programdata", "users",
+                                            "$recycle.bin", "system volume information", "recovery", "node_modules", NULL};
+
+static void portable_scan(const char *dir, int depth, int *budget)
+{
+    DIR *d;
+    struct dirent *e;
+    if (depth > EXTRA_PORTABLE_DEPTH || *budget <= 0 || !(d = opendir(dir))) return;
+    while (*budget > 0 && (e = readdir(d))) {
+        char p[1100], user[1100];
+        bool skip = false;
+        if (e->d_name[0] == '.') continue;
+        (*budget)--;
+        for (int k = 0; PORTABLE_SKIP[k]; ++k)
+            if (!strcasecmp(e->d_name, PORTABLE_SKIP[k])) skip = true;
+        if (skip) continue;
+        join(p, sizeof p, dir, e->d_name);
+        if (!dir_at(p)) continue;
+        if (!strcasecmp(e->d_name, "nand") && child_ci(p, "user", user, sizeof user)) {
+            extra_add(def_of_path(p), p);
+            continue;
+        }
+        portable_scan(p, depth + 1, budget);
+    }
+    closedir(d);
+}
+
+static void volume_scan(const char *vol)
+{
+    char users[1100], u[1100], app[1100], roam[1100], r[1100], s[1100];
+    int budget = EXTRA_SCAN_ENTRIES;
+    bool has_users = child_ci(vol, "Users", users, sizeof users);
+    if (!has_users && !child_ci(vol, "Windows", r, sizeof r)) return;  /* not a Windows drive */
+    if (has_users) {
+        DIR *d = opendir(users);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            join(u, sizeof u, users, e->d_name);
+            if (!child_ci(u, "AppData", app, sizeof app) || !child_ci(app, "Roaming", roam, sizeof roam)) continue;
+            for (size_t i = 0; i < sizeof EMUS / sizeof EMUS[0]; ++i) {
+                const bool ryu = !strcmp(EMUS[i].name, "ryujinx");
+                const char *name = ryu ? "Ryujinx" : EMUS[i].process;
+                /* only the folder that holds the saves: the rest (shader caches) is thousands of files on NTFS */
+                if (child_ci(roam, name, r, sizeof r) && child_ci(r, ryu ? "bis" : "nand", s, sizeof s))
+                    extra_add(&EMUS[i], s);
+            }
+        }
+        if (d) closedir(d);
+    }
+    portable_scan(vol, 1, &budget);
+}
+
+static void extras_refresh(void)
+{
+    static const char *const bases[] = {"/mnt", "/media", "/run/media"};
+    const char *env = getenv("LARECOMP_SAVE_VOLUMES");
+    time_t now = time(NULL);
+    if (g_extra_at && now - g_extra_at < 300) return;
+    g_extra_at = now;
+    g_extra_n = 0;
+    if (env && *env) {
+        char list[2048], *save = NULL;
+        snprintf(list, sizeof list, "%s", env);
+        for (char *v = strtok_r(list, ":", &save); v; v = strtok_r(NULL, ":", &save)) volume_scan(v);
+        return;  /* the list replaces the mount points (a test, or a drive mounted somewhere else) */
+    }
+    for (size_t b = 0; b < sizeof bases / sizeof bases[0]; ++b) {
+        DIR *d = opendir(bases[b]);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            char v[1100];
+            if (e->d_name[0] == '.') continue;
+            join(v, sizeof v, bases[b], e->d_name);
+            volume_scan(v);  /* /mnt/windows, /media/windows */
+            if (b == 0) continue;
+            DIR *c = opendir(v);  /* /media/<user>/<drive>, /run/media/<user>/<drive> */
+            struct dirent *ce;
+            while (c && (ce = readdir(c))) {
+                char w[1100];
+                if (ce->d_name[0] == '.') continue;
+                join(w, sizeof w, v, ce->d_name);
+                volume_scan(w);
+            }
+            if (c) closedir(c);
+        }
+        if (d) closedir(d);
+    }
+}
+#endif
+
 int save_emu_find(SaveEmuHit *out, int max)
 {
     char data[1100], root[1100];
@@ -237,6 +392,13 @@ int save_emu_find(SaveEmuHit *out, int max)
         ctx.def = def;
         walk(root, &ctx, 0);
     }
+#ifndef _WIN32
+    extras_refresh();
+    for (i = 0; i < g_extra_n; ++i) {
+        ctx.def = g_extra[i].def;
+        walk(g_extra[i].path, &ctx, 0);
+    }
+#endif
     qsort(out, ctx.count, sizeof *out, compare_hits);
     return ctx.count;
 }
@@ -324,6 +486,14 @@ int save_emu_where(char *out, size_t cap)
         used += (size_t)snprintf(out + used, cap - used, "%s%s", used ? ", " : "", root);
         n++;
     }
+#ifndef _WIN32
+    extras_refresh();
+    for (i = 0; i < g_extra_n; ++i) {
+        if (used + strlen(g_extra[i].path) + 3 >= cap) break;
+        used += (size_t)snprintf(out + used, cap - used, "%s%s", used ? ", " : "", g_extra[i].path);
+        n++;
+    }
+#endif
     return n;
 }
 

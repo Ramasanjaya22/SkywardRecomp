@@ -19,8 +19,6 @@ volatile int g_inject_plus;
 uint64_t input_buttons_now(void) { return 0; }
 uint64_t guest_sym(const char *name) { (void)name; return 0; }
 void guest_call(Cpu *c, uint64_t address) { (void)c, (void)address; assert(!"No guest calls in the fixture"); }
-void run_timer_ending_movie(void) {}
-void run_timer_title(void) {}
 void pace_hitch(const char *why) { (void)why; }
 
 static int peak(const int16_t *s, int n) {

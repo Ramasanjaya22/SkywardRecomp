@@ -13,6 +13,7 @@ Each component below keeps its own license file inside the repository.
 | RenderDoc in-application API header | `third_party/renderdoc/` | MIT |
 | ReShade FX (parser, preprocessor and SPIR-V generator, Patrick Mours; upstream commit 7bf9de8b) | `third_party/reshade_fx/` | BSD-3-Clause, see `third_party/reshade_fx/LICENSE.md` |
 | ReShade FX runtime (ported from Longshot's `fx_*` files, same author) | `runtime/nvn/vulkan/reshade/` | MIT |
+| Starter ReShade set: Glamarye Fast Effects (Robert Jessop), Deband (Niklas Haas), CAS (AMD, ported by SLSNe / Marty McFly); `ReShade.fxh` / `ReShadeUI.fxh` and two presets written for this project | `third_party/reshade_defaults/` (shipped as `reshade-defaults/`) | MIT, each shader keeps its own copyright and license text; see `third_party/reshade_defaults/NOTICES.md` |
 | libarchive (7z/rar mod unpacking, linked) | `-larchive` | BSD-2-Clause |
 | AMD FidelityFX SDK FSR API headers (v2.4.0) | `third_party/fidelityfx/` | MIT, see `third_party/fidelityfx/LICENSE.md` |
 | AMD FidelityFX SDK v2.4.0 signed DLLs (`amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`, shipped in the Windows x64 release) | not in the repository: `tools/fetch_fsr.sh` | AMD's binary redistribution license, shipped as `AMD-FidelityFX-LICENSE.md` |

@@ -27,5 +27,11 @@ int main(int argc, char **argv) {
         printf("wanted|%d\n", reshade_import_wanted(argv[2]) ? 1 : 0);
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "seed")) {
+        int n = -1;
+        bool ok = reshade_import_seed(argv[2], argv[3], &n);
+        printf("seed|%d|%d\n", ok ? 1 : 0, n);
+        return ok ? 0 : 1;
+    }
     return 2;
 }

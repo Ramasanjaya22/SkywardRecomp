@@ -23,7 +23,6 @@
 #include "../renderer.h"
 #include "../pace.h"
 #include "../fg_account.h"
-#include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../temporal.h"
@@ -4115,7 +4114,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     static int jitter = -1;
     if (jitter < 0) { const char *e = getenv("LARECOMP_VK_JITTER"); jitter = e && atoi(e) != 0; }
     bool j = jitter || temporal_wanted();  // (the FSR and DLSS rows need jitter; the switch alone stays optional)
-    if (j && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO, as widescreen_scene_ubo reads it)
+    if (j && stage == 0 && idx == 5 && r.size == 320 && size >= 192 && size <= 320) {  // (the scene UBO: the camera's view, projection and view-projection)
         extern uint64_t vk_frame_counter(void);
         extern void renderer_get_scale(float *sx, float *sy);
         float u[80];
@@ -5585,7 +5584,6 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
 // Writes the descriptor set of one stage. gx..gz: compute group counts (driver constants).
 // pre_ii: texture descriptors already resolved by the caller (draw: fragment textures, needed earlier for the
 // viewport decision), or NULL.
-static float g_mirror_w;  // mirror mode's composite: its render target width (rscale[65].x; 0 otherwise)
 
 // (set reuse) what a set holds, one entry per descriptor written, in stage_set's order (fixed per program)
 typedef struct { uint32_t binding, type; uint64_t a, b, c; } SetEnt;
@@ -5594,7 +5592,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; VkDesc
 // dyn / ndyn: the set's dynamic offsets are appended at dyn[*ndyn] (binding order, as vkCmdBindDescriptorSets takes
 // them); NULL for programs without dynamic buffers (compute).
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
-                                 const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
+                                 const float tint[SHADER_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
                                  uint32_t *dyn, uint32_t *ndyn) {
     VkWriteDescriptorSet w[MAX_BIND];
     VkDescriptorBufferInfo bi[MAX_BIND];
@@ -5603,11 +5601,11 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
     int n = 0, nd = 0;
     int sg = stage == 1 ? 1 : 0;
     bool lean = cbuf_lean();
-    float rs[66][4];  // ([65]: mirror mode, renderer.m) (lean: only rows 0, 1..ntex and 65 are set and read)
+    float rs[66][4];  // ([65]: unused since mirror mode went, kept zero so the buffer keeps its layout) (lean: only rows 0, 1..ntex and 65 are set and read)
     if (!lean) memset(rs, 0, sizeof rs);
     rs[0][0] = rs[0][1] = 1; rs[0][2] = rs[0][3] = 0;
     if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
-    rs[65][0] = g_mirror_w; rs[65][1] = rs[65][2] = rs[65][3] = 0;
+    rs[65][0] = rs[65][1] = rs[65][2] = rs[65][3] = 0;
     for (int i = 0; i < p->nbinds; i++) {
         VkBindingInfo *b = &p->binds[i];
         if (b->set != set) continue;
@@ -5653,7 +5651,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             if (lean) bi[n] = ubo_span(rscale_dedupe(sg, (const float (*)[4])rs, si->ntex < 64 ? si->ntex : 64), sizeof rs);
             else bi[n] = ubo_span(copy_dedupe(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, sizeof rs, 256), sizeof rs);
         } else {
-            float zero[RECOLOUR_TINT_FLOATS] = {0};
+            float zero[SHADER_TINT_FLOATS] = {0};
             bi[n] = ubo_span(copy_dedupe(DEDUPE_TINT, tint ? tint : zero, sizeof zero, 256), sizeof zero);
         }
         w[n].pBufferInfo = &bi[n];
@@ -5904,7 +5902,6 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     vkey.glsl = fkey.glsl = 1;
     vkey.flip_y = fkey.flip_y = (r->flags & SR_FLIP_Y) != 0;
     vkey.depth_minus_one = (r->flags & SR_DEPTH_MINUS_ONE) != 0;
-    vkey.flip_x = fkey.flip_x = (r->flags & SR_FLIP_X) != 0;
     vkey.wide_k = fkey.wide_k = r->wide_k;
     for (int i = 0; i < r->nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
@@ -6134,12 +6131,12 @@ static bool topology(uint32_t mode, VkPrimitiveTopology *t, uint8_t *cls) {
 }
 
 // The draw's state as a variant record (shader_prep.h; as renderer.m: both backends record the same lines)
-static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
+static void rec_from_state(ShaderRec *r, uint32_t mode) {
     memset(r, 0, sizeof *r);
     r->kind = 'G';
     r->vs = shader_stage_hash(&st.program->stages[0]);
     r->fs = shader_stage_hash(&st.program->stages[1]);
-    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
+    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);
     r->nstream = (uint8_t)(st.nstream < 16 ? st.nstream : 16);
@@ -6321,30 +6318,23 @@ static void draw_(CmdRec *r, bool indexed) {
     Prog *pr = get_program(st.program, &vkey, &fkey);
     pr = program_ready(pr);
     if (!pr || atomic_load(&pr->state) != 1) { if (pr && atomic_load(&pr->state) == 2) diag_skipped_draw(r, indexed); /* DIAG(linkle) */ SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
-    g_mirror_w = 0;
-    {   // mirror mode (runtime/hle/mirror.c; as renderer.m): the scene's composite into the window image is mirrored
-        extern bool mirror_draw(bool composite);
-        extern bool mirror_scene_size(uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
+    {   // The scene composite (runtime/hle/scene_composite.c; as renderer.m): the draw that puts the scene image into the window image
+        extern bool scene_composite_size(uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
+        extern void scene_composite_seen(void);
         bool composite = false;
         if (st.rt.ncolor && st.rt.color[0] && renderer_texture_presented(st.rt.color[0]) && !(st.color_state[0] & 1) &&
             r->x[2] <= 6 && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
             st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height && pr->fi->ntex) {
             NvnTexture *t0 = shader_texture_object(1, &pr->fi->tex[0]);
-            composite = t0 && mirror_scene_size(t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
+            composite = t0 && scene_composite_size(t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
             extern void scene_size_log(bool composite, uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
             if (t0) scene_size_log(composite, t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
         }
-        if (mirror_draw(composite)) {
-            vkey.flip_x = fkey.flip_x = true;
-            pr = get_program(st.program, &vkey, &fkey);
-            pr = program_ready(pr);
-            if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); xw_skip(pr); return; }
-            g_mirror_w = (float)st.rt.color[0]->width;
-        }
+        if (composite) scene_composite_seen();
     }
     snap_apply(0, pr->vi->ssbo_read);  // (overlap) the storage slots the shaders read: a copy where the CPU rewrites the range
     snap_apply(1, pr->fi->ssbo_read);
-    {   // fragment-shader hash: interior backdrop detection (widescreen), skip lists, item twinkle (renderer.m)
+    {   // fragment-shader hash: widescreen_effect_stretch, skip lists, item twinkle (renderer.m)
         static uint64_t last_fs, last_hash;
         uint64_t fs = st.program->stages[1].code_addr;
         if (fs != last_fs) {
@@ -6363,10 +6353,6 @@ static void draw_(CmdRec *r, bool indexed) {
         for (int i = 0; i < nskip; i++) if (last_hash == skip[i]) { SKIP(SK_DEBUG_SKIP); return; }
         if (g_debug_frame && getenv("LARECOMP_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
         g_cur_fs_hash = last_hash;
-        extern void widescreen_backdrop_seen(uint64_t hash);
-        if (last_hash) widescreen_backdrop_seen(last_hash);
-        extern void widescreen_scene_ubo(const float *u, uint64_t size);  // (the camera's view-projection)
-        if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     if (g_debug_frame) debug_draw(pr, r, indexed);
     {  // DIAG(linkle4): once per FS that has bindless slots, log how each slot resolves on a real draw (no F9 needed)
@@ -6448,7 +6434,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!pp) {
             if (shader_rec_recording()) {
                 ShaderRec rec;
-                rec_from_state(&rec, vkey.flip_x, mode);
+                rec_from_state(&rec, mode);
                 rec.wide_k = vkey.wide_k;
                 shader_rec_note(&rec);
             }
@@ -6459,7 +6445,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 shader_first_visit("pipeline", vh, fh, ph);
                 if (prep_check_on()) {
                     ShaderRec rec;
-                    rec_from_state(&rec, vkey.flip_x, mode);
+                    rec_from_state(&rec, mode);
                     rec.wide_k = vkey.wide_k;
                     prep_check(&k, vh, fh, &rec);
                 }
@@ -6538,7 +6524,6 @@ static void draw_(CmdRec *r, bool indexed) {
 
     // ---- rasterizer
     uint8_t cull = st.poly[0];
-    if (vkey.flip_x) cull = 0;  // (mirror mode's composite: one full-screen quad, either winding)
     VkCullModeFlags cm = cull == 1 ? VK_CULL_MODE_FRONT_BIT : cull == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     if (ss_need(SS_CULL, ss.cull == cm)) { ss.cull = cm; rec_CmdSetCullMode(cb, cm); }
     bool ccw = st.poly[1] == 1;
@@ -6587,26 +6572,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (fknown) prof_hook_known++;
     }
 #define FTEX(i) (hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]))
-    float tint[RECOLOUR_TINT_FLOATS] = {0};
-    int recol[2] = {0, 0};  // Cosmetics recolour textures' classes (runtime/nvn/recolour.c)
-    if (pr->fi->uses_tint) {
-        for (int i = 0; i < pr->fi->ntex && fknown; i++) {
-            NvnTexture *t = FTEX(i);
-            const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
-            if (b && b->tp > 0) recolour_add(recol, recolour_class_of(b->tp - 1));
-        }
-        recolour_tint_draw(recol, tint);  // (the highlights below win)
-        // the HUD hearts (heart colour, Cosmetics tab)
-        extern int texpatch_heart_kind(int id);
-        extern void texpatch_heart_tint(int kind, float tint[8]);
-        int heart = 0;
-        for (int i = 0; i < pr->fi->ntex && fknown && !heart; i++) {
-            NvnTexture *t = FTEX(i);
-            const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
-            if (b && b->tp > 0) heart = texpatch_heart_kind(b->tp - 1);
-        }
-        if (heart) texpatch_heart_tint(heart, tint);
-    }
+    float tint[SHADER_TINT_FLOATS] = {0};
     // fragment textures are bound before deciding the viewport (tex_sc / tex_wh), rscale depends on the decision:
     // build the vertex set now and the fragment set after the decision (stage_set fills tex_sc for stage 1).
     if (prof) prof_dyn += SDL_GetTicksNS() - prof_td_;

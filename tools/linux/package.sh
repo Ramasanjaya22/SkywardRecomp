@@ -60,6 +60,7 @@ cp third_party/fonts/MaterialDesignIcons/materialdesignicons-subset.ttf "$APPDIR
 cp third_party/fonts/MaterialDesignIcons/LICENSE "$APPDIR/usr/bin/MaterialDesignIcons-LICENSE.txt"
 cp runtime/renhdrum/LICENSE-MIT "$APPDIR/usr/bin/RenHDrum-LICENSE.txt"  # (RenHDrum is inside the exe: runtime/hd_rumble_embed.c)
 cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
+cp -R third_party/reshade_defaults "$APPDIR/usr/bin/reshade-defaults"  # (starter ReShade set, MIT; runtime/reshade_import.h reshade_import_seed)
 if [ -n "$NGX" ]; then
     cp "$NGX"/libnvidia-ngx-dlss.so.* "$NGX"/libnvidia-ngx-dlssg.so.* "$APPDIR/usr/bin/"
     cp "$NGX/LICENSE.txt" "$APPDIR/usr/bin/NVIDIA-DLSS-LICENSE.txt"

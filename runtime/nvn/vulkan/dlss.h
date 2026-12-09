@@ -24,6 +24,14 @@ typedef struct DlssFrame {
     float near_z, far_z, fov_y;
 } DlssFrame;
 
+// The Vulkan extensions NGX asks for, appended to names[count..cap) (the new count is returned; names already there are
+// skipped, ones the loader / driver does not offer are left out). Called before vkCreateInstance / vkCreateDevice. Nothing
+// is added, and NGX is not touched, unless this run starts NGX: DLSS / DLAA chosen (dlss_why.h dlss_ngx_wanted), NVIDIA's
+// driver core present and, for the device, an NVIDIA GPU. The returned names stay valid for the process.
+unsigned dlss_instance_extensions(const char **names, unsigned count, unsigned cap);
+unsigned dlss_device_extensions(VkInstance instance, VkPhysicalDevice phys, const char **names, unsigned count,
+                                unsigned cap);
+
 void dlss_init(VkInstance instance, VkDevice dev, VkPhysicalDevice phys);
 void dlss_shutdown(void);
 

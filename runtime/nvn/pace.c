@@ -43,7 +43,7 @@
 //     the backoff.
 // Both count gameplay frames of one scene only (issue #92: a Vega 8 went back to 60 on the pause menu, ~13 passes a
 // frame, then ran gameplay at 40-55 fps - slow motion - for 2-4 s until held again): frames without the world on screen
-// (the pause menu, title, file select: no scene composite, mirror.c) don't count, and a scene change (level, camera
+// (the pause menu, title, file select: no scene composite, scene_composite.c) don't count, and a scene change (level, camera
 // zone - a dungeon room -, the menu opening or closing, a load) starts both over. And when the backend times the GPU
 // (pace_gpu_ns), its time per frame must fit too, on average under PACE_GPU_MS: CPU headroom says nothing on a
 // GPU-bound machine (under PACE_GPU_LATE_MS, or PACE_GPU_LATE_BACKOFF_MS when backing off, when frames shown late
@@ -90,7 +90,7 @@ static bool hold_30(bool on) {
     extern uint64_t pace_test_game_mgr;
     uint64_t fw = pace_test_game_mgr;
 #else
-    uint64_t fw = 0;  // SkywardRecomp: GA(GAME_MGR) and +0x4e2 are LA's; SS HD paces itself at 30 (hold_cadence), never write there
+    uint64_t fw = 0;  // SkywardRecomp: LA's game manager and its +0x4e2 are not SS's; SS HD paces itself at 30 (hold_cadence), never write there
 #endif
     if (!fw) return held = false;  // (between boots / before the game set up)
     volatile uint8_t *min = (volatile uint8_t *)(uintptr_t)(fw + FW_MIN_EXTRA_VSYNCS), *max = min + 1;
@@ -213,7 +213,7 @@ static void spike_test(void) {
 // screen: the pause menu, title, file select), else the level and camera zone, hashed.
 static uint64_t pace_scene(void) {
     extern int game_in_play(void);              // hle/warp.c
-    extern bool world_on_screen(void);          // hle/mirror.c
+    extern bool world_on_screen(void);          // hle/scene_composite.c
     extern const char *game_level_name(void);   // hle/widescreen.c
     extern uint64_t game_camera_zone(void);     // hle/widescreen.c
     if (!game_in_play() || !world_on_screen()) return 0;

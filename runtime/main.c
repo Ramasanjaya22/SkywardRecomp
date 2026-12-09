@@ -9,6 +9,7 @@
 #include "game_addresses.h"
 #include "gamelib.h"
 #include "paths.h"
+#include "reshade_import.h"
 #include "settings.h"
 #include "hle.h"
 #include "kernel.h"
@@ -247,6 +248,14 @@ int main(int argc, char **argv) {
     if (progress) {  // (no window: the start screen's setup, then exit)
         extern int launcher_prepare(const char *root, const char *game, const char *keys, FILE *out);
         exit(launcher_prepare(root, game, keys, progress));
+    }
+    {  // the small ReShade set the app ships: copied into <data root>/reshade/ once per version, never over a file
+        char defaults[1100];
+        int added = 0;
+        if (rt_resource("reshade-defaults", "third_party/reshade_defaults", defaults, sizeof defaults)) {
+            if (!reshade_import_seed(rt_data_root(), defaults, &added)) LOG("[reshade] default set: copy failed\n");
+            else if (added) LOG("[reshade] default set: %d files added to reshade/\n", added);
+        }
     }
     {  // an update (another version than last time): the saves backed up first; otherwise this session's automatic
        // backup, which skips an unchanged save (so no duplicates) and keeps the newest SAVE_BACKUP_KEEP

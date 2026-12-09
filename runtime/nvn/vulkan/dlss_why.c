@@ -25,8 +25,15 @@ const char *dlss_why_text(DlssWhy why)
     case DLSS_NEEDS_RTX:    return "DLSS needs an NVIDIA RTX GPU";
     case DLSS_NEEDS_DRIVER: return "NVIDIA's driver is too old for DLSS";
     case DLSS_NO_DRIVER_CORE: return "NVIDIA's driver files (_nvngx) are missing: reinstall the NVIDIA driver";
+    case DLSS_NOT_STARTED:  return "DLSS starts with the game: choose it, then restart";
+    case DLSS_CRASHED:      return "NVIDIA's DLSS crashed the game on an earlier start: it is tried again after a driver update";
     default:                return "unknown";
     }
+}
+
+bool dlss_ngx_wanted(bool dlss_or_dlaa_chosen, bool upscaler_auto, bool recommended_pending, bool forced_on)
+{
+    return dlss_or_dlaa_chosen || upscaler_auto || recommended_pending || forced_on;
 }
 
 const char *dlss_runtime_name(void)

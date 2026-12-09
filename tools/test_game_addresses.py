@@ -40,14 +40,16 @@ SS_NAMES = {'FRAME_CTRL_INTERVAL_SITE', 'FRAME_TIMESTEP', 'G3D_CULL_ASPECT_SITE'
             'SS_HIT_RANGE_SITE', 'SS_GAME_SPEED_SITE',
             'SS_RAM_HEARTS_CUR', 'SS_RAM_HEARTS_MAX', 'SS_RAM_RUPEES', 'SS_RAM_TYCOON_WALLET',
             'SS_RAM_STAMINA', 'SS_RAM_SHIELD_SLOT', 'SS_RAM_LOFTWING_A', 'SS_RAM_LOFTWING_B', 'SS_RAM_MOONJUMP_Y',
-            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C', 'NOTIFY_NULL_LISTENER_SITE'}  # names with a verified SS value; every other name must be 0
+            'SS_RAM_SKYWARD_A', 'SS_RAM_SKYWARD_B', 'SS_RAM_SKYWARD_C', 'NOTIFY_NULL_LISTENER_SITE',
+            'GAME_SCENE_PTR'}  # the names of the table: each has a verified SS value; a name is added with its feature
 assert list(VERSIONS)[0] == 'v1_0_0'
 tables = {}
 for key in VERSIONS:
     patch_values, runtime_values = load_table(table_path(key)), load_table(table_path(key, 'runtime'))
     assert not patch_values.keys() & runtime_values.keys(), f'{key}: define each address in one header'
     values = patch_values | runtime_values
-    assert all(v == 0 for name, v in values.items() if name not in SS_NAMES), f'{key}: LA leftover names must be 0'
+    assert values.keys() == SS_NAMES, f'{key}: only verified SS names (extra {sorted(values.keys() - SS_NAMES)}, missing {sorted(SS_NAMES - values.keys())})'
+    assert all(values.values()), f'{key}: every name needs a verified non-zero value'
     nonzero = [v for v in values.values() if v]
     assert len(nonzero) == len(set(nonzero)), f'{key}: use the existing name for shared addresses'
     tables[key] = (patch_values, runtime_values)

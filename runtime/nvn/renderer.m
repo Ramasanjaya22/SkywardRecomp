@@ -16,7 +16,6 @@
 #include "renderer.h"
 #include "pace.h"
 #include "shader_prep.h"
-#include "recolour.h"
 #include "slowframe.h"
 
 static id<MTLDevice> dev;
@@ -177,9 +176,6 @@ static float vp_sx = 1, vp_sy = 1, vp_ox = 0, vp_oy = 0;
 static float tex_sc[2][64][2];          // per bound texture slot: the contents' scale (for shaders' texel math)
 static float tex_fr[2][64][2];          // per bound texture slot: the part of the texture the contents occupy (Dynamic)
 static uint32_t tex_wh[2][64][2];       // per bound texture slot: guest size
-static int draw_heart;                  // ... a HUD / file select heart's: heart colour (Cosmetics tab)
-static int draw_recolour[2];            // ... Cosmetics recolour textures: their classes (runtime/nvn/recolour.c)
-static char draw_recolour_names[512];   // ... their names (LARECOMP_LOG_RECOLOUR_AT, test)
 #define RSCALE_BUFFER_INDEX 18
 
 static int debug_pass_no;
@@ -2004,10 +2000,6 @@ static int sampler_slots(int n, __strong id<MTLSamplerState> *smp, NvnSamplerDes
 }
 
 static void bind_textures(int stage, ShaderInfo *si) {
-    if (stage == 1) {
-        draw_heart = draw_recolour[0] = draw_recolour[1] = 0;
-        draw_recolour_names[0] = 0;
-    }
     bool mapped = si->ntex > MSL_MAX_SAMPLERS;  // (fragment only: the translator refuses such vertex shaders)
     __strong id<MTLSamplerState> msmp[64];
     NvnSamplerDesc *mdesc[64];
@@ -2024,18 +2016,6 @@ static void bind_textures(int stage, ShaderInfo *si) {
             NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
             if (e->tex) tex = sampled_texture(e->tex, &e->view, e->has_view, st_->type);
             else if (e->dead_format) nvn_dead_slot_sampled(e, tic);
-            if (e->tex && stage == 1) {
-                extern int renderer_texpatch_of(NvnTexture *t);
-                extern int texpatch_heart_kind(int id);
-                int id = renderer_texpatch_of(e->tex);
-                if (!draw_heart) draw_heart = texpatch_heart_kind(id);
-                recolour_add(draw_recolour, recolour_class_of(id));
-                if (recolour_name(id)) {
-                    size_t n = strlen(draw_recolour_names);
-                    snprintf(draw_recolour_names + n, sizeof draw_recolour_names - n, " t%d=%s(%d)", i, recolour_name(id),
-                             recolour_class_of(id));
-                }
-            }
             if (e->tex && i < 64) {
                 renderer_texture_scale(e->tex, &tex_sc[stage][i][0], &tex_sc[stage][i][1]);
                 renderer_texture_fraction(e->tex, &tex_fr[stage][i][0], &tex_fr[stage][i][1]);
@@ -2951,12 +2931,12 @@ static uint64_t pipeline_state_hash(Prog *pr) {
 }
 
 // The draw's state as a variant record (shader_prep.h): what its program and pipeline depend on, in NVN terms
-static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
+static void rec_from_state(ShaderRec *r, uint32_t mode) {
     memset(r, 0, sizeof *r);
     r->kind = 'G';
     r->vs = shader_stage_hash(&st.program->stages[0]);
     r->fs = shader_stage_hash(&st.program->stages[1]);
-    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
+    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);
     r->nstream = (uint8_t)(st.nstream < 16 ? st.nstream : 16);
@@ -3088,28 +3068,23 @@ static void draw(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
     Prog *pr = get_program(st.program, &vkey, &fkey);
     if (!pr || !pr->ready) { stat_skipped++; return; }
-    {   // mirror mode (runtime/hle/mirror.c): the scene's composite into the window image is drawn mirrored - the
-        // unblended full-screen draw sampling the scene image (the window images also serve as scratch
-        // targets earlier in the frame: those draws sample much smaller images; the HUD after it blends)
-        extern bool mirror_draw(bool composite);
-        extern bool mirror_scene_size(uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
+    {   // The scene composite (runtime/hle/scene_composite.c): the game's unblended full-screen draw into the window image that
+        // samples the scene image (the window images also serve as scratch targets earlier in the frame: those draws sample
+        // much smaller images; the HUD after it blends). Its presence says the world is on screen.
+        extern bool scene_composite_size(uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
+        extern void scene_composite_seen(void);
         bool composite = false;
         if (st.rt.ncolor && st.rt.color[0] && renderer_texture_presented(st.rt.color[0]) && !(st.color_state[0] & 1) &&
             r->x[2] <= 6 && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
             st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height && pr->fi->ntex) {
             NvnTexture *t0 = shader_texture_object(1, &pr->fi->tex[0]);
-            composite = t0 && mirror_scene_size(t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
+            composite = t0 && scene_composite_size(t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
             extern void scene_size_log(bool composite, uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
             if (t0) scene_size_log(composite, t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
         }
-        if (mirror_draw(composite)) {  // (the vertex flip mirrors a composite drawn with uvs, the fragment one a
-            vkey.flip_x = fkey.flip_x = true;  // composite reading pixel positions; get_program keys on vkey)
-            pr = get_program(st.program, &vkey, &fkey);
-            if (!pr || !pr->ready) { stat_skipped++; return; }
-        }
+        if (composite) scene_composite_seen();
     }
-    {   // Interiors/dungeons draw a 16:9 backdrop quad over the still-rendered overworld: frames that
-        // draw it are presented cropped to 16:9 (see backend_present).
+    {   // The fragment shader's hash: widescreen_effect_stretch, LARECOMP_SKIP_FSHASH, LARECOMP_LOG_FSHASH
         static uint64_t last_fs, last_hash;
         uint64_t fs = st.program->stages[1].code_addr;
         if (fs != last_fs) {
@@ -3132,21 +3107,6 @@ static void draw(CmdRec *r, bool indexed) {
             for (int i = 0; i < nskip; i++) if (last_hash == skip[i]) { stat_skipped++; return; }
         }
         g_cur_fs_hash = last_hash;
-        extern void widescreen_backdrop_seen(uint64_t hash);
-        if (last_hash) widescreen_backdrop_seen(last_hash);
-        extern void widescreen_scene_ubo(const float *u, uint64_t size);  // (the camera's view-projection)
-        if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
-        if (last_hash == 0x71fe31bbf03c3515ull && getenv("LARECOMP_LOG_INDOOR")) {
-            static uint64_t lf;
-            extern uint64_t renderer_present_count(void);
-            if (renderer_present_count() != lf) {
-                lf = renderer_present_count();
-                LOG("[backdrop] frame %llu count %llu rt %ux%u vp %.0f %.0f %.0f %.0f scissor %d %d %d %d\n", (unsigned long long)lf, r->x[2],
-                    st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->width : 0, st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->height : 0,
-                    st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3], st.scissor[0][0], st.scissor[0][1],
-                    st.scissor[0][2], st.scissor[0][3]);
-            }
-        }
     }
     static int log_rt_w = -1, log_rt_h;
     if (log_rt_w < 0) { const char *e = getenv("LARECOMP_LOG_RT"); log_rt_w = 0; if (e) sscanf(e, "%dx%d", &log_rt_w, &log_rt_h); }
@@ -3184,7 +3144,7 @@ static void draw(CmdRec *r, bool indexed) {
     id<MTLRenderPipelineState> pipe = pipe_tab[pslot].key ? (__bridge id<MTLRenderPipelineState>)pipe_tab[pslot].pipe : nil;
     if (!pipe) {
     ShaderRec rec;
-    rec_from_state(&rec, vkey.flip_x, (uint32_t)r->x[0]);
+    rec_from_state(&rec, (uint32_t)r->x[0]);
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     attachment_formats(pd);
     pipeline_desc(pd, pr, &rec);
@@ -3305,7 +3265,6 @@ static void draw(CmdRec *r, bool indexed) {
 
     // rasterizer
     uint8_t cull = st.poly[0];
-    if (vkey.flip_x) cull = 0;  // (mirror mode's composite: one full-screen quad, either winding)
     [enc setCullMode:cull == 1 ? MTLCullModeFront : cull == 2 ? MTLCullModeBack : MTLCullModeNone];
     bool ccw = st.poly[1] == 1;
     [enc setFrontFacingWinding:(ccw != vkey.flip_y) ? MTLWindingCounterClockwise : MTLWindingClockwise];
@@ -3450,39 +3409,10 @@ static void draw(CmdRec *r, bool indexed) {
         for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
             rs[1 + i][0] = tex_sc[1][i][0]; rs[1 + i][1] = tex_sc[1][i][1]; rs[1 + i][2] = tex_fr[1][i][0]; rs[1 + i][3] = tex_fr[1][i][1];
         }
-        if (fkey.flip_x) rs[65][0] = (float)st.rt.color[0]->width;  // (mirror mode: the composite's width, guest pixels)
-        [enc setFragmentBytes:rs length:(NSUInteger)(fkey.flip_x ? 66 : 1 + pr->fi->ntex) * 16 atIndex:RSCALE_BUFFER_INDEX];
+        [enc setFragmentBytes:rs length:(NSUInteger)(1 + pr->fi->ntex) * 16 atIndex:RSCALE_BUFFER_INDEX];
     }
-    {  // LARECOMP_LOG_RECOLOUR_AT=<frame>[,<frame>...] (test): each draw of those frames sampling a recognised
-       // texture (LARECOMP_RECOLOUR_NAMES=1: any of the overworld's), and the class it is tinted with
-        static const char *at;
-        static int init;
-        if (!init) init = 1, at = getenv("LARECOMP_LOG_RECOLOUR_AT");
-        extern uint64_t renderer_exec_frame(void);
-        if (at && draw_recolour_names[0]) {
-            long f = (long)renderer_exec_frame();
-            for (const char *p = at; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL)
-                if (atol(p) == f) {
-                    LOG("[recolour-draw] f%ld class %d/%d tint %d:%s\n", f, draw_recolour[0], draw_recolour[1], pr->fi->uses_tint,
-                        draw_recolour_names);
-                    break;
-                }
-        }
-    }
-    if (pr->fi->uses_tint) {  // per-draw highlight tint (golden unchecked pots, runtime/hle/pot_glow.c)
-        float tint[RECOLOUR_TINT_FLOATS] = {0};
-        recolour_tint_draw(draw_recolour, tint);  // (Cosmetics; the highlights below win)
-        {   // LARECOMP_RECOLOUR_FLASH=<text> (test, Metal): draws sampling a recognised texture whose name has <text>
-            // (LARECOMP_RECOLOUR_NAMES=1: any overworld map) turn magenta - which objects a texture is on
-            static const char *fl;
-            static int init;
-            if (!init) init = 1, fl = getenv("LARECOMP_RECOLOUR_FLASH");
-            if (fl && strstr(draw_recolour_names, fl)) {
-                memset(tint, 0, sizeof tint);
-                recolour_pack(tint, 0.83f, 4.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f);
-            }
-        }
-        if (draw_heart) { extern void texpatch_heart_tint(int kind, float tint[8]); texpatch_heart_tint(draw_heart, tint); }
+    if (pr->fi->uses_tint) {  // the per-draw tint: nothing sets one now (the recolours and highlights were LA's), so it is zero
+        float tint[SHADER_TINT_FLOATS] = {0};
         [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
     }
     for (int s = 0; s < 12; s++) {
@@ -4223,7 +4153,6 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     ShaderKey vkey = {0}, fkey = {0};
     vkey.flip_y = fkey.flip_y = (r->flags & SR_FLIP_Y) != 0;
     vkey.depth_minus_one = (r->flags & SR_DEPTH_MINUS_ONE) != 0;
-    vkey.flip_x = fkey.flip_x = (r->flags & SR_FLIP_X) != 0;
     for (int i = 0; i < r->nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
     uint64_t ck = prog_content_key(r->vs, r->fs, &vkey, &fkey);

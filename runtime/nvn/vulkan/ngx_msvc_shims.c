@@ -37,4 +37,19 @@ EXCEPTION_DISPOSITION __GSHandlerCheck(PEXCEPTION_RECORD record, void *frame, PC
     (void)record, (void)frame, (void)context, (void)dispatcher;
     return ExceptionContinueSearch;
 }
+
+// Control Flow Guard: NVIDIA's loader is built /guard:cf, so before every indirect call it runs
+// `call *__guard_check_icall_fptr` with the target in rcx (and `call *__guard_dispatch_icall_fptr` with it in rax).
+// mingw-w64's libmingwex defines both (mingw_cfguard_support.o), but keeps the no-op `ret` / `jmp *%rax` stubs they
+// point at in a `.00cfg` DATA section (no execute flag): lld keeps it that way, so the first indirect call inside NGX's
+// init faulted at the start of .00cfg (the player's "host pc" was a data address of the exe, its "lr" inside the NGX
+// loader). Defining the pointers here keeps that object out of the link and puts the stubs in .text.
+static void ngx_cfg_check_nop(void *target) { (void)target; }
+void (*__guard_check_icall_fptr)(void *) = ngx_cfg_check_nop;
+
+#ifdef __x86_64__
+__asm__(".text\n.p2align 4\nngx_cfg_dispatch_nop:\n    jmp *%rax\n");
+extern void ngx_cfg_dispatch_nop(void);
+void (*__guard_dispatch_icall_fptr)(void) = ngx_cfg_dispatch_nop;
+#endif
 #endif

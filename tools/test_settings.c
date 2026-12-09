@@ -112,14 +112,10 @@ int main(int argc, char **argv) {
         printf("stored=%d\n", g_settings.upscaler);
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names
+    if (argc == 2 && !strcmp(argv[1], "removed-keys")) {  // lines of removed features (test_settings_keys.py REMOVED_KEYS)
         settings_load();
-        assert(g_settings.tunic.pick == 3);                                          // Yellow (older tunic) -> Gold
-        assert(g_settings.hearts.pick == 9);                                         // Pink
-        assert(g_settings.hair.pick == COL_CUSTOM && g_settings.hair.rgb == 0x12AB34);
-        assert(g_settings.shield.pick == COL_DEFAULT);                               // unknown -> Default
-        assert(g_settings.skin.pick == COL_RANDOM);
-        settings_save();
+        assert(g_settings.show_fps && g_settings.zr_attack);  // (the lines before and after the removed ones still apply)
+        settings_save();  // rewrite for the test to check: the removed keys are not written back
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "zr-attack")) {  // the ZR sword jab toggle

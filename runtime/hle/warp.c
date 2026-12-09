@@ -4,13 +4,27 @@
 #include <stdint.h>
 
 #include "../hle.h"
+#include "game_scene.h"
 
 int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before the first boot nothing is loaded here
 
-// SS has no in-play signal yet; its real one will replace this.
+// The game is in play: its scene object exists, from a loaded file until the return to the title (cutscenes and the pause
+// menu included; the title, the file select and a reboot are not). SS's scene is dScGame_c, and the game keeps its pointer
+// in GA(GAME_SCENE_PTR). 0 where the table has no address for the build.
 int game_in_play(void) {
-    return 0;
+    static int last = -1;
+    int in = game_scene_alive(GA(GAME_SCENE_PTR), g_start_screen);
+    if (in != last) {  // (a change, from any thread: said once, so a log shows what the game was doing)
+        last = in;
+        LOG("[game] %s\n", in ? "the game scene is up: in play" : "no game scene: title, file select or loading");
+    }
+    return in;
 }
+
+// SS's stage name and camera zone are not known yet: nothing reads LA's. Frame pacing (runtime/nvn/pace.c) hashes them as
+// the scene a frame shows, the slow-frame log and the renderers' level-change checks compare the name.
+const char *game_level_name(void) { return "-"; }
+uint64_t game_camera_zone(void) { return 0; }
 
 // Debug: who calls vector::at() out of range? Log the guest return address and frame chain, then stop.
 HLE_FUNC("_ZNKSt3__120__vector_base_commonILb1EE20__throw_out_of_rangeEv", rt_vector_oor) {

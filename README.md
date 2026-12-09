@@ -24,14 +24,15 @@ app with a Vulkan renderer (Metal on macOS). Derived from [LAS Recomp](https://g
 ## How to play
 
 You need your own *Skyward Sword HD* **1.0.0 base game** (`01002DA013484000`, `v0`, no update): its `.nsp` or `.xci`
-with your Switch's `prod.keys`, a decrypted `.dnsp` or `.dxci` (no keys needed), or a folder with its `exefs` and `romfs`.
+with your Switch's `prod.keys`, a decrypted `.dnsp` or `.dxci` or a [`.nup`](https://github.com/a55uka/nup) (no keys needed),
+or a folder with its `exefs` and `romfs`.
 
 - **RecompLauncher:** install SkywardRecomp there and pick your copy (and `prod.keys` for a `.nsp`/`.xci`). It builds the
   game code once and keeps it up to date; its setup is in [`recomplauncher.json`](recomplauncher.json).
 - **By hand:** download the Windows zip from [Releases](https://github.com/Ramasanjaya22/SkywardRecomp/releases),
   unzip it somewhere you can write to, run `skywardrecomp.exe` and choose your copy (and `prod.keys` for a `.nsp`/`.xci`)
   on the start screen.
-- **Scripts:** `skywardrecomp --prepare --game=<folder or .nsp/.xci/.dnsp/.dxci> --keys=<prod.keys>` sets it up without a window
+- **Scripts:** `skywardrecomp --prepare --game=<folder or .nsp/.xci/.nup/.dnsp/.dxci> --keys=<prod.keys>` sets it up without a window
   (`progress <0..1> <step>` lines on stdout), then `skywardrecomp --play` starts the game.
 
 ## Demo
@@ -144,6 +145,9 @@ is accepted too.
 
 The Henriko download also carries ReShade presets and their shaders. The same **Install from zip...** or **Install from
 folder...** step copies them into `reshade/` under the data root; nothing from the download is bundled with the app.
+The app itself ships a small MIT-licensed starter set (the **SkywardRecomp_Subtle** and **SkywardRecomp_Glamarye**
+presets with the shaders they use: Deband, CAS and Glamarye Fast Effects), copied into `reshade/` the first time it runs
+and never over a file you have. Its authors and licenses are in `reshade/NOTICES.md`.
 Open **Visuals** on the start screen, switch **Post-processing** on and pick a preset by its file name. It applies live,
 on the game picture only, so the menu and on-screen text are never graded. The line under the switch reports what
 compiled and names any technique that failed. It's off at every launch and needs the Vulkan renderer; Metal has no

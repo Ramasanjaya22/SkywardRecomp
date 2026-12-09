@@ -527,8 +527,6 @@ const char *romfs_file_at(uint64_t off) {
     return NULL;
 }
 
-void romfs_file_read_hook(const char *path);
-
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
 typedef struct { uint64_t size; } Storage;
 
@@ -548,7 +546,6 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (path && path != last) {
                 last = path;
                 if (getenv("LARECOMP_LOG_FILES")) LOG("[fs] read %s\n", path);
-                romfs_file_read_hook(path);
             }
         }
         static uint64_t reads, bytes;
@@ -856,8 +853,6 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (n < 0) resp->result = errno_result();
         if (n > 0 && !f->scratch && strstr(f->path, "savedata")) {
             LOG("[save] read %s off %lld size %lld -> guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)b->addr);
-            extern void flags_ext_save_read(const char *path, uint64_t addr, int64_t off, int64_t size);
-            flags_ext_save_read(f->path, b->addr, off, n);
         }
         OUT(int64_t, 0) = n < 0 ? 0 : n;
         resp_size(resp, 8);
@@ -875,11 +870,6 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) { error = n ? errno : EIO; break; }
             done += n;
-        }
-        if (!error && !f->scratch && strstr(f->path, "savedata")) {
-            extern bool flags_ext_save_written(const char *path, uint64_t addr, int64_t off, int64_t size);
-            errno = 0;
-            if (!flags_ext_save_written(f->path, a->addr, off, size)) error = errno ? errno : EIO;
         }
         if (error && f->fs) file_failed(f, "write", error);
         else if (error) { errno = error; resp->result = errno_result(); }

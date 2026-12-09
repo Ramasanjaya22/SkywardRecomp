@@ -12,7 +12,7 @@ V=$L/rando-venv
 if [ ! -f "$V/.ok" ]; then
     rm -rf "$V" && python3.12 -m venv "$V"
     "$V/bin/python" -m pip install -q --upgrade pip
-    "$V/bin/python" -m pip install -q pyinstaller==6.22.3 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 cryptography
+    "$V/bin/python" -m pip install -q pyinstaller==6.22.3 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 cryptography zstandard
     touch "$V/.ok"
 fi
 for spec in skywardgen skywardextract; do

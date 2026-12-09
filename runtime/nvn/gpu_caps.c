@@ -104,6 +104,8 @@ const char *gpu_caps_reason_text(GpuWhy why) {
     case GPU_WHY_NO_DRIVER_CORE:  return "NVIDIA's driver files (_nvngx) were not found: reinstall the NVIDIA driver";
     case GPU_WHY_NEEDS_DRIVER:    return "NVIDIA's driver is too old for the engine: update the NVIDIA driver";
     case GPU_WHY_NEEDS_RTX:       return "DLSS needs an NVIDIA RTX GPU";
+    case GPU_WHY_STARTS_AT_LAUNCH: return "it starts with the game: choose it, then restart";
+    case GPU_WHY_VENDOR_CRASHED:  return "NVIDIA's code crashed the game on an earlier start: it is tried again after a driver update";
     default:                      return "unknown";
     }
 }
@@ -120,6 +122,8 @@ GpuWhy gpu_why_of_dlss(DlssWhy why) {
     case DLSS_NEEDS_RTX: return GPU_WHY_NEEDS_RTX;
     case DLSS_NEEDS_DRIVER: return GPU_WHY_NEEDS_DRIVER;
     case DLSS_NO_DRIVER_CORE: return GPU_WHY_NO_DRIVER_CORE;
+    case DLSS_NOT_STARTED: return GPU_WHY_STARTS_AT_LAUNCH;
+    case DLSS_CRASHED: return GPU_WHY_VENDOR_CRASHED;
     default: return GPU_WHY_NOT_CHECKED;
     }
 }

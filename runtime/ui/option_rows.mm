@@ -95,6 +95,11 @@ static int row(const char *label, const std::string &value, bool changed, const 
         return 0;
     }
     int idx = sf_rows();
+    // The duplicate counter below starts again every frame: a page built without opt_begin (the launcher's Saves page)
+    // never cleared it, so each row's id changed with every frame and its click (press and release, frames apart)
+    // never landed.
+    static int ids_frame = -1;
+    if (ids_frame != ImGui::GetFrameCount()) ids_frame = ImGui::GetFrameCount(), g_ids.clear();
     // a label a row above already has (Save Editor: Bombs, Magic Powder under Equipment and Ammo) gets an id of its
     // own: two rows with one id share the controller's cursor - ImGui kept the later one's place, so Up / Down from
     // the first went on from the second (a row far below, or the edge of the view)

@@ -42,7 +42,6 @@ extern "C" {
 #include "menu.h"
 extern "C" void input_cursor_show(void);  // runtime/hle/input.c (main thread: this is the event loop's)
 void input_reset(void);
-extern "C" int game_in_play(void);  // hle/warp.c
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
 extern "C" void cheats_draw(float scale);  // cheats.mm
 #if defined(__linux__) && defined(__x86_64__)
@@ -549,7 +548,12 @@ static void tab_display(void) {
         on = gpu_caps_selected_is(GPU_ENGINE_DLSS);
         snprintf(d, sizeof d, "NVIDIA's temporal upscaler (needs an RTX GPU). Reconstructs the image from the game's own "
                  "lower resolution.");
-        if (!gpu_caps_available(GPU_ENGINE_DLSS)) {
+        if (!gpu_caps_available(GPU_ENGINE_DLSS) && gpu_caps_why(GPU_ENGINE_DLSS) == GPU_WHY_STARTS_AT_LAUNCH) {
+            // (NVIDIA's NGX starts with the game, only when DLSS / DLAA is chosen: dlss.c. Usable now, applies at the next start)
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " It starts with the game: restart after choosing it.");
+            opt_restart_next();
+        } else if (!gpu_caps_available(GPU_ENGINE_DLSS)) {
             size_t l = strlen(d);
             snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_DLSS)));
             opt_disable_next();
@@ -576,7 +580,12 @@ static void tab_display(void) {
         char d[512];
         bool on = gpu_caps_selected_is(GPU_ENGINE_DLAA);
         snprintf(d, sizeof d, "NVIDIA's DLSS at the display's size: its anti-aliasing without scaling the image.");
-        if (!gpu_caps_available(GPU_ENGINE_DLAA)) {
+        if (!gpu_caps_available(GPU_ENGINE_DLAA) && gpu_caps_why(GPU_ENGINE_DLAA) == GPU_WHY_STARTS_AT_LAUNCH) {
+            // (NVIDIA's NGX starts with the game, only when DLSS / DLAA is chosen: dlss.c. Usable now, applies at the next start)
+            size_t l = strlen(d);
+            snprintf(d + l, sizeof d - l, " It starts with the game: restart after choosing it.");
+            opt_restart_next();
+        } else if (!gpu_caps_available(GPU_ENGINE_DLAA)) {
             size_t l = strlen(d);
             snprintf(d + l, sizeof d - l, " Unavailable here: %s.", gpu_caps_reason_text(gpu_caps_why(GPU_ENGINE_DLAA)));
             opt_disable_next();
@@ -662,10 +671,6 @@ static void tab_display(void) {
                "Added to the game's mip level of detail. Negative is sharper, with more shimmer at a distance.");
 #endif
     opt_section("Look");
-    opt_toggle("Remove screen blur", &g_settings.blur_removal, false,
-               "No tilt-shift blur at the top and bottom of the screen.");
-    opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false, "No Hero Mode icon on the HUD.");
-
     opt_choice("Screen filter", &g_settings.screen_filter, g_screen_filters, N_SCREEN_FILTERS, 0,
                "A filter over the whole picture, the HUD included.");
     opt_section("Defaults");

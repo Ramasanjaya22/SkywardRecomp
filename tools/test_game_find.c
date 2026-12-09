@@ -77,6 +77,37 @@ static void xci(const char *path, int key_area) {
     write_file(path, buf, sizeof buf);
 }
 
+static void put64(unsigned char *p, unsigned long long v) { for (int i = 0; i < 8; i++) p[i] = (unsigned char)(v >> (8 * i)); }
+
+// A .nup (NX Package, https://github.com/a55uka/nup): the superblock and a table of contents holding just the package records, which
+// is all game_find.c reads. kinds[i] 0 base / 1 update / 2 add-on, titles[i] its title id, has_trees: the base has an ExeFS and a RomFS.
+// cut > 0: the file is cut to that many bytes (a stopped copy), its header still names the full size.
+static void nup(const char *path, int n, const int *kinds, const unsigned long long *titles, int has_trees, long cut) {
+    unsigned char buf[0x80 + 0x30 + 0x40 * 8] = {0};
+    size_t toc = 0x30 + 0x40 * (size_t)n, total = 0x80 + toc;
+    memcpy(buf, "NUP\x01", 4);
+    buf[4] = 0x80;  // header_size
+    buf[6] = 1;     // header_version
+    put64(buf + 8, 0x80), put64(buf + 0x10, toc);
+    put64(buf + 0x38, (total + 15) / 16 * 16), put64(buf + 0x40, total);
+    put32(buf + 0x48, (unsigned)n);
+    memcpy(buf + 0x80, "TOC\x01", 4);
+    put32(buf + 0x84, (unsigned)n);
+    for (int i = 0; i < n; i++) {
+        unsigned char *r = buf + 0x80 + 0x30 + 0x40 * i;
+        put64(r, titles[i]);
+        put32(r + 0xC, has_trees ? 1 : 0xFFFFFFFFu), put32(r + 0x10, has_trees ? 2 : 0xFFFFFFFFu);
+        put32(r + 0x14, kinds[i] == 1 ? 65536u : 0);
+        r[0x18] = (unsigned char)kinds[i];
+    }
+    write_file(path, buf, cut > 0 && (size_t)cut < total ? (size_t)cut : total);
+}
+
+#define T_BASE 0x01002DA013484000ull
+static const int K_BASE[] = {0}, K_BASE_UPD[] = {0, 1}, K_UPD[] = {1}, K_ADDON[] = {2};
+static const unsigned long long T_ONE[] = {T_BASE}, T_TWO[] = {T_BASE, T_BASE}, T_DLC[] = {0x01002DA013485001ull},
+                                T_OTHER[] = {0x0100F43008C44000ull};
+
 static const char *const BASE[] = {"01002da013484000000000000000000a.tik", "aaaa.nca", "bbbb.cnmt.nca", "01002da013484000000000000000000a.cert"};
 static const char *const UPDATE[] = {"01002da013484800000000000000000a.tik", "cccc.nca", "dddd.cnmt.nca"};
 static const char *const DLC[] = {"01002da013485000000000000000000a.tik", "eeee.nca"};
@@ -270,6 +301,59 @@ int main(int argc, char **argv) {
     CHECK(game_package_needs_keys("Zelda [01002DA013484000][v0].nsp") && game_package_needs_keys("/games/Zelda.xci"), "K: a .nsp / .xci still needs keys");
     CHECK(game_package_needs_keys("Zelda.nsz") && game_package_needs_keys("Zelda.nca") && game_package_needs_keys("Zelda") && game_package_needs_keys("Zelda.dnsp.bak"),
           "K: other or no extension is treated as encrypted (the safe default)");
+
+    // U: .nup packages (the NX Package format): unencrypted, so no keys; a base holding its update names itself as the update;
+    // an update-only .nup goes with a .nup game only
+    if (!g_legacy) {
+        CHECK(!game_package_needs_keys("Zelda.nup") && !game_package_needs_keys("ZELDA.NUP"), "U: a .nup needs no keys");
+        path_of(p, sizeof p, "U_both", "Skyward.nup"); nup(p, 2, K_BASE_UPD, T_TWO, 1, 0);
+        path_of(p, sizeof p, "U_both", ""); find(p, &g);
+        CHECK(ends_with(g.nsp, "/U_both/Skyward.nup"), "U: picked '%s'", g.nsp);
+        CHECK(!strcmp(g.update, g.nsp), "U: the update is the same file: '%s'", g.update);
+        game_find_describe(&g, text, sizeof text);
+        CHECK(strstr(text, "also holds the update"), "U: says the file holds the update:\n%s", text);
+        CHECK(game_nup_has_update(g.nsp) && !game_nup_has_update("/nowhere.nup"), "U: has_update");
+
+        path_of(p, sizeof p, "U_base", "Skyward.nup"); nup(p, 1, K_BASE, T_ONE, 1, 0);
+        path_of(p, sizeof p, "U_base", ""); find(p, &g);
+        CHECK(ends_with(g.nsp, "/U_base/Skyward.nup") && !g.update[0], "U: a base-only .nup: '%s' + update '%s'", g.nsp, g.update);
+        path_of(p, sizeof p, "U_base", "Skyward.nup"); game_find(p, NULL, &g);
+        CHECK(ends_with(g.nsp, "/U_base/Skyward.nup"), "U: the .nup given directly: '%s'", g.nsp);
+
+        path_of(p, sizeof p, "U_split", "game.nup"); nup(p, 1, K_BASE, T_ONE, 1, 0);
+        path_of(p, sizeof p, "U_split", "update.nup"); nup(p, 1, K_UPD, T_ONE, 1, 0);
+        path_of(p, sizeof p, "U_split", ""); find(p, &g);
+        CHECK(ends_with(g.nsp, "/U_split/game.nup") && ends_with(g.update, "/U_split/update.nup"), "U: split game and update: '%s' + '%s'", g.nsp, g.update);
+
+        // a .nup update does not go with an .nsp game, nor an .nsp update with a .nup game
+        path_of(p, sizeof p, "U_mixed", "game.nsp"); pfs0(p, BASE, 4, 0);
+        path_of(p, sizeof p, "U_mixed", "update.nup"); nup(p, 1, K_UPD, T_ONE, 1, 0);
+        path_of(p, sizeof p, "U_mixed", ""); find(p, &g);
+        CHECK(ends_with(g.nsp, "/U_mixed/game.nsp") && !g.update[0], "U: no .nup update for an .nsp game: '%s' + '%s'", g.nsp, g.update);
+        game_find_describe(&g, text, sizeof text);
+        CHECK(strstr(text, "update.nup") && strstr(text, "another format"), "U: says why the update was left out:\n%s", text);
+        path_of(p, sizeof p, "U_mixed2", "game.nup"); nup(p, 1, K_BASE, T_ONE, 1, 0);
+        path_of(p, sizeof p, "U_mixed2", "update.nsp"); pfs0(p, UPDATE, 3, 0);
+        path_of(p, sizeof p, "U_mixed2", ""); find(p, &g);
+        CHECK(ends_with(g.nsp, "/U_mixed2/game.nup") && !g.update[0], "U: no .nsp update for a .nup game: '%s' + '%s'", g.nsp, g.update);
+
+        // nothing usable: add-on, another game, an update alone, a base without its trees, a cut copy, a file that is no NUP
+        path_of(p, sizeof p, "U_none", "dlc.nup"); nup(p, 1, K_ADDON, T_DLC, 1, 0);
+        path_of(p, sizeof p, "U_none", "other.nup"); nup(p, 1, K_BASE, T_OTHER, 1, 0);
+        path_of(p, sizeof p, "U_none", "update_only.nup"); nup(p, 1, K_UPD, T_ONE, 1, 0);
+        path_of(p, sizeof p, "U_none", "notrees.nup"); nup(p, 1, K_BASE, T_ONE, 0, 0);
+        path_of(p, sizeof p, "U_none", "cut.nup"); nup(p, 1, K_BASE, T_ONE, 1, 0x90);
+        path_of(p, sizeof p, "U_none", "garbage.nup"); write_file(p, "this is not a package at all, it is long enough for a header...........................................................................................", 200);
+        path_of(p, sizeof p, "U_none", ""); find(p, &g);
+        CHECK(!g.nsp[0] && !g.update[0], "U: nothing usable, picked '%s' + '%s'", g.nsp, g.update);
+        game_find_describe(&g, text, sizeof text);
+        CHECK(strstr(text, "dlc.nup") && strstr(text, "DLC or an add-on"), "U: the add-on is explained:\n%s", text);
+        CHECK(strstr(text, "other.nup") && strstr(text, "another game"), "U: the other game is explained:\n%s", text);
+        CHECK(strstr(text, "update_only.nup") && strstr(text, "base game's package is needed"), "U: the lone update is explained:\n%s", text);
+        CHECK(strstr(text, "notrees.nup") && strstr(text, "ExeFS and RomFS"), "U: the base without trees is explained:\n%s", text);
+        CHECK(strstr(text, "cut.nup") && strstr(text, "cut short"), "U: the cut copy is explained:\n%s", text);
+        CHECK(strstr(text, "garbage.nup") && strstr(text, "NUP header"), "U: the non-package is explained:\n%s", text);
+    }
 
     // G: empty folder, and a folder of unrelated files only
     path_of(p, sizeof p, "G_empty", ""); mkdirs(p); find(p, &g);

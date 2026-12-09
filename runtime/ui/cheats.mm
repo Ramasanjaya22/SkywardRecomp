@@ -1,6 +1,6 @@
 // Skyward Sword HD cheats (Issue #23): RAM writes once per presented frame (runtime/nvn/*/present_hooks) and the
-// code patches tools/patches.py emits. SS has no in-play signal yet (runtime/hle/warp.c game_in_play is 0), so the
-// menu's settings are the only guard; every write is to the game's own save state in BSS, which a save load refills.
+// code patches tools/patches.py emits. game_in_play() (runtime/hle/warp.c) now says whether the game scene is up, but the
+// writes do not ask it yet, so the menu's settings are the only guard; every write is to the game's own save state in BSS, which a save load refills.
 #include "../game_addresses.h"
 #include <math.h>
 #include <stdint.h>

@@ -26,12 +26,27 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+      # ccache: the app is ~125 compiles and the build was 220 s of a 327 s job. The cache is restored from the newest
+      # earlier run (main's, for a PR); the compiler is keyed by its version text, not its mtime
+      - name: ccache
+        run: |
+          command -v ccache >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends ccache; }
+          { echo "CCACHE_DIR=$PWD/build/.ccache"; echo "CCACHE_BASEDIR=$PWD"; echo "CCACHE_NOHASHDIR=true"; echo "CCACHE_MAXSIZE=300M"
+            echo "CCACHE_COMPILERCHECK=string:$(clang --version | tr '\n' ' ')"; } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build/.ccache
+          key: ccache-linux-${{ github.sha }}
+          restore-keys: ccache-linux-
       - name: App builds
-        run: make -j"$(nproc)" build/skywardrecomp DEPS="/opt/sdl3"
+        run: make -j"$(nproc)" CCACHE=ccache build/skywardrecomp DEPS="/opt/sdl3"
+      - name: ccache statistics
+        if: always()
+        run: ccache -s
       # the start screen's extractor (tools/test_prepare.py runs it): a source checkout runs tools/extract.py with
       # tools/venv, as docs/linux.md sets it up (make tools-venv skips itself under CI)
       - name: Extractor's Python packages
-        run: python3 -m venv tools/venv && tools/venv/bin/pip install -q lz4 capstone unicorn cryptography
+        run: python3 -m venv tools/venv && tools/venv/bin/pip install -q lz4 capstone unicorn cryptography zstandard
       - name: Build cache and resume tests
         run: |
           python3 tools/test_build_cache.py
@@ -76,6 +91,10 @@ jobs:
         run: python3 tools/test_dynres.py
       - name: Graphics capability table (pure C)
         run: python3 tools/test_gpu_caps.py
+      - name: NGX crash guard (pure C)
+        run: python3 tools/test_dlss_guard.py
+      - name: SS game scene signal (pure C)
+        run: python3 tools/test_game_scene.py
       - name: Present slot scheduler (pure C)
         run: python3 tools/test_present_slots.py
       - name: Frame presenter measure path (pure C)
@@ -102,6 +121,8 @@ jobs:
         run: python3 tools/test_fps_target.py
       - name: Perf summary test
         run: python3 tools/test_perfstat.py
+      - name: Module boundaries and game-address rules
+        run: python3 tools/test_boundaries.py
       - name: Slow-frame log test
         run: python3 tools/test_slowframe.py
       - name: Game code flags and GEN_BIG marking
@@ -157,8 +178,9 @@ jobs:
       - name: Update (1.0.1) RomFS merge tests
         run: |
           python3 -m venv build/ci-venv
-          build/ci-venv/bin/python -m pip install -q cryptography
+          build/ci-venv/bin/python -m pip install -q cryptography zstandard
           build/ci-venv/bin/python tools/test_extract_update.py
+          build/ci-venv/bin/python tools/test_nup.py
       - name: Vulkan synchronization failure regression
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics
@@ -198,6 +220,8 @@ jobs:
           /opt/venv/bin/python tools/test_simd.py --encodings 3000 --cases 4 --jobs "$(nproc)"
       - name: Jump tables resolve with either SIMD lowering
         run: /opt/venv/bin/python tools/test_jump_table.py
+      - name: CPU / GPU overlap (deferred fence, storage snapshots, no GPU)
+        run: python3 tools/test_vulkan_overlap.py
 
   macos:
     runs-on: macos-15  # (GitHub-hosted Apple Silicon; free for public repositories)
@@ -209,7 +233,7 @@ jobs:
         run: make -j"$(sysctl -n hw.ncpu)" build/skywardrecomp
       # (as in the linux job: tools/test_prepare.py runs the source checkout's extractor, which uses tools/venv)
       - name: Extractor's Python packages
-        run: python3 -m venv tools/venv && tools/venv/bin/pip install -q lz4 capstone unicorn cryptography
+        run: python3 -m venv tools/venv && tools/venv/bin/pip install -q lz4 capstone unicorn cryptography zstandard
       - name: SIMD rounding and host-state regression
         run: |
           clang -std=gnu11 -O1 -pthread tools/test_simd_rounding.c -o build/test-simd-rounding
@@ -249,6 +273,10 @@ jobs:
         run: python3 tools/test_dynres.py
       - name: Graphics capability table (pure C)
         run: python3 tools/test_gpu_caps.py
+      - name: NGX crash guard (pure C)
+        run: python3 tools/test_dlss_guard.py
+      - name: SS game scene signal (pure C)
+        run: python3 tools/test_game_scene.py
       - name: Present slot scheduler (pure C)
         run: python3 tools/test_present_slots.py
       - name: Frame presenter measure path (pure C)
@@ -275,6 +303,8 @@ jobs:
         run: python3 tools/test_fps_target.py
       - name: Perf summary test
         run: python3 tools/test_perfstat.py
+      - name: Module boundaries and game-address rules
+        run: python3 tools/test_boundaries.py
       - name: Slow-frame log test
         run: python3 tools/test_slowframe.py
       - name: Game code flags and GEN_BIG marking
@@ -316,8 +346,9 @@ jobs:
       - name: Update (1.0.1) RomFS merge tests
         run: |
           python3 -m venv build/ci-venv
-          build/ci-venv/bin/python -m pip install -q cryptography
+          build/ci-venv/bin/python -m pip install -q cryptography zstandard
           build/ci-venv/bin/python tools/test_extract_update.py
+          build/ci-venv/bin/python tools/test_nup.py
       - name: Vulkan synchronization failure regression
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics
@@ -344,15 +375,59 @@ jobs:
           update: true
           install: make git python
           pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
-            vulkan-memory-allocator:p libarchive:p
+            vulkan-memory-allocator:p libarchive:p ccache:p
       # MSYS2 ships clang, clang++, clang-cpp and clang-cl as hardlinks of one file, and LLVM takes the driver mode from
       # the name GetModuleFileNameW returns, which can be another link's: a bare clang then compiled C as C++
       # ("treating 'c' input as 'c++'", 2026-12-02). Give each name its own copy
       # (clang-cl is then the last name left on the original file; replacing it failed with "Permission denied")
       - name: Separate the clang drivers
         run: for n in clang clang++ clang-cpp; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
+      - name: ccache
+        run: |
+          { echo "CCACHE_DIR=$(cygpath -m "$PWD")/build/.ccache"; echo "CCACHE_BASEDIR=$(cygpath -m "$PWD")"; echo "CCACHE_NOHASHDIR=true"
+            echo "CCACHE_MAXSIZE=300M"; echo "CCACHE_COMPILERCHECK=string:$(clang --version | tr '\n' ' ')"; } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build/.ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
       - name: App builds
-        run: make -j"$(nproc)" build/skywardrecomp.exe
+        run: make -j"$(nproc)" CCACHE=ccache build/skywardrecomp.exe
+      - name: ccache statistics
+        if: always()
+        run: ccache -s
+      - name: Windowless setup for RecompLauncher (--prepare, no game files)
+        run: python3 tools/test_prepare.py
+
+  # The tests need no app build (only the windowless-setup test above does), so they run beside the build and not after it:
+  # a job costs ~2 min of MSYS2 setup, so one more is worth it only for the ~1 min of tests it hides behind the build.
+  windows-tests:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: LF line endings, as tools/setup_windows.ps1 sets for clones
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      # MSYS2 UCRT64 with the packages tools/setup_windows.ps1 installs (minus the debugger / validation layers),
+      # binutils for windres (the exe's icon), git for tools/test_translate.sh
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make git python
+          pacboy: clang:p lld:p binutils:p python:p python-cryptography:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
+            vulkan-memory-allocator:p libarchive:p ccache:p
+      # MSYS2 ships clang, clang++, clang-cpp and clang-cl as hardlinks of one file, and LLVM takes the driver mode from
+      # the name GetModuleFileNameW returns, which can be another link's: a bare clang then compiled C as C++
+      # ("treating 'c' input as 'c++'", 2026-12-02). Give each name its own copy
+      # (clang-cl is then the last name left on the original file; replacing it failed with "Permission denied")
+      - name: Separate the clang drivers
+        run: for n in clang clang++ clang-cpp; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
+      - name: Folder for the test programs (make creates it in the build job)
+        run: mkdir -p build
       - name: Build cache and resume tests
         run: |
           python3 tools/test_build_cache.py
@@ -362,6 +437,8 @@ jobs:
         run: python3 tools/test_save.py
       - name: Settings keys frozen
         run: python3 tools/test_settings_keys.py
+      - name: NGX crash guard (wide-path file access)
+        run: python3 tools/test_dlss_guard.py
       - name: Game-files delete guard (junctions, outside the data folder)
         run: python3 tools/test_delete_guard.py
       - name: Game-file detection (the right .nsp among unrelated, update, DLC and damaged files)
@@ -369,6 +446,8 @@ jobs:
           python3 tools/test_game_find.py
       - name: Update (1.0.1) RomFS merge tests
         run: python3 tools/test_extract_update.py
+      - name: NUP packages (read, extract, update overlay; raw files only, MSYS Python has no zstandard)
+        run: python3 tools/test_nup.py
       - name: Data folder move (cut off at every step)
         run: python3 tools/test_data_move.py
       - name: Save data backups (create, restore, import, retention)
@@ -377,16 +456,18 @@ jobs:
         run: python3 tools/test_fps_target.py
       - name: Perf summary test
         run: python3 tools/test_perfstat.py
+      - name: Module boundaries and game-address rules
+        run: python3 tools/test_boundaries.py
       - name: Slow-frame log test
         run: python3 tools/test_slowframe.py
+      - name: CPU / GPU overlap (deferred fence, storage snapshots, no GPU)
+        run: python3 tools/test_vulkan_overlap.py
       - name: Game code flags and GEN_BIG marking
         run: python3 tools/test_gen_opt.py
       - name: Pipeline cache save policy
         run: python3 tools/test_pcache.py
       - name: Keep an existing extraction
         run: python3 tools/test_extract_current.py
-      - name: Windowless setup for RecompLauncher (--prepare, no game files)
-        run: python3 tools/test_prepare.py
       - name: Movie extractor lifecycle and audio regression
         run: |
           clang -std=gnu11 -O1 tools/test_movie_extractor.c -lavformat -lavcodec -lavutil -lswscale -o build/test-movie-extractor.exe

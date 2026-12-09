@@ -3,8 +3,8 @@
 // the right, instead of tooltips. A / click changes a row (toggle / next value), left / right step it.
 //
 //   opt_begin("##general", scale);
-//   opt_section("Difficulty");
-//   if (opt_toggle("One-hit KO", &g_settings.diff_ohko, false, "Any hit defeats Link.")) settings_save();
+//   opt_section("On screen");
+//   if (opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.")) settings_save();
 //   opt_end();
 #pragma once
 

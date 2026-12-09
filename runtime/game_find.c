@@ -1,4 +1,4 @@
-// Finds the user's game in a folder they picked (runtime/game_find.h): the extracted files, or a base-game .nsp / .xci package.
+// Finds the user's game in a folder they picked (runtime/game_find.h): the extracted files, or a base-game .nsp / .xci / .nup package.
 #include "game_find.h"
 
 #include <dirent.h>
@@ -37,12 +37,16 @@ static int has_ext(const char *name, const char *ext) {
     return n > e && ieq(name + n - e, ext);
 }
 
-// The package formats: .nsp / .dnsp (PFS0; .dnsp is decrypted, so it needs no prod.keys) and .xci / .dxci (cartridge images).
+// The package formats: .nsp / .dnsp (PFS0; .dnsp is decrypted, so it needs no prod.keys), .xci / .dxci (cartridge images) and
+// .nup (the NX Package format, https://github.com/a55uka/nup: unencrypted ExeFS / RomFS trees, so no keys either).
 static int is_xci_ext(const char *name) { return has_ext(name, ".xci") || has_ext(name, ".dxci"); }
-static int is_package_ext(const char *name) { return has_ext(name, ".nsp") || has_ext(name, ".dnsp") || is_xci_ext(name); }
+static int is_nup_ext(const char *name) { return has_ext(name, ".nup"); }
+static int is_package_ext(const char *name) {
+    return has_ext(name, ".nsp") || has_ext(name, ".dnsp") || is_xci_ext(name) || is_nup_ext(name);
+}
 
 int game_package_needs_keys(const char *path) {
-    return !(has_ext(path, ".dnsp") || has_ext(path, ".dxci"));
+    return !(has_ext(path, ".dnsp") || has_ext(path, ".dxci") || is_nup_ext(path));
 }
 
 static int is_dir(const char *p) {
@@ -71,6 +75,70 @@ static int hex_run(const char *s, size_t n) {
     return 1;
 }
 
+// A .nup: a superblock ("NUP" and its major version, sizes, package count) and a table of contents that starts with one 0x40-byte
+// record per package (title id, ExeFS / RomFS directories, version, kind, flags). Only those are read here, a few hundred bytes
+// of a multi-GB file; tools/extract.py checks the table's SHA-256 and every file's when it opens the package.
+// has_update (may be NULL): set when the file holds an update package for the game besides the base.
+#define NUP_KIND_BASE 0
+#define NUP_KIND_UPDATE 1
+#define NUP_NO_DIR 0xFFFFFFFFu
+static int nup_classify(const char *path, char *why, size_t why_size, int *has_update) {
+#define NBAD(...) do { snprintf(why, why_size, __VA_ARGS__); fclose(f); return GAME_NSP_BAD; } while (0)
+    if (has_update) *has_update = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(why, why_size, "can't be opened (permissions, or the file is in use)"); return GAME_NSP_BAD; }
+    if (FSEEK64(f, 0, SEEK_END) != 0) NBAD("can't be read");
+    long long size = (long long)FTELL64(f);
+    unsigned char sb[0x80];
+    if (FSEEK64(f, 0, SEEK_SET) != 0 || size < 0x80 || fread(sb, 1, sizeof sb, f) != sizeof sb)
+        NBAD("too small to be a game package (%lld bytes): an incomplete download or copy?", size);
+    if (memcmp(sb, "NUP", 3) || sb[3] != 1) NBAD("not a version 1 NUP package: it doesn't start with a NUP header (wrong file type, or damaged)");
+    uint64_t toc_offset = le64(sb + 8), toc_size = le64(sb + 0x10), file_size = le64(sb + 0x40);
+    uint32_t count = le32(sb + 0x48);
+    if (file_size != (uint64_t)size) NBAD("cut short: the file is %lld bytes but its header says %llu (an incomplete download or copy?)", size, (unsigned long long)file_size);
+    if (count == 0 || count > 64 || toc_offset != (uint64_t)(sb[4] | sb[5] << 8) || toc_size < 0x30 + 0x40ull * count ||
+        toc_offset > (uint64_t)size || toc_size > (uint64_t)size - toc_offset)
+        NBAD("damaged: the package's table of contents is out of range");
+    unsigned char head[0x30 + 0x40 * 64];
+    size_t want = 0x30 + 0x40 * (size_t)count;
+    if (FSEEK64(f, (long long)toc_offset, SEEK_SET) != 0 || fread(head, 1, want, f) != want) NBAD("can't be read");
+    fclose(f);
+    if (memcmp(head, "TOC", 3) || head[3] != 1) { snprintf(why, why_size, "damaged: the package's table of contents is not valid"); return GAME_NSP_BAD; }
+    int base = 0, base_files = 0, update = 0, addon = 0, other = 0;
+    uint64_t first_other = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const unsigned char *r = head + 0x30 + 0x40 * i;
+        uint64_t title = le64(r);
+        uint32_t exefs = le32(r + 0xC), romfs = le32(r + 0x10);
+        unsigned kind = r[0x18];
+        int ours = title == TITLE_BASE || title == TITLE_UPDATE;
+        if (ours && kind == NUP_KIND_BASE) { base = 1; if (exefs != NUP_NO_DIR && romfs != NUP_NO_DIR) base_files = 1; }
+        else if (ours && kind == NUP_KIND_UPDATE) update = 1;
+        else { if (kind == 2) addon = 1; if (!other) first_other = title; other = 1; }
+    }
+    if (base) {
+        if (!base_files) { snprintf(why, why_size, "the package holds the game's base program but not both its ExeFS and RomFS"); return GAME_NSP_BAD; }
+        if (has_update) *has_update = update;
+        why[0] = 0;
+        return GAME_NSP_BASE;
+    }
+    if (update) {
+        snprintf(why, why_size, "an update-only package (title id %016llX): the base game's package is needed", (unsigned long long)TITLE_UPDATE);
+        return GAME_NSP_UPDATE;
+    }
+    snprintf(why, why_size, addon || first_other >> 12 == (TITLE_BASE >> 12) + 1
+                 ? "DLC or an add-on (title id %016llX), not the game itself"
+                 : "another game (title id %016llX), not Skyward Sword HD (01002DA013484000)", (unsigned long long)first_other);
+    return GAME_NSP_OTHER;
+#undef NBAD
+}
+
+int game_nup_has_update(const char *path) {
+    char why[200];
+    int has = 0;
+    return is_nup_ext(path) && nup_classify(path, why, sizeof why, &has) == GAME_NSP_BASE && has;
+}
+
 // A .nsp is a PFS0 container: "PFS0", file count, string table size, then 24-byte entries (offset, size, name offset), the names, the data.
 // Only the table is read (a few KB of a multi-GB file), and it has to fit the file. Its ticket's name is the rights id, whose first 16 hex
 // digits are the title id: that tells base game from update, DLC and other games without any key.
@@ -78,6 +146,7 @@ static int hex_run(const char *s, size_t n) {
 // is checked here, and the game it holds is confirmed when it is opened for extraction.
 int game_nsp_classify(const char *path, char *why, size_t why_size) {
 #define BAD(...) do { snprintf(why, why_size, __VA_ARGS__); fclose(f); return GAME_NSP_BAD; } while (0)
+    if (is_nup_ext(path)) return nup_classify(path, why, why_size, NULL);
     if (is_xci_ext(path)) {
         FILE *f = fopen(path, "rb");
         if (!f) { snprintf(why, why_size, "can't be opened (permissions, or the file is in use)"); return GAME_NSP_BAD; }
@@ -188,7 +257,7 @@ static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *
 static void note_unusable(GameFind *g, const char *p) {
     if (!(has_ext(p, ".nca") || has_ext(p, ".nsz") || has_ext(p, ".xcz"))) return;
     g->unusable = 1;
-    note(g, p, has_ext(p, ".nsz") || has_ext(p, ".xcz") ? "a compressed package (.nsz/.xcz): not supported, use the .nsp or the .xci"
+    note(g, p, has_ext(p, ".nsz") || has_ext(p, ".xcz") ? "a compressed package (.nsz/.xcz): not supported, use the .nsp, the .xci or the .nup"
                                    : "a single .nca: not the whole package");
 }
 
@@ -326,16 +395,22 @@ static void find_in(const char *dir, GameFindExefsCheck check, GameFind *g) {
         note(g, w->c[i].path, why);
     }
     int ubest = -1;  // (the update to apply: shallowest, then name, like the base)
+    int nup_base = best >= 0 && is_nup_ext(w->c[best].path);  // (a .nup game takes a .nup update, any other package an .nsp one)
     for (int i = 0; i < w->nu && best >= 0; i++)
-        if (ubest < 0 || w->u[i].depth < w->u[ubest].depth ||
-            (w->u[i].depth == w->u[ubest].depth && strcmp(w->u[i].path, w->u[ubest].path) < 0)) ubest = i;
+        if (is_nup_ext(w->u[i].path) == nup_base &&
+            (ubest < 0 || w->u[i].depth < w->u[ubest].depth ||
+             (w->u[i].depth == w->u[ubest].depth && strcmp(w->u[i].path, w->u[ubest].path) < 0))) ubest = i;
     for (int i = 0; i < w->nu; i++) {
         if (i == ubest) continue;
         char why[GAME_FIND_PATH + 80];
-        if (ubest >= 0) snprintf(why, sizeof why, "also an update package, but %s is used instead", w->u[ubest].path);
-        note(g, w->u[i].path, ubest >= 0 ? why : w->uwhy[i]);
+        if (ubest >= 0 && is_nup_ext(w->u[i].path) == nup_base) snprintf(why, sizeof why, "also an update package, but %s is used instead", w->u[ubest].path);
+        else if (best >= 0 && is_nup_ext(w->u[i].path) != nup_base)
+            snprintf(why, sizeof why, "an update package of another format than the game's (%s): a .nup game takes a .nup update, an .nsp or .xci game an .nsp one", w->c[best].path);
+        else snprintf(why, sizeof why, "%s", w->uwhy[i]);
+        note(g, w->u[i].path, why);
     }
     if (ubest >= 0) snprintf(g->update, sizeof g->update, "%s", w->u[ubest].path);
+    else if (nup_base && game_nup_has_update(w->c[best].path)) snprintf(g->update, sizeof g->update, "%s", w->c[best].path);  // (it holds its own update)
     if (best >= 0) {
         snprintf(g->nsp, sizeof g->nsp, "%s", w->c[best].path);
         int others = w->n - 1;
@@ -394,11 +469,12 @@ void game_find_describe(const GameFind *g, char *out, size_t n) {
         put(out, n, &len, "Found an exefs folder (%s) but no romfs folder (the one with region_common) to go with it.\n", g->exefs, "");
     } else if (g->nsp[0]) {
         put(out, n, &len, "Using the package %s (%s).\n", g->nsp, g->nsp_why);
-        if (g->update[0]) put(out, n, &len, "With the update package %s (version 1.0.1), applied over the base game.\n", g->update, "");
+        if (g->update[0] && !strcmp(g->update, g->nsp)) put(out, n, &len, "It also holds the update (version 1.0.1), applied over the base game.\n", "", "");
+        else if (g->update[0]) put(out, n, &len, "With the update package %s (version 1.0.1), applied over the base game.\n", g->update, "");
     } else {
         snprintf(num, sizeof num, "%d folder%s and %d file%s", g->dirs, g->dirs == 1 ? "" : "s", g->files, g->files == 1 ? "" : "s");
         put(out, n, &len, "Looked through %s: ", num, "");
-        put(out, n, &len, "no exefs + romfs folders and no usable .nsp or .xci.%s\n",
+        put(out, n, &len, "no exefs + romfs folders and no usable .nsp, .xci or .nup.%s\n",
             g->budget_hit ? " (The search stopped early because the folder is very large: choose a more specific one.)" : "", "");
     }
     for (int i = 0; i < g->nnotes; i++) {

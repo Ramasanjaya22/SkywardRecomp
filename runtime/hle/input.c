@@ -173,7 +173,6 @@ RT_ON_RESET(input_rumble_reset) {
 // Controller light (runtime/led.h): the light bar of the game's controller shows Link's health. UI thread only.
 // While the option is off (or nothing is in play) SDL_SetGamepadLED is never called: the one call that hands the
 // light back is made when we stop owning it.
-int game_in_play(void);                // hle/warp.c
 static SDL_JoystickID led_pad_id;      // the pad the state below is about
 static bool led_capable, led_lit;      // it has an RGB light / we set its colour
 static LedColor led_last;
@@ -1063,19 +1062,11 @@ static void fill_state(Cpu *c) {
         rx = clamp_axis(rx + atomic_load(&gyro_fx));
         ry = clamp_axis(ry + atomic_load(&gyro_fy));
     }
-    extern bool mirror_input(void);  // mirror mode, the world on screen (runtime/hle/mirror.c): left and right swap
-    bool mirrored = !menu && mirror_input();
-    if (mirrored) {
-        lx = -lx;
-        uint64_t l = (b >> BTN_LEFT) & 1, r = (b >> BTN_RIGHT) & 1;
-        b = (b & ~((1ull << BTN_LEFT) | (1ull << BTN_RIGHT))) | (l << BTN_RIGHT) | (r << BTN_LEFT);
-    }
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.
     if (!menu && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
         uint64_t d = key_buttons | pad_buttons | script_buttons;
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
-        if (mirrored) dx = -dx;
         int dy = (int)((d >> BTN_UP) & 1) - (int)((d >> BTN_DOWN) & 1);
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;

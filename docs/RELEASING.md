@@ -35,7 +35,7 @@ AppImages, checks the packages, and publishes them on a GitHub release with a `S
 
 The package smoke check is `tools/smoke_package.sh`: the shipped generator starts, and the shipped `zig` compiles the
 shipped `gamelib-src/` with the Makefile's `GENFLAGS` and leaves no `__ubsan_handle_*` in the objects. It needs no game
-files and no GPU. The full run with the game files (`make smoketest`, `tools/linux/smoketest.sh`) stays on the
+files and no GPU. A run with the game files stays on the
 maintainer's machine; CI cannot have the files.
 
 If any job fails, nothing is published.

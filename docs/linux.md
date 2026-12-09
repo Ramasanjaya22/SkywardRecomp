@@ -1,7 +1,7 @@
 # SkywardRecomp on Linux (x86-64, aarch64)
 
 Status: builds and runs the game on Vulkan (with your own game files) on x86-64, checked before
-each release by `make smoketest`. aarch64 is **experimental**: cross-compiled, its start screen checked under emulation,
+each release on the maintainer's machine. aarch64 is **experimental**: cross-compiled, its start screen checked under emulation,
 the game itself untested on real hardware - community reports decide (see the end). `make appimage` / `make appimages`
 package the release AppImages.
 
@@ -78,7 +78,7 @@ yourself: `make SHADERC=-lshaderc_shared` (or `-lshaderc`).
 
 Then from the repo root:
 
-    python3 -m venv tools/venv && tools/venv/bin/pip install lz4 capstone unicorn cryptography
+    python3 -m venv tools/venv && tools/venv/bin/pip install lz4 capstone unicorn cryptography zstandard
     make -j         # the start screen only (no game code yet): set up the game files there, or put extracted/ here
     make gen        # once: recompile the game from your own game files
     make -j         # -> build/skywardrecomp and the game code library build/skywardgame.so
@@ -125,14 +125,6 @@ builds for the machine it runs on) frozen in the arm64 container under QEMU, whe
 keystone-engine from source the first time (no arm64 wheels on PyPI; cached in `build/linux/aarch64/wheels`). The
 generated game code comes from the host (`generated/`, `generated-aarch64/`; `make appimage` runs `make gen` for it
 when missing).
-
-Release check of the x86-64 AppImage (`make smoketest`, tools/linux/smoketest.sh, ~7 minutes on this kind of machine):
-three launches of the AppImage itself - the start screen; a session from a test save warping to four overworld spots
-and every dungeon's entrance; and a seed generated from the in-game Randomizer tab, switched to live, the save loaded
-on it, then deleted. Each step is checked in the log and by a screenshot. `build/smoke/report.txt` ends with READY FOR
-RELEASE or NOT READY; `build/smoke/sheet.png` shows every screenshot. It needs `extracted/` in the checkout and a test
-save outside git (`~/.local/share/skywardrecomp-smoketest/save`, or `LARECOMP_SMOKE_SAVE`): copy `save/` from any build
-after starting a new game once.
 
 The AppImage holds `skywardrecomp`, the start screen font and the bundled libraries (SDL3,
 FFmpeg, shaderc). Not bundled: glibc, libstdc++, the Vulkan loader and the GPU drivers (always the system's). No game

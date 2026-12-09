@@ -28,8 +28,14 @@ static VkDebugUtilsMessengerEXT messenger;
 static const char *scenario;
 static unsigned instance_calls, callback_calls;
 static bool requested_validation;
+#define ngx (getenv("HARNESS_NGX") ? 1u : 0u)
 #define LOG(...) fprintf(stderr,__VA_ARGS__)
 #define FATAL(...) do { fprintf(stderr,__VA_ARGS__); fflush(stderr); _Exit(19); } while (0)
+// NGX's instance extensions (dlss.c): one stand-in name when HARNESS_NGX is set, none otherwise
+static unsigned dlss_instance_extensions(const char **names, unsigned count, unsigned cap) {
+    if (!getenv("HARNESS_NGX")) return count;
+    assert(count<cap); names[count]="VK_FAKE_ngx_extension"; return count+1;
+}
 static const char *const *SDL_Vulkan_GetInstanceExtensions(Uint32 *count) {
     static const char *extensions[]={"VK_KHR_surface"}; *count=1; return extensions;
 }
@@ -39,9 +45,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *info
     if (info->enabledLayerCount) {
         requested_validation=true;
         assert(info->enabledLayerCount==1 && !strcmp(info->ppEnabledLayerNames[0],"VK_LAYER_KHRONOS_validation"));
-        assert(info->enabledExtensionCount==2 && !strcmp(info->ppEnabledExtensionNames[1],VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+        // surface, then NGX's (when asked), then the debug-utils one last: a failed validation setup drops the last one
+        assert(info->enabledExtensionCount==2+ngx && !strcmp(info->ppEnabledExtensionNames[1+ngx],VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+        if (ngx) assert(!strcmp(info->ppEnabledExtensionNames[1],"VK_FAKE_ngx_extension"));
         if (!strcmp(scenario,"missing-layer")) return VK_ERROR_LAYER_NOT_PRESENT;
-    } else assert(info->enabledExtensionCount==1);
+    } else {
+        assert(info->enabledExtensionCount==1+ngx);  // (the retry: the debug-utils one gone, NGX's kept)
+        if (ngx) assert(!strcmp(info->ppEnabledExtensionNames[1],"VK_FAKE_ngx_extension"));
+    }
     *instance=(VkInstance)(uintptr_t)1; return VK_SUCCESS;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL create_callback(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT *info,
@@ -88,8 +99,10 @@ with tempfile.TemporaryDirectory(prefix='vulkan-validation-',dir=build) as direc
            ('missing-layer','optional',0,''),('missing-layer','strict',1,'required validation'),
            ('missing-callback','optional',0,''),('missing-callback','strict',1,'required validation callback'),
            ('callback-error','optional',0,''),('callback-error','strict',1,'required validation callback')]
-    for scenario,mode,status,diagnostic in cases:
-        env={k:v for k,v in os.environ.items() if k not in ('LARECOMP_VK_VALIDATION','LARECOMP_VK_VALIDATION_STOP')}
+    # every case twice: as before, and with NGX naming one instance extension (it must sit before the debug-utils one)
+    for with_ngx,(scenario,mode,status,diagnostic) in [(w,c) for w in (False,True) for c in cases]:
+        env={k:v for k,v in os.environ.items() if k not in ('LARECOMP_VK_VALIDATION','LARECOMP_VK_VALIDATION_STOP','HARNESS_NGX')}
+        if with_ngx: env['HARNESS_NGX']='1'
         if mode.startswith('strict'): env['LARECOMP_VK_VALIDATION_STOP']='1'
         if mode in ('optional','strict'): env['LARECOMP_VK_VALIDATION']='1'
         run=subprocess.run([str(exe),scenario],env=env,capture_output=True,text=True,timeout=5)

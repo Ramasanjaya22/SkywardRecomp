@@ -47,7 +47,6 @@ int rt_romfs_missing;
 bool romfs_layout(const char *p, RomfsLayout *l, char *why, size_t n) { abort(); }
 const char *rt_data_root(void) { return "no-data-root"; }  // (no mods folder: the game's own files only)
 bool mods_name_disabled(const char *name) { return name && !strncmp(name, "off_", 4); }
-void romfs_file_read_hook(const char *p) { abort(); }
 void rt_fatal_msg(const char *fmt, ...) { abort(); }
 void rt_fatal_trace(void) { abort(); }
 void pace_hitch(const char *why) {}  // (runtime/nvn/pace.c: a save commit is a stall)
@@ -57,8 +56,7 @@ void plat_notice(const char *text) { notices++; }
 void plat_os_write(uint64_t addr, uint64_t size) { (void)addr; (void)size; }  // (fs.c's file reads: no soft write tracking here)
 #endif
 #include "../runtime/game_addresses.h"
-static uint8_t live_save[0x6000];
-static GameAddrs test_ga = {  // the 1.0.0 table, with the live save in host memory
+static GameAddrs test_ga = {  // the 1.0.0 table
 #define GA_ADDR(name, value) .name = UINT64_C(value),
 #include "../runtime/game_addresses/patches_v1_0_0.h"
 #include "../runtime/game_addresses/runtime_v1_0_0.h"
@@ -71,8 +69,6 @@ GameRomfsCheck *game_romfs_check_begin(const GameVersion *v) { return NULL; }
 bool game_romfs_check_file(GameRomfsCheck *c, const char *rel, uint64_t size) { return true; }
 int game_romfs_check_end(GameRomfsCheck *c) { return 0; }
 bool game_romfs_exefs_copy(const char *game_dir, const char *rel, uint64_t size) { return false; }
-__attribute__((constructor)) static void test_ga_init(void) { test_ga.LIVE_SAVE = (uintptr_t)live_save; }
-#include "../runtime/hle/flags_ext.c"
 Service *service_new(const char *name, ServiceHandler handler, void *state) {
     Service *s = calloc(1, sizeof *s); s->name = name; s->handler = handler; s->state = state; return s;
 }

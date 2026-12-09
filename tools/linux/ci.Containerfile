@@ -10,7 +10,7 @@ ARG SDL_SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68
 RUN apt_r() { for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=10 -o Acquire::http::Timeout=30 -o APT::Update::Error-Mode=any "$@" && return 0; sleep 15; done; return 1; }; \
     apt_r update && apt_r install -y --no-install-recommends \
         ca-certificates curl git python3 python3-venv \
-        clang libclang-rt-dev lld make pkg-config cmake ninja-build \
+        clang libclang-rt-dev lld make pkg-config cmake ninja-build ccache \
         libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libvulkan-dev libshaderc-dev libarchive-dev libcurl4-openssl-dev \
         libvulkan-memory-allocator-dev glslc spirv-tools \
         libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
@@ -25,4 +25,4 @@ RUN apt_r() { for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=10 -o Acquire::
     && cmake --build /tmp/sdl-build && cmake --install /tmp/sdl-build \
     && rm -rf /tmp/sdl.tar.gz /tmp/SDL3-$SDL_VERSION /tmp/sdl-build \
     # (tools/test_simd.py's CPU emulator)
-    && python3 -m venv /opt/venv && /opt/venv/bin/pip install -q --no-cache-dir unicorn capstone lz4
+    && python3 -m venv /opt/venv && /opt/venv/bin/pip install -q --no-cache-dir unicorn capstone lz4 zstandard

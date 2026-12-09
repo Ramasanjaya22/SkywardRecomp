@@ -3,12 +3,17 @@
 Adapted for SkywardRecomp (rebuild) from the Astral Chain port's tools/extract.py (MacNativeGames lineage,
 MIT): the same NCA3 AES-CTR/XTS decryption, hierarchical PFS0 and IVFC verification, in pure Python.
 
-Two inputs, each checked against tools/data/expected-v<version>.json:
+Three inputs, each checked against tools/data/expected-v<version>.json (the first two) or the NUP's own checksums:
 
 1. The base game NSP (or XCI cartridge image: its secure partition holds the same NCAs) alone: version 1.0.0. ExeFS
    and RomFS are read from its Program NCA.
 2. The base game NSP plus the update NSP (title 01002DA013484800): the version the update carries (1.0.1). Its ExeFS
    is the update's; its RomFS is the update's BKTR patch applied over the base's RomFS, in pure Python (no hactool).
+
+3. A .nup (the NX Package format for unencrypted dumps, tools/nup_reader.py): no keys. Its base package's ExeFS and RomFS
+   trees are written as exefs/ and romfs/ folders (the layout of an unpacked dump), with the newest update package of the
+   file, or of a .nup given with --update, overlaid on them. Each file is checked against the SHA-256 the NUP holds,
+   and the ExeFS against the same code-module hashes as above.
 
 All six IVFC levels of the RomFS are verified, so a wrong or damaged base/update stops here. Steps whose verified
 output already exists are skipped. An update that is not a known version is refused.
@@ -30,6 +35,8 @@ import tomllib
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+import nup_reader
 
 ROOT = Path(__file__).resolve().parent.parent
 if getattr(sys, '_MEIPASS', None):  # (the skywardextract bundle: the expected-hashes tables ship inside it)
@@ -595,11 +602,92 @@ def flatten_romfs(out):
         romfs.rmdir()
 
 
+def extract_nup(base_path, update_path, out, versions):
+    """Write a .nup's game as out/exefs/ and out/romfs/ (what an unpacked dump looks like) and its manifest.
+
+    base_path: the .nup with the base game (and, usually, its update). update_path: another .nup whose update package
+    is used instead of the base file's (None: the newest update package of the files given). Returns the display version.
+    """
+    base_id, update_id = int(GAME_TITLE_ID, 16), int(UPDATE_TITLE_ID, 16)
+    paths = [base_path] + ([update_path] if update_path and update_path.resolve() != base_path.resolve() else [])
+    with contextlib.ExitStack() as stack:
+        files = [stack.enter_context(nup_reader.Nup(str(path))) for path in paths]
+        base = None
+        updates = []  # (version, file, package)
+        for index, nup in enumerate(files):
+            for package in nup.packages:
+                if package.title_id not in (base_id, update_id):
+                    continue
+                if package.kind == nup_reader.KIND_BASE and index == 0 and base is None:
+                    base = (nup, package)
+                elif package.kind == nup_reader.KIND_UPDATE:
+                    updates.append((package.version, nup, package))
+        if base is None:
+            titles = ', '.join(f'{p.title_id:016X} ({p.kind_name})' for p in files[0].packages)
+            raise ValueError(f'This NUP has no Skyward Sword HD base game ({GAME_TITLE_ID}); it holds: {titles}. '
+                             + ('Give the .nup with the game itself as the base.' if updates else ''))
+        base_file, base_package = base
+        newest = max(updates, key=lambda item: item[0], default=None)
+        require(base_file.exefs(base_package) or (newest and newest[1].exefs(newest[2])), 'The NUP has no ExeFS')
+        exefs_files = base_file.exefs(base_package)
+        if newest and newest[1].exefs(newest[2]):
+            exefs_files = newest[1].exefs(newest[2])  # (an update's ExeFS is complete: it replaces the base's)
+            exefs_from = newest[1]
+        else:
+            exefs_from = base_file
+        shutil.rmtree(out, ignore_errors=True)
+        written = []
+        for parts, node in exefs_files:
+            require(len(parts) == 1, 'The NUP\'s ExeFS has a folder inside it')
+            exefs_from.copy_file(node, out / 'exefs' / parts[0])
+            written.append({'name': parts[0], 'size': node.size, 'sha256': node.sha256.hex()})
+        require((out / 'exefs' / 'main').is_file() and (out / 'exefs' / 'main.npdm').is_file(),
+                'The NUP\'s ExeFS has no main / main.npdm: it is not a game\'s ExeFS')
+        try:
+            if newest:
+                expected = identify_update(out / 'exefs', versions)
+                ok, problems = exefs_ok(out / 'exefs', expected)
+                require(ok, f'Update {expected["display_version"]}: {", ".join(problems)} differ')
+                version = expected['display_version']
+            else:
+                expected = versions.get('1.0.0')
+                version = '1.0.0'
+                if expected:
+                    ok, problems = exefs_ok(out / 'exefs', expected)
+                    require(ok, f'This NUP is not Skyward Sword HD 1.0.0: {", ".join(problems)} differ. If it holds a '
+                                f'different version, its update package must be in it too.')
+        except ValueError:
+            shutil.rmtree(out, ignore_errors=True)  # (a refused ExeFS must not look extracted)
+            raise
+        print(f'  ExeFS {version}: main, sdk, rtld match')
+        # RomFS: the base package's files, with the update's over them (SPEC: a consumer overlays the update on the base)
+        tree = {parts: (base_file, node) for parts, node in base_file.romfs(base_package)}
+        if newest:
+            if not newest[1].romfs(newest[2]):
+                print('  the update package has no RomFS: the base game\'s is used')
+            tree.update({parts: (newest[1], node) for parts, node in newest[1].romfs(newest[2])})
+        require(tree, 'The NUP has no RomFS')
+        total = sum(node.size for _, node in tree.values())
+        print(f'Writing the RomFS: {len(tree)} files, {total} bytes')
+        done = 0
+        for parts in sorted(tree):
+            nup, node = tree[parts]
+            nup.copy_file(node, out.joinpath('romfs', *parts))
+            done += node.size
+        manifest = {'source': str(base_path.resolve()), 'container': 'nup', 'update': bool(newest), 'version': version,
+                    'integrity': 'every file checked against the SHA-256 stored in the NUP (and the ExeFS code modules '
+                                 'against the expected hashes); no RomFS image is built',
+                    'files': written, 'romfs_files': len(tree), 'romfs_bytes': total}
+        (out / 'extraction-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        return version
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--config', type=Path, default=ROOT / 'config.local.toml')
-    parser.add_argument('--base', type=Path, help='base game NSP or XCI (default: input.base of the config)')
-    parser.add_argument('--update', type=Path, help='update NSP, 1.0.1 (default: input.update of the config)')
+    parser.add_argument('--base', type=Path, help='base game NSP, XCI or NUP (default: input.base of the config)')
+    parser.add_argument('--update', type=Path, help='update NSP (or NUP with the base in a NUP), 1.0.1 (default: '
+                                                   'input.update of the config)')
     parser.add_argument('--keys', type=Path, help='prod.keys (default: input.keys of the config)')
     parser.add_argument('--work', type=Path, help='output directory with extracted/ (default: work.dir of the '
                                                   'config, else build)')
@@ -622,6 +710,19 @@ def main():
 
     versions = load_expected()
     extracted = work / 'extracted'
+
+    if nup_reader.is_nup(base) or (update and nup_reader.is_nup(update)):
+        require(nup_reader.is_nup(base), 'A .nup update can only be applied to a base game in a .nup: give the game '
+                                        'itself as a .nup too (or use the update .nsp with a base .nsp / .xci).')
+        require(not update or nup_reader.is_nup(update), 'A base game in a .nup takes its update from the same .nup or '
+                                                         'from another .nup, not from an .nsp.')
+        print(f'Base game: {base.name} (NUP)')
+        if update and update.resolve() != base.resolve():
+            print(f'Update: {update.name} (NUP)')
+        out = extracted if args.flat else extracted / 'nup'
+        version = extract_nup(base, update, out, versions)
+        print(f'OK: ExeFS and RomFS verified for Skyward Sword HD {version} ({GAME_TITLE_ID})')
+        return
 
     if update:
         print(f'Base game: {base.name}')

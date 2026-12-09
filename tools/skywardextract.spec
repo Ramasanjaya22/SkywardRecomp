@@ -12,7 +12,7 @@ TOOLS = os.path.normpath(SPECPATH)
 a = Analysis(
     [os.path.join(TOOLS, 'extract.py')],
     pathex=[TOOLS],
-    hiddenimports=['cryptography.hazmat.primitives.ciphers'],
+    hiddenimports=['cryptography.hazmat.primitives.ciphers', 'zstandard'],  # (zstandard: the compressed files of a .nup)
     datas=[(p, 'tools/data') for p in sorted(glob.glob(os.path.join(TOOLS, 'data', 'expected-v*.json')))],
     excludes=['tkinter', 'pydoc', 'doctest', 'unittest', 'pdb', 'IPython', 'numpy', 'setuptools', '_distutils_hack',
               'pkg_resources'],

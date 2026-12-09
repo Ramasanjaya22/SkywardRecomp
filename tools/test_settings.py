@@ -1,6 +1,7 @@
 """Native settings regression checks; no game files or player settings are used."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -14,7 +15,7 @@ with tempfile.TemporaryDirectory() as directory:
         path = directory / (name + ('.exe' if os.name == 'nt' else ''))
         subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
                        ['-std=gnu11', '-Iruntime', *extra, 'runtime/settings.c', 'runtime/nvn/gpu_caps.c',
-                        'runtime/cosmetic_colour.c', 'tools/test_settings.c', '-o', str(path), '-lm'],
+                        'tools/test_settings.c', '-o', str(path), '-lm'],
                        cwd=ROOT, check=True)
         return path
 
@@ -120,6 +121,28 @@ with tempfile.TemporaryDirectory() as directory:
                        capture_output=True)
         saved = ini.read_text()
         assert 'zr_attack = ' + enabled + '\n' in saved, (lines, saved)
+        count += 1
+    # Lines of removed features (the run timer, LiveSplit, the LA difficulty and walk speed levers, mirror mode, the Cosmetics colours; tools/test_settings_keys.py
+    # REMOVED_KEYS): an old ini loads as if they were not there - the lines around them apply, nothing is said about them
+    # (no log line, no crash), and the next save drops them
+    removed = ['cheat_hookshot = 1', 'no_buff_drops = 1', 'diff_damage = 2.00', 'diff_ohko = 1', 'diff_hero = 1',
+               'walk_speed = 1.50', 'walk_speed_dungeons = 1', 'timer_position = right', 'timer = 1', 'livesplit = 1',
+               'livesplit_host = localhost:16834', 'mirror_mode = 1', 'hide_hero_icon = 1', 'tunic = Gold', 'hearts = Pink',
+               'hair = #12ab34', 'shield = Default', 'skin = Random', 'leaves = Gold', 'grass = Pink', 'sand = Random',
+               'enemy_colours = seed', 'blur_removal = 1']
+    for lines in [['show_fps = 1', *removed, 'zr_attack = 1'], ['show_fps = 1', 'zr_attack = 1', *removed],
+                  [*removed, 'show_fps = 1', 'zr_attack = 1']]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        r = subprocess.run([str(exe), 'removed-keys'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), capture_output=True,
+                           text=True)
+        assert r.returncode == 0, r.stderr
+        keys = [line.split(' = ')[0] for line in removed]
+        said = [line for line in (r.stdout + r.stderr).splitlines() if any(re.search(rf'\b{k}\b', line) for k in keys)]
+        assert not said, said
+        saved = ini.read_text()
+        assert not [k for k in keys if re.search(rf'^{k} =', saved, re.M)], saved
+        assert 'show_fps = 1\n' in saved and 'zr_attack = 1\n' in saved, saved
         count += 1
     # Frame rate: each value round-trips; none or an unknown one is Auto (the game's own 60 / 30)
     for lines, fps, saved_as in [(['fps = 30'], '30', '30'), (['fps = 60'], '60', '60'), (['fps = 90'], '90', '90'),
@@ -234,14 +257,6 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), 'res-chosen'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
         assert f'shadows = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
-    # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
-    ini = directory / 'test.ini'
-    ini.write_text('tunic = Yellow\nhearts = Pink\nhair = #12ab34\nshield = Sparkly\nskin = Random\n')
-    subprocess.run([str(exe), 'colours'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
-    saved = ini.read_text()
-    for line in ['tunic = Gold', 'hearts = Pink', 'hair = #12AB34', 'shield = Default', 'skin = Random']:
-        assert line + '\n' in saved, (line, saved)
-    count += 1
     # Skip start screen: persisted bool round-trips, defaults off.
     ini = directory / 'test.ini'
     for desired, expected in [([], '0'), (['skip_launcher = 1'], '1')]:

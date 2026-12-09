@@ -1,4 +1,4 @@
-// Finds the user's game in a folder they picked: the extracted files (exefs + romfs folders) or a base-game .nsp / .xci package.
+// Finds the user's game in a folder they picked: the extracted files (exefs + romfs folders) or a base-game .nsp / .xci / .nup package.
 // Plain C, no runtime dependencies, so tools/test_game_find.c builds it on its own.
 //
 // What it does that the first version (which took the first .nsp the directory listing gave) didn't:
@@ -35,7 +35,9 @@ typedef struct {
 // carries the base game's title id, as dumps are named "Game [01002DA013484000][v0].nsp"), GAME_NSP_UNKNOWN (a valid .nsp without a
 // ticket or a title in its name, or a .xci whose game is only readable with keys: the fallback) or a refusal (why is filled in).
 enum { GAME_NSP_BASE = 1, GAME_NSP_NAMED = 2, GAME_NSP_UNKNOWN = 3, GAME_NSP_BAD = -1, GAME_NSP_UPDATE = -2 /* the 1.0.1 update: only usable together with a base game package, see GameFind.update */, GAME_NSP_OTHER = -3 };
-int game_nsp_classify(const char *path, char *why, size_t why_size);
+int game_nsp_classify(const char *path, char *why, size_t why_size);  // (a .nup too: a base with the game's ExeFS and RomFS is BASE, update-only UPDATE)
+// Does this .nup hold the update package (1.0.1) as well as the base game? Then GameFind.update names the same file.
+int game_nup_has_update(const char *path);
 
 // check (may be NULL): says whether an exefs folder is a supported build of the game (0 = no, why filled in). Folders it refuses
 // are skipped, so another game's dump in the same folder doesn't hide the right .nsp.
@@ -45,5 +47,5 @@ void game_find(const char *dir, GameFindExefsCheck check, GameFind *g);
 // A short paragraph for the user: what was chosen, and what was skipped and why (also what an empty folder had in it).
 void game_find_describe(const GameFind *g, char *out, size_t out_size);
 
-// Does this package need the console's prod.keys? 0: a decrypted dump (.dnsp / .dxci), whose NCAs are in the clear; 1: anything else.
+// Does this package need the console's prod.keys? 0: a decrypted dump (.dnsp / .dxci), whose NCAs are in the clear, or a .nup (never encrypted); 1: anything else.
 int game_package_needs_keys(const char *path);

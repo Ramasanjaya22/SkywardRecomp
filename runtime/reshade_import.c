@@ -224,6 +224,75 @@ bool reshade_import_stage(const char *root, const char *src_root, int *presets_s
     return true;
 }
 
+// Like walk's copy, but a file the destination already has is left alone.
+static bool seed_walk(const char *src, const char *dst, bool (*want)(const char *), int *added, int depth) {
+    if (depth > MAX_DEPTH) return true;
+    DIR *d = opendir(src);
+    if (!d) return true;
+    bool ok = true;
+    struct dirent *e;
+    while (ok && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char s[P], o[P];
+        snprintf(s, sizeof s, "%s/%s", src, e->d_name);
+        snprintf(o, sizeof o, "%s/%s", dst, e->d_name);
+        struct stat st, have;
+        if (stat(s, &st)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            ok = seed_walk(s, o, want, added, depth + 1);
+        } else if (S_ISREG(st.st_mode) && want(e->d_name) && stat(o, &have)) {
+            ok = !mkdirs(dst) && copy_file(s, o);
+            if (ok) (*added)++;
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+static bool is_ini_preset(const char *name) { return has_ext(name, ".ini", NULL); }
+
+static bool read_line(const char *path, char *out, size_t n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    bool ok = fgets(out, (int)n, f) != NULL;
+    fclose(f);
+    if (ok) out[strcspn(out, "\r\n")] = 0;
+    return ok;
+}
+
+bool reshade_import_seed(const char *root, const char *defaults, int *added) {
+    int n = 0;
+    if (added) *added = 0;
+    char version[64], have[64], path[P], dst[P];
+    snprintf(path, sizeof path, "%s/version.txt", defaults);
+    if (!read_line(path, version, sizeof version) || !version[0]) return true;
+    snprintf(dst, sizeof dst, "%s/reshade", root);
+    snprintf(path, sizeof path, "%s/defaults.txt", dst);
+    if (read_line(path, have, sizeof have) && !strcmp(have, version)) return true;
+
+    bool ok = !mkdirs(dst);
+    static const struct { const char *dir; bool (*want)(const char *); } parts[] = {
+        {"shaders", is_shader}, {"textures", is_texture}, {"presets", is_ini_preset}};
+    for (int i = 0; ok && i < 3; i++) {
+        char s[P], o[P];
+        snprintf(s, sizeof s, "%s/%s", defaults, parts[i].dir);
+        snprintf(o, sizeof o, "%s/%s", dst, parts[i].dir);
+        ok = seed_walk(s, o, parts[i].want, &n, 0);
+    }
+    char notice[P], notice_dst[P];
+    struct stat st;
+    snprintf(notice, sizeof notice, "%s/NOTICES.md", defaults);
+    snprintf(notice_dst, sizeof notice_dst, "%s/NOTICES.md", dst);
+    if (ok && !stat(notice, &st) && stat(notice_dst, &st) && (ok = copy_file(notice, notice_dst))) n++;
+    if (!ok) return false;
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    ok = fprintf(f, "%s\n", version) > 0;
+    if (fclose(f)) ok = false;
+    if (added) *added = n;
+    return ok;
+}
+
 bool reshade_import_remember(const char *root, bool on) {
     char dir[P], path[P];
     snprintf(dir, sizeof dir, "%s/reshade", root);

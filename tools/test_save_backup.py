@@ -231,7 +231,7 @@ with tempfile.TemporaryDirectory() as directory:
     H = S / 'home'
     ap = H / 'AppData/Roaming'
     env = {'APPDATA': str(ap), 'XDG_DATA_HOME': str(H / '.local/share'), 'XDG_CONFIG_HOME': str(H / '.config'),
-           'HOME': str(H), 'USERPROFILE': str(H)}
+           'HOME': str(H), 'USERPROFILE': str(H), 'LARECOMP_SAVE_VOLUMES': str(S / 'no-drives')}
     base = {'windows': ap, 'linux': H / '.local/share', 'macos': H / 'Library/Application Support'}[plat]
     ryu = {'windows': ap / 'Ryujinx', 'linux': H / '.config/Ryujinx', 'macos': base / 'Ryujinx'}[plat]
     T = '01002DA013484000'
@@ -247,6 +247,22 @@ with tempfile.TemporaryDirectory() as directory:
     ok, why = ok_of(run('import', base / 'eden')[0], 'IMPORT')
     assert ok and (data / W).read_bytes() == w, why
     print('emulators: Eden (both layouts), Citron, Fritchii, Ryujinx found; empty profile and other games skipped; data folder import')
+
+    # a Windows drive mounted on Linux / macOS (a dual-boot PC): Eden under Users/<name>/AppData/Roaming, and a portable one
+    if plat != 'windows':
+        drive = S / 'wdrive'
+        drive2 = S / 'wdrive2'  # (a drive that spells the folders in lower case)
+        put(drive2 / 'users/bob/appdata/roaming/Eden/nand/user/save/0000000000000000/IIII' / T, 'wiiking2.sav', w)
+        put(drive / 'Users/Bob/AppData/Roaming/eden/nand/user/save/0000000000000000/GGGG' / T, 'wiiking2.sav', w)
+        put(drive / 'Users/Bob/AppData/Roaming/eden/shader', 'cache.bin', b'c')
+        put(drive / 'Emulators/Eden/user/nand/user/save/0000000000000000/FFFF' / T, 'wiiking2.sav', w)
+        put(S / 'plain/Games/eden/user/nand/user/save/0000000000000000/HHHH' / T, 'wiiking2.sav', w)  # (no Users/Windows: not searched)
+        env2 = dict(env, LARECOMP_SAVE_VOLUMES=f'{drive}:{S / "plain"}:{drive2}')
+        hits = [l.split(' ', 1)[1].split('|') for l in run_env(env2, 'emu-list') if l.startswith('EMU ')]
+        got = sorted((h[0], h[1]) for h in hits)
+        assert ('eden', 'GGGG') in got and ('eden', 'FFFF') in got and ('eden', 'IIII') in got, got
+        assert not any(p == 'HHHH' for _, p in got), got
+        print('windows drive: Eden found under Users/<name>/AppData/Roaming and in a portable folder; a drive without Users/Windows is not searched')
 
     r = run('running', 'save-backup-test')[0]
     assert r.startswith('RUNNING 1|save-backup-test'), r

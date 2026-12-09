@@ -23,6 +23,7 @@ from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
 from nso import Nso, R_AARCH64_RELATIVE
 
 SCRATCH_MEM = 0x7300000000
+RESET_VALUE = SCRATCH_MEM + 0x80000  # what the jump-table emulation presets X0..X28 and SP to, for every index tried
 
 
 def sext26(w):
@@ -125,7 +126,49 @@ class Module:
                     return False
             mu.hook_add(uc.UC_HOOK_MEM_READ_UNMAPPED, zero_page)
             self.mu = mu
+            self._reset = self._make_reset(mu)
         return self.mu
+
+    @staticmethod
+    def _make_reset(mu):
+        """reset(): X0..X28 and SP := RESET_VALUE, the preset every emulated index starts from. A jump table of N cases
+        costs N presets of 30 registers: one native uc_reg_write_batch call (the ctypes arrays are built once)
+        instead of 30 reg_write calls, which were most of a preset's time. Falls back to those calls when this
+        unicorn has no such entry point or the batch does not read back right."""
+        ids = [A.UC_ARM64_REG_X0 + r for r in range(29)] + [A.UC_ARM64_REG_SP]
+
+        def slow():
+            for rid in ids:
+                mu.reg_write(rid, RESET_VALUE)
+        try:
+            import ctypes
+            value = ctypes.c_uint64(RESET_VALUE)
+            regs = (ctypes.c_int * len(ids))(*ids)
+            ptrs = (ctypes.c_void_p * len(ids))(*([ctypes.addressof(value)] * len(ids)))
+            do = mu._do_reg_write_batch
+
+            def fast():
+                if do(regs, ptrs, len(ids)) != uc.UC_ERR_OK:
+                    slow()
+            for rid in ids:  # self-test: a different value first, so a no-op batch is caught
+                mu.reg_write(rid, 0x1234)
+            fast()
+            if all(mu.reg_read(rid) == RESET_VALUE for rid in ids):
+                fast._keep = (value, regs, ptrs)  # the arrays must outlive the closure's calls
+                return fast
+        except Exception:
+            pass
+        return slow
+
+    def _replay_addrs(self, entry, stop):
+        """The ADR / ADRP / ADD-imm words of entry..stop: what each emulated index replays first so table bases
+        computed earlier in the function are known (the words never change, so the scan is done once per table)."""
+        out = []
+        for a in range(entry, stop, 4):
+            w = self.word(a)
+            if (w & 0x1F000000) == 0x10000000 or (w & 0xFF800000) == 0x91000000:
+                out.append(a)
+        return out
 
     def jump_table(self, br_pc, entry, end):
         """Resolve `br xN` targets from a bounds-checked jump table, or None."""
@@ -180,17 +223,12 @@ class Module:
             return False
 
         targets = []
+        reset, replay = self._reset, self._replay_addrs(entry, start)
         try:
             for i in range(count):
-                for r in range(29):
-                    mu.reg_write(A.UC_ARM64_REG_X0 + r, SCRATCH_MEM + 0x80000)
-                mu.reg_write(A.UC_ARM64_REG_SP, SCRATCH_MEM + 0x80000)
-                a2 = entry
-                while a2 < start:
-                    w2 = self.word(a2)
-                    if (w2 & 0x1F000000) == 0x10000000 or (w2 & 0xFF800000) == 0x91000000:
-                        mu.emu_start(a2, 0, count=1)
-                    a2 += 4
+                reset()
+                for a2 in replay:
+                    mu.emu_start(a2, 0, count=1)
                 if set_at != start and not step_to(start, set_at):
                     return None
                 self._set_index(mu, [idx], i)
@@ -249,18 +287,14 @@ class Module:
         if src_reg is None or src_reg == 31:
             return None
         mu = self.emu()
-        from gen import SCRATCH_MEM as SM
         targets = []
+        reset, replay = self._reset, self._replay_addrs(entry, br_pc)
         try:
             for i in range(count):
-                for r in range(29):
-                    mu.reg_write(A.UC_ARM64_REG_X0 + r, SM + 0x80000)
-                mu.reg_write(A.UC_ARM64_REG_SP, SM + 0x80000)
+                reset()
                 # replay ADR/ADRP/ADD-imm from the entry so the table base is materialized
-                for a in range(entry, br_pc, 4):
-                    w = self.word(a)
-                    if (w & 0x1F000000) == 0x10000000 or (w & 0xFF800000) == 0x91000000:
-                        mu.emu_start(a, 0, count=1)
+                for a in replay:
+                    mu.emu_start(a, 0, count=1)
                 # preset the mask's source register: (x >> s) needs i << s; (x & m) needs i
                 mu.reg_write(A.UC_ARM64_REG_X0 + (src_reg if src_reg < 29 else 28),
                              (i << mask) if is_shift else i)
@@ -371,19 +405,14 @@ class Module:
                 pc = mu.reg_read(A.UC_ARM64_REG_PC)
             return False
 
+        reset, replay = self._reset, self._replay_addrs(entry, start)
         try:
             for i in range(count):
-                for r in range(29):
-                    mu.reg_write(A.UC_ARM64_REG_X0 + r, SCRATCH_MEM + 0x80000)
-                mu.reg_write(A.UC_ARM64_REG_SP, SCRATCH_MEM + 0x80000)
+                reset()
                 # replay address materialization (ADRP/ADR/ADD-imm) from the function entry, so table
                 # bases computed before loops or branches are known
-                a2 = entry
-                while a2 < start:
-                    w2 = self.word(a2)
-                    if (w2 & 0x1F000000) == 0x10000000 or (w2 & 0xFF800000) == 0x91000000:
-                        mu.emu_start(a2, 0, count=1)
-                    a2 += 4
+                for a2 in replay:
+                    mu.emu_start(a2, 0, count=1)
                 if shift:
                     self._set_index(mu, idx_regs, i + shift)  # before the sub: it reads this register
                 # (SkywardRecomp) the bounds check can load the index from a scratch base (main+220e58:

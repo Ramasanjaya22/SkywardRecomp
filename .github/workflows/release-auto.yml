@@ -117,8 +117,9 @@ jobs:
       - name: Update (1.0.1) RomFS merge
         run: |
           python3 -m venv build/ci-venv
-          build/ci-venv/bin/python -m pip install -q cryptography
+          build/ci-venv/bin/python -m pip install -q cryptography zstandard
           build/ci-venv/bin/python tools/test_extract_update.py
+          build/ci-venv/bin/python tools/test_nup.py
 
   windows:
     needs: [check, tests]
@@ -162,6 +163,7 @@ jobs:
           python3 tools/test_gamebuild_resume.py
           python3 tools/test_delete_guard.py
           python3 tools/test_extract_update.py
+          python3 tools/test_nup.py
       - name: Deps cache
         id: deps
         uses: actions/cache/restore@v4
@@ -381,7 +383,7 @@ jobs:
           done
           ls -la build/dist
       # the AppImage itself, unpacked (no FUSE needed): its generator starts, its compiler builds the game code entry.
-      # (The full run with the game files, tools/linux/smoketest.sh, needs them: the maintainer's machine, make smoketest)
+      # (A run with the game files needs them: the maintainer's machine)
       - name: Package smoke check
         run: |
           mkdir build/smoke-linux

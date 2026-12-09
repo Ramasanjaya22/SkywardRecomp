@@ -23,12 +23,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { SR_FLIP_Y = 1, SR_DEPTH_MINUS_ONE = 2, SR_FLIP_X = 4 };
+enum { SR_FLIP_Y = 1, SR_DEPTH_MINUS_ONE = 2 };  // (4: a mirrored composite, gone; an old record's bit is ignored)
 
 typedef struct {
     char kind;               // 'G' graphics pipeline, 'C' compute program
     uint64_t vs, fs;         // code hashes (shader_code_hash); compute: vs
-    uint8_t flags;           // SR_*: lower-left window origin, NVN depth mode [-1, 1], mirrored composite
+    uint8_t flags;           // SR_*: lower-left window origin, NVN depth mode [-1, 1]
     uint8_t nattrib, nstream, ncolor;
     uint32_t attrib[16];     // NVN vertex attribute state: format | stream << 8 | offset << 13
     uint32_t stream[16][2];  // vertex stream stride, divisor

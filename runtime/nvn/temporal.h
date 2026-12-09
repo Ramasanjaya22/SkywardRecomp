@@ -25,7 +25,7 @@ void temporal_note_output(uint32_t display_w);
 uint32_t temporal_output_width(void);
 
 // Jitters a copy of the scene camera UBO (320 bytes, row-major: view u[0..15], projection u[16..31], view-projection
-// u[32..47]) when it is a perspective camera (the test widescreen_scene_ubo uses). clip = M * p: the offset goes into
+// u[32..47]) when it is a perspective camera. clip = M * p: the offset goes into
 // rows 0 and 1 of the projection and of the view-projection, as a multiple of row 3 (clip w). Result: NDC x += 2*jx /
 // render_w, and NDC y += 2*jy / render_h when flip_y, -= 2*jy / render_h otherwise (vulkan/exec.c: the translator negates
 // clip y when flip_y), so the image rows move +jx and +jy in both origins. The Y sign is derived from that, not checked

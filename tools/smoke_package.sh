@@ -3,8 +3,8 @@
 # .github/workflows/release-auto.yml on the unpacked package (Windows: the unzipped SkywardRecomp/, Linux: the AppImage's
 # usr/bin). It runs what the player's PC runs first: the shipped game code generator starts, and the shipped compiler
 # builds the shipped gamelib-src/ entry with the Makefile's GENFLAGS and leaves no UBSan handler behind (the failure
-# of old releases: undefined __ubsan_handle_* at link, commit 8a58be68). The full run on a machine with the game
-# files is tools/linux/smoketest.sh (make smoketest); the release is not blocked on that one.
+# of old releases: undefined __ubsan_handle_* at link, commit 8a58be68). A run on a machine with the game
+# files is the maintainer's own check; the release is not blocked on it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PKG=$(cd "${1:?usage: tools/smoke_package.sh <package folder> [zig target]}" && pwd)
@@ -20,6 +20,9 @@ done
 for f in Baloo2-SemiBold.ttf MaterialDesignIcons-subset.ttf; do
     [ -e "$PKG/$f" ] || fail "package lacks $f (start screen font)"
 done
+# the starter ReShade set the app copies into the data root (runtime/main.c asks rt_resource for this folder)
+[ -e "$PKG/reshade-defaults/version.txt" ] && [ -e "$PKG/reshade-defaults/NOTICES.md" ] && [ -e "$PKG/reshade-defaults/shaders/ReShade.fxh" ] ||
+    fail "package lacks reshade-defaults/ (version.txt, NOTICES.md, shaders/ReShade.fxh)"
 M=$PKG/recomplauncher.json; [ -e "$M" ] || M=$PKG/../../recomplauncher.json  # (Linux: the AppDir root, two up from usr/bin)
 grep -q '"format": *1' "$M" 2>/dev/null || fail "package lacks recomplauncher.json"
 "$PKG/skywardgen/skywardgen$X" --help >/dev/null || fail "skywardgen does not start"

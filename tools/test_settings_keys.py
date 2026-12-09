@@ -19,15 +19,12 @@ FROZEN_KEYS = (
     "fps", "anisotropy", "lod_bias", "upscaler", "antialias", "sharpen",
     "shadows", "ambient_occlusion", "resolution", "inv_keys", "dpad_move",
     "free_cam", "zr_attack", "free_cam_sens", "rumble", "rumble_strength",
-    "controller_light", "background_input", "move_360", "blur_removal",
-    "hide_hero_icon", "prompts", "menu_confirm", "mirror_mode", "language",
+    "controller_light", "background_input", "move_360",
+    "prompts", "menu_confirm", "language",
     "tracker", "tracker_filters", "aspect_asked", "menu_tip_seen",
     "onedrive_kept", "chaos_letters", "cheat_hearts", "cheat_ammo",
-    "cheat_rupees", "cheat_hookshot", "no_buff_drops", "diff_damage",
-    "diff_ohko", "diff_hero", "walk_speed", "walk_speed_dungeons",
-    "timer_position", "timer", "livesplit", "livesplit_host",
-    "tunic", "hearts", "hair", "shield", "skin", "leaves", "grass", "sand",
-    "enemy_colours", "screen_filter",
+    "cheat_rupees",
+    "screen_filter",
     "vsync", "fullscreen_monitor", "anti_lag",
     "lstick_deadzone", "rstick_deadzone", "stick_outer_range", "stick_center",
     "motion_controls", "motion_sens", "motion_bias",
@@ -37,6 +34,15 @@ FROZEN_KEYS = (
     "texpack", "texpack_max",
     "framegen", "latency",
     "dsu_enabled", "dsu_host", "dsu_port",
+)
+
+# Keys settings no longer reads or writes (their features were removed with the code that used them). An old ini that
+# still holds one must load as if the line were not there: no message, no effect on its neighbours, and the next save
+# drops it. tools/test_settings.py runs that on the real loader; this list pins that the source stays that way.
+REMOVED_KEYS = (
+    "cheat_hookshot", "no_buff_drops", "diff_damage", "diff_ohko", "diff_hero", "walk_speed", "walk_speed_dungeons",
+    "timer_position", "timer", "livesplit", "livesplit_host", "mirror_mode",
+    "blur_removal", "hide_hero_icon", "tunic", "hearts", "hair", "shield", "skin", "leaves", "grass", "sand", "enemy_colours",
 )
 
 # Saved strings per key, in write order. Table names are C tables in
@@ -52,14 +58,12 @@ FROZEN_VALUES = {
     # "resolution" writes "auto" inline, then values returned by res_name().
     "resolution": ("auto", "%dx", "dynamic", "75%", "50%", "25%", "match"),
     "menu_confirm": ("controller", "game"),
-    "timer_position": ("right", "left"),
     "g_language_codes": (
         "auto", "ja", "en-US", "es", "fr", "de", "it", "nl", "ru", "ko",
         "zh-Hans", "zh-Hant",
     ),
     "prompts": ("auto", "nintendo", "xbox", "playstation"),
     "letters": ("off", "explored", "map"),
-    "k_enemy_colour_keys": ("off", "seed", "load"),
     "k_screen_filter_keys": ("off", "grayscale", "vivid", "civer"),
     # Frame generation: Off and Auto are names, 2..8 are written as numbers (pinned by the round-trip test).
     "framegen": ("off", "auto"),
@@ -67,7 +71,7 @@ FROZEN_VALUES = {
 }
 
 TABLES = frozenset((
-    "g_language_codes", "k_enemy_colour_keys", "k_screen_filter_keys",
+    "g_language_codes", "k_screen_filter_keys",
     "k_latency_keys", "prompts", "letters",
 ))
 
@@ -102,17 +106,6 @@ def string_literals(text):
     return [literal for _, literal in literals_with_positions(text)]
 
 
-def colour_keys(src):
-    """Keys written by the cosmetic-colour loop (cols[] in settings.c)."""
-    marker = "struct { const char *key;"
-    start = src.find(marker)
-    assert start >= 0, "missing cosmetic colour keys"
-    brace = src.find("{", start)
-    end = src.find("};", brace)
-    assert brace >= 0 and end > brace, "malformed cosmetic colour keys"
-    return string_literals(src[brace:end])
-
-
 def saved_keys(src):
     save_at = src.index("void settings_save")
     save = src[save_at:]
@@ -127,14 +120,7 @@ def saved_keys(src):
                     and all(c.isalnum() or c == "_" for c in key)):
                 entries.append((pos, key))
 
-    # The cols[] loop writes these keys between the timer and enemy_colours
-    # blocks. Sort by source position so they land in the right write order.
-    table = src.find("struct { const char *key;", save_at)
-    assert table >= 0, "missing cosmetic colour keys"
-    for key in colour_keys(src):
-        entries.append((table - save_at, key))
-
-    entries.sort(key=lambda entry: entry[0])  # stable: keep cols[] order
+    entries.sort(key=lambda entry: entry[0])
     keys = []
     for _, key in entries:
         if key not in keys:
@@ -186,6 +172,8 @@ def check_load_side(src):
 
     missing_keys = [key for key in FROZEN_KEYS if key not in literals]
     assert not missing_keys, "load side lost ini keys: " + ", ".join(missing_keys)
+    parsed = [key for key in REMOVED_KEYS if key in literals]
+    assert not parsed, "load side parses removed ini keys again: " + ", ".join(parsed)
     for name, frozen in FROZEN_VALUES.items():
         if name in TABLES:
             continue
@@ -224,10 +212,15 @@ def main():
                 + ", ".join(repr(value) for value in missing_values)
             )
 
+    written = [key for key in REMOVED_KEYS if key in keys]
+    assert not written, "removed ini keys are written again: " + ", ".join(written)
+    clash = [key for key in REMOVED_KEYS if key in FROZEN_KEYS]
+    assert not clash, "a key is both frozen and removed: " + ", ".join(clash)
+
     check_load_side(src)
 
-    print("OK: %d ini keys and %d saved value lists unchanged"
-          % (len(FROZEN_KEYS), len(FROZEN_VALUES)))
+    print("OK: %d ini keys and %d saved value lists unchanged, %d removed keys neither read nor written"
+          % (len(FROZEN_KEYS), len(FROZEN_VALUES), len(REMOVED_KEYS)))
 
 
 if __name__ == "__main__":

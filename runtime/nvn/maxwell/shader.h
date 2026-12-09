@@ -36,13 +36,15 @@ enum { STAGE_VERTEX = 0, STAGE_FRAGMENT = 1, STAGE_GEOMETRY = 2, STAGE_TESS_CTRL
 enum { TEXTYPE_1D, TEXTYPE_2D, TEXTYPE_3D, TEXTYPE_CUBE, TEXTYPE_2D_ARRAY, TEXTYPE_CUBE_ARRAY, TEXTYPE_1D_ARRAY,
        TEXTYPE_BUFFER, TEXTYPE_2D_MS };
 
+// The per-draw tint buffer (fragment buffer 19): float4[4]. Left at zero: its recolour and highlight modes have no source now.
+#define SHADER_TINT_FLOATS 16
+
 typedef struct {
     uint8_t attr_kind[32];  // vertex inputs: 0 float, 1 signed int, 2 unsigned int
     uint8_t rt_kind[8];     // fragment outputs: 0 float, 1 signed int, 2 unsigned int
     bool depth_minus_one;   // NVN depth mode [-1,1]: remap clip z
     bool flip_y;            // lower-left window origin
-    bool flip_x;            // mirror the image left to right (mirror mode's scene composite). (In the padding
-                            // after flip_y: keys without it hash as before - shader caches stay valid.)
+    // (one byte of padding after flip_y: it held a mirrored-composite flag, always 0 now; keys hash as before)
     uint32_t vs_out_mask;   // fragment: varyings the vertex shader provides
     uint8_t glsl;           // emit Vulkan GLSL (see the contract above) instead of MSL
     uint16_t wide_k;        // vertex: perspective clip x times wide_k / 1000 (0 = off): a 16:9 projection widened for a
@@ -80,7 +82,7 @@ typedef struct {
                             // dispatch's storage buffers - when found, stores too (copied back after the dispatch).
                             // runtime/nvn/vulkan/exec.c
     bool uses_gmem_store;   // writes global memory (STG)
-    bool uses_tint;        // fragment: reads the per-draw tint (buffer 19, float4[4]) applied to color target 0
+    bool uses_tint;        // fragment: reads the per-draw tint (buffer 19, float4[4]) applied to color target 0; nothing sets one now (always zero)
     uint16_t ssbo_read;     // storage buffer slots whose binding (address) the shader reads from the driver constants
                             // (c0 0x110 + 16 * i vertex, 0x510 + 16 * i fragment): the slots it actually uses
     bool uses_rscale;       // reads the resolution-scale table (fragment/compute buffer 18): float4 [0] = render

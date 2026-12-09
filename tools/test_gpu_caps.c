@@ -107,6 +107,22 @@ int main(void) {
     CHECK(gpu_why_of_dlss(DLSS_NEEDS_RTX) == GPU_WHY_NEEDS_RTX);
     CHECK(gpu_why_of_dlss(DLSS_NEEDS_RTX) != GPU_WHY_NEEDS_GPU);
     CHECK(gpu_why_of_dlss(DLSS_NEEDS_DRIVER) != gpu_why_of_dlss(DLSS_NEEDS_RTX));
+    // NGX not started (DLSS is not the chosen upscaler): its own reason, which the menu reads as "usable, applies at the next
+    // start" (not as a failure), and which is not DLSS's OK: the renderer must not run an engine NGX never started.
+    CHECK(gpu_why_of_dlss(DLSS_NOT_STARTED) == GPU_WHY_STARTS_AT_LAUNCH);
+    CHECK(gpu_why_of_dlss(DLSS_NOT_STARTED) != GPU_WHY_OK);
+    // an NGX call that never returned on an earlier start (the crash guard): its own reason, never usable, never "starts at launch"
+    CHECK(gpu_why_of_dlss(DLSS_CRASHED) == GPU_WHY_VENDOR_CRASHED);
+    CHECK(gpu_why_of_dlss(DLSS_CRASHED) != GPU_WHY_STARTS_AT_LAUNCH && gpu_why_of_dlss(DLSS_CRASHED) != GPU_WHY_OK);
+    CHECK(strcmp(dlss_why_text(DLSS_CRASHED), "unknown") != 0);
+    CHECK(strcmp(dlss_why_text(DLSS_NOT_STARTED), "unknown") != 0);
+    // Does this run start NGX at all: only for a player who can use DLSS (it chosen, "auto", the first-run preset to apply,
+    // or the switch forced on). Anyone else never reaches NVIDIA's init, where one player's log ended in a crash.
+    CHECK(!dlss_ngx_wanted(false, false, false, false));
+    CHECK(dlss_ngx_wanted(true, false, false, false));
+    CHECK(dlss_ngx_wanted(false, true, false, false));
+    CHECK(dlss_ngx_wanted(false, false, true, false));
+    CHECK(dlss_ngx_wanted(false, false, false, true));
     CHECK(strstr(gpu_caps_reason_text(GPU_WHY_NEEDS_DRIVER), "driver"));
     CHECK(strstr(gpu_caps_reason_text(GPU_WHY_NEEDS_RTX), "RTX"));
     CHECK(strcmp(gpu_caps_reason_text(GPU_WHY_NEEDS_RTX), gpu_caps_reason_text(GPU_WHY_NEEDS_GPU)) != 0);

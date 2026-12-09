@@ -161,6 +161,43 @@ def check_fx(work):
     code, out, err = run_fx(exe, 'preset', sh, 'empty.ini')
     assert code == 1 and 'missing Techniques' in out, out
 
+    check_defaults(exe)
+
+
+DEFAULTS = root / 'third_party' / 'reshade_defaults'
+
+
+def check_defaults(exe):
+    """The set the app ships: every file has its license, is listed in NOTICES.md, and compiles with the real FX compiler."""
+    notices = (DEFAULTS / 'NOTICES.md').read_text()
+    files = sorted(p for p in (DEFAULTS / 'shaders').rglob('*') if p.is_file())
+    assert files and {p.suffix for p in files} <= {'.fx', '.fxh'}, files
+    for p in files:
+        text = p.read_text(errors='replace')
+        rel = p.relative_to(DEFAULTS).as_posix()
+        assert f'`{rel}`' in notices or rel in ('shaders/ReShade.fxh', 'shaders/ReShadeUI.fxh'), f'{rel} is not in NOTICES.md'
+        own = "SkywardRecomp's own" in text[:200]
+        assert own or ('Permission is hereby granted, free of charge' in text and 'Copyright' in text), \
+            f'{rel}: no MIT text and copyright: not shippable'
+    for name in ('ReShade.fxh', 'ReShadeUI.fxh'):
+        assert f'`shaders/{name}`' in notices, name
+    for p in files:
+        if p.suffix == '.fx':
+            code, out, err = run_fx(exe, 'compile', DEFAULTS / 'shaders', p.name)
+            assert code == 0 and 'technique ' in out, (p.name, out, err)
+    presets = sorted((DEFAULTS / 'presets').glob('*.ini'))
+    assert presets, 'no preset in the default set'
+    with tempfile.TemporaryDirectory(prefix='reshade-defaults-') as tmp:  # (the probe reads presets from inside its root)
+        roots = Path(tmp) / 'shaders'
+        shutil.copytree(DEFAULTS / 'shaders', roots)
+        for ini in presets:
+            assert ini.read_text().startswith('Techniques='), ini.name
+            shutil.copy(ini, roots / ini.name)
+            code, out, err = run_fx(exe, 'preset', roots, ini.name)
+            assert code == 0 and out.split()[::2] == ['ok'] * (len(out.split()) // 2) and out.strip(), (ini.name, out, err)
+    assert (DEFAULTS / 'version.txt').read_text().strip().isdigit()
+    print('default ReShade set: licensed, listed, compiles, presets resolve')
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix='reshade-fx-') as tmp:
@@ -204,6 +241,37 @@ def main():
         assert run(exe, 'remember', data, 0)[0] == 0
         code, out = run(exe, 'wanted', data)
         assert out == 'wanted|0', out
+
+        # The app's default set: copied once per version, never over a file, a deleted file stays deleted.
+        dset = work / 'defaults'
+        write(dset / 'version.txt', '1\n')
+        write(dset / 'shaders' / 'A.fx', 'a')
+        write(dset / 'shaders' / 'sub' / 'B.fxh', 'b')
+        write(dset / 'shaders' / 'notes.txt', 'not a shader')
+        write(dset / 'textures' / 't.png', b'x')
+        write(dset / 'presets' / 'P.ini', 'Techniques=A@A.fx\n')
+        write(dset / 'NOTICES.md', 'notices')
+        sd = work / 'seeded'
+        sd.mkdir()
+        write(sd / 'reshade' / 'shaders' / 'A.fx', 'mine')  # the player's own file with the same name
+        code, out = run(exe, 'seed', sd, dset)
+        assert code == 0 and out == 'seed|1|4', out  # B.fxh, t.png, P.ini, NOTICES.md; A.fx untouched
+        assert (sd / 'reshade' / 'shaders' / 'A.fx').read_text() == 'mine'
+        assert (sd / 'reshade' / 'shaders' / 'sub' / 'B.fxh').read_text() == 'b'
+        assert not (sd / 'reshade' / 'shaders' / 'notes.txt').exists()
+        assert (sd / 'reshade' / 'defaults.txt').read_text() == '1\n'
+        (sd / 'reshade' / 'presets' / 'P.ini').unlink()  # the player deletes a preset: same version, it stays deleted
+        code, out = run(exe, 'seed', sd, dset)
+        assert out == 'seed|1|0' and not (sd / 'reshade' / 'presets' / 'P.ini').exists(), out
+        write(dset / 'version.txt', '2\n')  # a new version of the set brings back only what is missing
+        write(dset / 'shaders' / 'C.fx', 'c')
+        code, out = run(exe, 'seed', sd, dset)
+        assert out == 'seed|1|2' and (sd / 'reshade' / 'shaders' / 'C.fx').is_file(), out
+        assert (sd / 'reshade' / 'shaders' / 'A.fx').read_text() == 'mine'
+        code, out = run(exe, 'seed', work / 'nowhere', work / 'no_set')  # no set shipped: nothing, no error
+        assert out == 'seed|1|0' and not (work / 'nowhere').exists(), out
+        code, out = run(exe, 'scan', sd)
+        assert out == 'preset|P\nshaders|3\ntextures|1', out
 
         # A bundle with shaders but no presets stages the shaders and is not an error.
         data2 = work / 'data2'

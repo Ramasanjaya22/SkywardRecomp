@@ -27,8 +27,6 @@ volatile int g_inject_plus;
 const char *g_romfs_dir = "";
 Settings g_settings;
 uint64_t rt_ticks(void) { return 0; }
-void run_timer_ending_movie(void) {}
-void run_timer_title(void) {}
 bool romfs_file_info(const char *path, uint64_t *off, uint64_t *size) { (void)path, (void)off, (void)size; return false; }
 ssize_t romfs_pread(void *dst, uint64_t off, uint64_t size) { (void)dst, (void)off, (void)size; return -1; }
 void pace_hitch(const char *why) { (void)why; }

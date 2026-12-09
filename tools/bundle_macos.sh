@@ -61,6 +61,7 @@ cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-B
 cp third_party/fonts/DejaVu/LICENSE "$C/Resources/DejaVu-LICENSE.txt"
 cp third_party/fonts/MaterialDesignIcons/materialdesignicons-subset.ttf "$C/Resources/MaterialDesignIcons-subset.ttf"  # (launcher icons, Apache-2.0)
 cp third_party/fonts/MaterialDesignIcons/LICENSE "$C/Resources/MaterialDesignIcons-LICENSE.txt"
+cp -R third_party/reshade_defaults "$C/Resources/reshade-defaults"  # (starter ReShade set, MIT; runtime/reshade_import.h reshade_import_seed)
 
 # ---- dylibs: copy every non-system dependency, recursively; point all references at @rpath/<name>
 is_system() { case "$1" in /usr/lib/*|/System/*) return 0;; esac; return 1; }

@@ -53,8 +53,10 @@ B         ?= build
 MACOS_MIN ?=
 DEPS      ?=
 MINFLAG  := $(if $(MACOS_MIN),-mmacosx-version-min=$(MACOS_MIN))
-CC       := clang $(MINFLAG) $(CROSS)
-CXX      := clang++ $(MINFLAG) $(CROSS)
+# CCACHE: set to "ccache" to cache compiles (CI does; empty = unchanged local behaviour)
+CCACHE   ?=
+CC       := $(CCACHE) clang $(MINFLAG) $(CROSS)
+CXX      := $(CCACHE) clang++ $(MINFLAG) $(CROSS)
 IMGUI    := third_party/imgui
 # SkywardRecomp: the game code is -O2 (it ran at -O0, 3-5x slower), but generated files reach 3.8 MB each and LLVM's time
 # on the biggest functions blows up (main_513.c: >45 min at -O1, 9 s at -O0): tools/gen.py marks a function of more than
@@ -233,7 +235,7 @@ $(B)/rt/nvn/vulkan/reshade/%.o: CXXFLAGS += -Ithird_party/reshade_fx/source
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) tools-venv
 
 # A source build runs tools/extract.py (the start screen's game package setup) and gen.py from tools/venv: keep it
-# complete, so the extractor never stops on a missing package (cryptography: the 1.0.1 update .nsp). Creates the venv
+# complete, so the extractor never stops on a missing package (cryptography: the 1.0.1 update .nsp; zstandard: a .nup). Creates the venv
 # when missing; never fails the build (the start screen then says what to install).
 ifeq ($(PLATFORM),windows)
 # (the python.org Python: it has the wheels, e.g. cryptography. MSYS's own python builds them from source and hangs. Not
@@ -243,14 +245,14 @@ TOOLS_PY ?= $(or $(firstword $(wildcard $(subst \,/,$(LOCALAPPDATA))/Programs/Py
 else
 TOOLS_PY ?= python3
 endif
-TOOLS_PKGS := lz4 capstone unicorn cryptography
+TOOLS_PKGS := lz4 capstone unicorn cryptography zstandard
 tools-venv:
 	@[ "$${CI:-}" != true ] || exit 0; \
 	v=$$(ls tools/venv/Scripts/python.exe tools/venv/bin/python 2>/dev/null | head -1); \
 	[ -n "$$v" ] || { echo "tools-venv: creating tools/venv"; "$(TOOLS_PY)" -m venv tools/venv && \
 	    v=$$(ls tools/venv/Scripts/python.exe tools/venv/bin/python 2>/dev/null | head -1); } || true; \
 	[ -n "$$v" ] || { echo "tools-venv: no tools/venv and '$(TOOLS_PY)' cannot create it (see docs)"; exit 0; }; \
-	"$$v" -c 'import lz4, capstone, unicorn, cryptography' 2>/dev/null || \
+	"$$v" -c 'import lz4, capstone, unicorn, cryptography, zstandard' 2>/dev/null || \
 	    "$$v" -m pip install -q $(TOOLS_PKGS) || echo "tools-venv: pip install $(TOOLS_PKGS) failed (offline?)"
 
 $(HOT_OBJ): GENFLAGS := $(GENFLAGS_HOT)  # (only _hot_ objects match HOT_OBJ)
@@ -438,6 +440,7 @@ dist:
 	cp runtime/renhdrum/LICENSE-MIT "$(DIST)/RenHDrum-LICENSE.txt"  # (RenHDrum is inside the exe: runtime/hd_rumble_embed.c)
 	@$(if $(filter aarch64,$(ARCH)),,[ -s $(B)/renhdrum/renhdrum.dll ] || echo "WARNING: RenHDrum was not embedded (tools/fetch_renhdrum.sh failed): this build offers the download in Controls instead")
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
+	cp -R third_party/reshade_defaults "$(DIST)/reshade-defaults"  # (starter ReShade set, MIT; runtime/reshade_import.h reshade_import_seed)
 	# NVIDIA DLSS and Frame Generation (tools/fetch_ngx.sh): their runtimes next to the exe, where dlss.c looks, with
 	# NVIDIA's license. Without LARECOMP_NGX_SDK the zip has no DLSS at all: say so, not only when a player misses it.
 	@$(if $(filter-out aarch64,$(ARCH)),$(if $(NGX_SDK),,echo "WARNING: LARECOMP_NGX_SDK is not set: this build ships no NVIDIA DLSS / DLSS Frame Generation (run tools/fetch_ngx.sh build/ngx-sdk, then make dist LARECOMP_NGX_SDK=$$PWD/build/ngx-sdk)"))
@@ -495,7 +498,7 @@ gen-helper: build/rando-venv/.ok build/rando-venv/.gen-ok
 
 # The game package extractor, the same way (tools/skywardextract.spec): build/helper/skywardextract/, shipped as
 # skywardextract/ next to the exe. The start screen's setup runs it on a picked .nsp (runtime/ui/launcher.mm,
-# extract_nsp). Needs the cryptography package in the venv. Not patched with pe_no_cfg.py (#40): only the
+# extract_nsp). Needs the cryptography and zstandard packages in the venv. Not patched with pe_no_cfg.py (#40): only the
 # generator runs unicorn; the extractor exe stays as PyInstaller wrote it.
 extract-helper: build/rando-venv/.ok build/rando-venv/.extract-ok
 	$(if $(filter windows,$(PLATFORM)),USERPROFILE="$$(cygpath -w ~ 2>/dev/null || echo $$HOME)") \
@@ -505,6 +508,7 @@ extract-helper: build/rando-venv/.ok build/rando-venv/.extract-ok
 
 build/rando-venv/.extract-ok: build/rando-venv/.ok
 	$(RANDO_VPY) -m pip install -q cryptography
+	@$(RANDO_VPY) -m pip install -q zstandard || echo "extract-helper: no zstandard wheel for this Python: a .nup with compressed files is refused with a message"
 	touch $@
 
 build/rando-venv/.gen-ok: build/rando-venv/.ok
@@ -525,11 +529,7 @@ appimage:
 appimages:
 	tools/linux/appimage.sh x86_64
 	tools/linux/appimage.sh aarch64
-# release check of the x86-64 AppImage: start screen, into the game, warps to the overworld and every dungeon
-smoketest:
-	tools/linux/smoketest.sh
-
-.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist appimage appimages smoketest test_texpack test_audio_downmix test_fatal_timeout
+.PHONY: tools-venv dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist appimage appimages test_texpack test_audio_downmix test_fatal_timeout
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c

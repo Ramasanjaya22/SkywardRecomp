@@ -8,14 +8,10 @@ switch or the default for that GPU (`[vk] ...` lines near the start).
 
 The defaults are set in `runtime/nvn/vulkan/exec.c` (`vk_exec_init` and nearby) and `runtime/nvn/vulkan/device.c`.
 
-Vendor IDs: 0x13B5 Arm (Mali), 0x5143 Qualcomm (Adreno), 0x8086 Intel, 0x1002 AMD.
+Vendor IDs: 0x13B5 Arm (Mali), 0x8086 Intel, 0x1002 AMD.
 
 | Default | Where it's on | Tested on | Added | Switch |
 |---|---|---|---|---|
-| Structured shaders (static branch stacks, no jump loop) | Mali, Adreno | PanVK (RK3588), Turnip | #562 | `LARECOMP_VK_STRUCTURE` |
-| c1 inlined, hot constant buffer words as push constants | Mali, Adreno | PanVK; Turnip (Adreno 643) | #563, #579 | `LARECOMP_VK_PUSH_CB`, `LARECOMP_VK_INLINE_C1` |
-| Split pass barriers | Mali | PanVK | | `LARECOMP_VK_SPLIT_BARRIER` |
-| Branch stacks as variables instead of arrays | Intel | | #462 | `LARECOMP_VK_STACK_ARRAYS=1` gives arrays |
 | Placeholder colour attachment for depth-only passes | Intel | UHD 630 on Windows (a driver crash without it, #8, #46) | | `LARECOMP_VK_PLACEHOLDER_COLOR` |
 | Guest heap as driver memory | RADV, PanVK | PanVK (Mali-G610), RADV | #564, #483 | `LARECOMP_VK_HEAP_DMABUF` |
 | Shader memory through copies (no heap import) | drivers without `VK_EXT_external_memory_host` | PanVK | #556 | none (automatic) |
@@ -23,13 +19,6 @@ Vendor IDs: 0x13B5 Arm (Mali), 0x5143 Qualcomm (Adreno), 0x8086 Intel, 0x1002 AM
 | Anti-Lag 2 (cut the render queue before present) | AMD (0x1002), with `VK_AMD_anti_lag` | AMD Vulkan driver | roadmap §4 | `LARECOMP_VK_ANTILAG` |
 | AMD FSR 3.1 / 4 temporal upscaler (opt-in in the Video tab; needs AMD's DLLs) | any GPU AMD lists an upscaler for | RX 9060 XT (in-game check pending) | SKY-26 | `LARECOMP_VK_FSR` (`=0` hides the row), `LARECOMP_VK_FSR_DIR` |
 | First-run / "Quality preset" High: FSR Native AA (FSR 4 on RDNA 4), 120 fps target, frame generation Auto | High tier (video memory) with an FSR or DLSS engine available | RX 9060 XT at 4K (check pending, see the 2026-12-07 plan) | | `LARECOMP_VK_FSR=0` (no FSR engine; a card with DLSS still gets the preset through DLSS), or change the three rows in Video |
-
-Notes:
-
-- The Adreno defaults were measured on Turnip (Mesa) only. Qualcomm's own Windows and Android drivers are untested.
-  Signs to watch for there: wrong lighting or colours, black or flickering objects, a crash while building
-  pipelines. Try `LARECOMP_VK_PUSH_CB=0` first.
-- The shader and pipeline caches key on the shader text, so switching a shader default rebuilds those shaders once.
 
 ## Adding a default
 

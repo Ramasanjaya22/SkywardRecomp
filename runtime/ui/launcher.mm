@@ -124,7 +124,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // test build (a pre-release for a few players to try a fix) is test-<name>: the start screen says "Test build <name>",
 // and it previews LARECOMP_TEST_OF - the update check offers that release (or a later one) as soon as it's out, so its
 // players move to it.
-#define LARECOMP_VERSION "v0.8.9"
+#define LARECOMP_VERSION "v0.9.0"
 #define LARECOMP_TEST_OF "v0.8.0"
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }
 
@@ -825,7 +825,7 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 // (the not-found failure's hint, and the caption over the game files page's example folder)
 static const char *const PICK_FOLDER_HINT =
     "Choose the folder with exefs and romfs, then press Set up game files.\n"
-    "A .nsp or .xci also needs prod.keys (a decrypted .dnsp/.dxci does not); the 1.0.1 update is optional.";
+    "A .nsp or .xci also needs prod.keys (a decrypted .dnsp/.dxci or a .nup does not); the 1.0.1 update is optional.";
 
 // Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-6>, screenshots)
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD };
@@ -836,8 +836,8 @@ static void set_failure(int k, int have = -1, const char *reason = NULL, int wan
     // Each: why, then the next action. The raw reason goes to g_job_tech (the "Technical details" section), not in here.
     static const std::string hint[] = {
         "",
-        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp or .xci also needs prod.keys; a decrypted .dnsp/.dxci does not).",
-        "Why: .nca, .nsz and .xcz packages can't be read directly.\nNext: use the base game's .nsp or .xci (or its extracted folders).",
+        "Why: no game files were found in that folder.\nNext: choose the folder with exefs and romfs (a .nsp or .xci also needs prod.keys; a decrypted .dnsp/.dxci or a .nup does not).",
+        "Why: .nca, .nsz and .xcz packages can't be read directly.\nNext: use the base game's .nsp, .xci or .nup (or its extracted folders).",
         "Why: the files couldn't be written to the data folder.\nNext: check its free space and permissions, then try again.",
         "Why: version 1.0.0 or 1.0.1 is required.\nNext: choose the base game together with its 1.0.1 update.",
         "Why: some required files are missing.\nNext: choose the whole extracted game folder.",
@@ -875,7 +875,7 @@ static void find_game(const std::string &dir, GameFind &f, std::string *describe
 
 // Contextual setup fields: a folder with exefs/romfs needs nothing else, an NSP package may need a key file
 // and can take an optional 1.0.1 update. Remember what find_game() saw so drawing never re-scans a drive.
-// A decrypted dump (.dnsp / .dxci) has its NCAs in the clear: tools/extract.py reads it with no keys (issue #36).
+// A decrypted dump (.dnsp / .dxci) has its NCAs in the clear, and a .nup holds unencrypted trees: tools/extract.py reads both with no keys (issue #36).
 // game_package_needs_keys (runtime/game_find.c) judges by the extension; the extractor still refuses an encrypted one with the reason.
 
 struct PickContext {
@@ -884,7 +884,7 @@ struct PickContext {
     std::string nsp_dir; // where to look for the key file
     std::string version; // the picked exefs' release ("1.0.0" / "1.0.1"), if known
     std::string key_file; // prod.keys found near the NSP (scanned once, at pick time, off the render thread)
-    bool plain;          // the package is a decrypted .dnsp / .dxci: no prod.keys needed
+    bool plain;          // the package is a decrypted .dnsp / .dxci or a .nup: no prod.keys needed
 };
 static std::string find_prod_keys(const std::string &nsp_dir);
 static PickContext g_pick;  // (g_lock)
@@ -1156,8 +1156,8 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
         set_job("The game package can't be opened without prod.keys", true,
                 "A .nsp or .xci is encrypted with your Switch's own keys, kept in a file named prod.keys, and SkywardRecomp found none "
                 "on this PC. Dump it from your own console with Lockpick_RCM, then choose it in the \"prod.keys\" row of this window, "
-                "or put it in the same folder as the package. Not needed for a decrypted .dnsp/.dxci, or if you have the extracted "
-                "exefs and romfs folders.");
+                "or put it in the same folder as the package. Not needed for a decrypted .dnsp/.dxci, a .nup, or if you have the "
+                "extracted exefs and romfs folders.");
         return false;
     }
     char helper[1100], py[1100], script[1100];
@@ -1199,7 +1199,11 @@ static bool extract_nsp(const std::string &nsp, const std::string &update) {
     }
     if (!p) { set_job("The extractor didn't start", true, "See extract.log next to the game files."); return false; }
     int r = plat_proc_wait(p, true);
-    if (r != 0 || !file_exists(g_root + "/exefs/main") || !file_exists(g_root + "/romfs.bin")) {
+    // (an .nsp / .xci comes out as exefs/ + romfs.bin; a .nup, which is unencrypted trees, as exefs/ + a romfs/ folder, the layout of an unpacked dump)
+    struct stat romfs_dir_st;
+    const bool have_romfs = file_exists(g_root + "/romfs.bin") ||
+                            (stat((g_root + "/romfs").c_str(), &romfs_dir_st) == 0 && S_ISDIR(romfs_dir_st.st_mode));
+    if (r != 0 || !file_exists(g_root + "/exefs/main") || !have_romfs) {
         char why[256];
         last_log_line(log.c_str(), why, sizeof why);
         fprintf(stderr, "[launcher] extractor exit %d, last line: %s (see %s/extract.log)\n", r, why, g_root.c_str());
@@ -1376,7 +1380,7 @@ extern "C" int launcher_prepare(const char *root, const char *game, const char *
     g_keys_pick = keys ? keys : "";
     g_headless = true;
     if (g_src.empty() && !check_copied_files(g_root).empty()) {
-        fprintf(out, "No game files set up yet: pass your copy with --game <folder or .nsp/.xci>\n");
+        fprintf(out, "No game files set up yet: pass your copy with --game <folder or .nsp/.xci/.nup>\n");
         fflush(out);
         return 2;
     }
@@ -4123,7 +4127,9 @@ static void save_data_ui(float sc, bool busy) {
             char where[900] = "";
             save_emu_where(where, sizeof where);
             ImGui::PushTextWrapPos(0);
-            ImGui::TextDisabled("No emulator saves found in: %s", where[0] ? where : rt_data_root());
+            if (where[0]) ImGui::TextDisabled("No emulator saves found in: %s", where);
+            else ImGui::TextDisabled("No emulator saves found. Looked in the emulators' data folders and on mounted Windows drives "
+                                     "(mount the drive first). Use Import save... to pick a folder yourself.");
             ImGui::PopTextWrapPos();
         }
         bool emu_asking = g_sb_confirm.rfind("emusave:", 0) == 0;
@@ -4298,7 +4304,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
         dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
     };
     // two sentences at most; the version is under Advanced details, the folder picture under "Show example"
-    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp/.xci (or decrypted .dnsp/.dxci) package. "
+    const std::string src_d = "Choose the folder with your own copy of the game, or its .nsp/.xci/.nup (or decrypted .dnsp/.dxci) package. "
                               "Then set it up once: it copies and compiles what SkywardRecomp needs.";
     const std::string &job_line = job;
 
@@ -4306,7 +4312,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
     if (!ready) {
         opt_section("Your game");
         if (busy) opt_disable_next();
-        static const SDL_DialogFileFilter nsp_f[] = {{"Switch package", "nsp;dnsp"}, {"All files", "*"}};
+        static const SDL_DialogFileFilter nsp_f[] = {{"Switch package", "nsp;dnsp;nup"}, {"All files", "*"}};
         static const SDL_DialogFileFilter keys_f[] = {{"Switch keys", "keys"}, {"All files", "*"}};
         // One picker for the whole set: the scan fills the checklist below and we ask only for what it
         // could not find.
@@ -4334,7 +4340,7 @@ static void setup_page(float sc, bool busy, std::string &status) {  // the Game 
             if (is_nsp) check("prod.keys", key_file.empty() ? "Missing" : "Found", !key_file.empty(), key_file.empty());
             else if (is_plain) check("prod.keys", "Not needed (decrypted)", true, false);
             if (!have_files)
-                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp/.xci/.dnsp/.dxci.");
+                ImGui::TextDisabled("Choose a folder with exefs/ and romfs/, or a .nsp/.xci/.nup/.dnsp/.dxci.");
         }
         if (!src.empty() && have_files && update_field_applies()) {  // optional: never blocks Set up
             std::string upd_v = upick.empty() ? "Choose..." : base_name(upick);

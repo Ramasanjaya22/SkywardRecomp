@@ -1,7 +1,8 @@
 // User settings (skywardrecomp.ini next to the executable's working directory), edited from the in-game menu.
 #pragma once
-#include "cosmetic_colour.h"
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12 };
@@ -29,7 +30,6 @@ enum { AO_SWITCH = 0, AO_HIGH = 1, AO_OFF = 2 };  // the game's ambient occlusio
 enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3 };
 // Which face button confirms in our own menus (runtime/ui/pad_nav.mm); the game's input is never affected
 enum { MENU_CONFIRM_GAME = 0, MENU_CONFIRM_CONTROLLER = 1 };
-enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
 // the game picks its text language from it, as it would from the Switch's own system setting. LANG_AUTO follows the
@@ -92,9 +92,6 @@ typedef struct {
     bool controller_light; // the controller's light bar shows Link's health (runtime/led.h, hle/input.c)
     bool bg_input;       // controllers keep working while the window isn't in front (SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS)
     bool move_360;       // analog movement in any direction (the game snaps the stick to 8): runtime/hle/qol.c
-    bool blur_removal;   // no tilt-shift blur at the top / bottom of the screen
-    bool hide_hero_icon; // no Hero Mode icon on the HUD
-    bool mirror_mode;    // hidden, always false (issue #57): was the world mirrored left to right (renderers + input.c)
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
     int prompts;         // PROMPTS_*: button glyphs (auto = follow the controller SDL reports): runtime/nvn/texpatch.c
     int menu_confirm;    // MENU_CONFIRM_*: game layout (right confirms, bottom goes back) or the controller's convention
@@ -121,34 +118,12 @@ typedef struct {
     float cheat_move_speed;    // walk speed, 1.0x..2.0x (code patch)
     float cheat_run_speed;     // sprint speed, 1.0x..2.0x (code patch)
     float cheat_game_speed;    // game speed, 1.0x..2.0x (frame timestep)
-    bool cheat_hookshot; // hookshot latches onto any surface (Gameplay tab; runtime/hle/hookshot.c; seeds made with it: always)
-    bool no_buff_drops;  // no Guardian Acorns / Pieces of Power (Gameplay tab; runtime/hle/qol.c; seeds made with it: always)
-    // difficulty (runtime/ui/difficulty.mm)
-    float diff_damage;   // damage taken multiplier (1 = normal)
-    float walk_speed;    // Link's walking speed multiplier (1 = normal; Gameplay tab, runtime/hle/qol.c)
-    bool walk_speed_dungeons;  // walk speed also indoors: houses, caves, dungeons (Gameplay tab, under Walk speed)
-    bool diff_ohko;      // any hit kills
-    bool diff_hero;      // Hero Mode flag forced on in the loaded save (2x damage, no recovery hearts)
-    // cosmetics (Cosmetics tab, runtime/ui/menu.mm), live, never part of a seed: colour rows of the shared palette
-    // (runtime/cosmetic_colour.h; Default = the game's own, for the tunic also the seed's)
-    CosColour tunic, hearts;  // runtime/nvn/texpatch.c (tunic map, heart tints)
-    CosColour hair, shield;   // runtime/nvn/recolour_link.c
-    CosColour skin;           // runtime/nvn/texpatch.c skin_apply
-    CosColour leaves, grass;  // the overworld's foliage, runtime/nvn/recolour_seasons.c
-    CosColour sand;           // the beaches, the desert, the sandy south (recolour_seasons.c)
-    int enemy_colours;        // 0 Off, 1 Random per seed, 2 Random every load (runtime/nvn/recolour_enemies.c)
     int screen_filter;        // 0 Off, 1 Grayscale, 2 Vivid, 3 4K Mod (runtime/nvn/screen_filter.h)
-    // speedrun (Gameplay tab; runtime/hle/run_timer.c, runtime/livesplit.c)
-    bool timer;            // the in-game run timer in the corner (game time: level loads don't count)
-    int timer_pos;         // TIMER_POS_*: which bottom corner it sits in
-    bool livesplit;        // drive LiveSplit (its Server component) over TCP: start, splits, game time
-    char livesplit_host[64];  // host:port of the LiveSplit Server ("localhost:16834")
 } Settings;
 
 
-enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4 };
+enum { N_SCREEN_FILTERS = 4 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
-extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
 
 extern Settings g_settings;
 

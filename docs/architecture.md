@@ -68,7 +68,12 @@ from a pack ships with the app, and the launcher never downloads one.
 ReShade presets. `runtime/reshade_import.c` keeps them under `<data root>/reshade/{presets,shaders,textures}`: a
 texture-pack install also stages a dropped bundle's `reshade-shaders/` and every root `.ini` whose first line holds
 `Techniques=`. The runtime (`runtime/nvn/vulkan/reshade/`, Vulkan only) compiles the `.fx` files with the vendored
-ReShade FX compiler (`third_party/reshade_fx`) into its own passes; it injects nothing and ships no shader. In
+ReShade FX compiler (`third_party/reshade_fx`) into its own passes; it injects nothing. The app ships only a small
+MIT-licensed starter set, `third_party/reshade_defaults/` (packaged as `reshade-defaults/` next to the program):
+`runtime/main.c` calls `reshade_import_seed` once per start, which copies the files the player lacks into
+`<data root>/reshade/` and records the set's `version.txt` in `reshade/defaults.txt`, so a deleted file stays deleted
+until the version is bumped. `tools/test_reshade_fx.py` checks that each shipped shader has its MIT text, is listed in
+`NOTICES.md` and compiles. Henriko's presets and shaders are never bundled. In
 `backend_present_now`, before `vk_present_draw`, the pass grades a copy of the game picture, so the menu and OSD are
 never graded and the temporal upscalers (FSR, DLSS) still take their colour from the graded image. Disabled, the hook
 costs two atomic loads. Ported from Longshot's native ReShade runtime; added for SS's presets: R8G8B8A8 and

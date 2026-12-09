@@ -44,6 +44,8 @@ typedef enum {
     GPU_WHY_NO_DRIVER_CORE,   // NVIDIA's own driver files (_nvngx) are missing: not the engine's runtime beside the exe
     GPU_WHY_NEEDS_DRIVER,     // the vendor's own check says the installed driver is older than the engine needs
     GPU_WHY_NEEDS_RTX,        // the engine needs NVIDIA RTX hardware (DLSS's own verdict, not a generic GPU miss)
+    GPU_WHY_STARTS_AT_LAUNCH, // the engine starts with the game and is not running: its row stays usable, it applies at the next start
+    GPU_WHY_VENDOR_CRASHED,   // the vendor's code never returned on an earlier start: the engine stays off until the driver changes
     GPU_WHY_COUNT
 } GpuWhy;
 
