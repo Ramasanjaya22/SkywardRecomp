@@ -272,14 +272,9 @@ static inline MouseOut mouse_sword_step(MouseSword *m, MouseBtns b, MouseCfg c, 
 
     if (b.aim || wheel) {
         // Aim / item wheel: motion since the last step moves a stick position clamped to the circle. 300 px = full
-        // deflection when aiming; the wheel only needs a direction, so it takes MS_WHEEL_PX.
-        const float k = c.sens * (float)MS_STICK / (wheel ? (float)MS_WHEEL_PX : 300.0f);
+        // deflection when aiming (also with the wheel open); the wheel alone only needs a direction, so it takes MS_WHEEL_PX.
+        const float k = c.sens * (float)MS_STICK / (wheel && !b.aim ? (float)MS_WHEEL_PX : 300.0f);
         o.zl = o.r = b.rmb;
-    }
-
-    if (b.aim) {
-        // Aim: motion since the last step moves a stick position clamped to the circle. 300 px = full deflection.
-        const float k = c.sens * (float)MS_STICK / 300.0f;
         m->aim_x += m->pend_x * k;
         m->aim_y -= m->pend_y * k;
         float len = ms_len(m->aim_x, m->aim_y);
@@ -297,7 +292,7 @@ static inline MouseOut mouse_sword_step(MouseSword *m, MouseBtns b, MouseCfg c, 
         o.no_cam = true;
         o.no_look = true;  // the mouse is the stick now: the camera must not turn with it
         m->raw_dx = m->raw_dy = 0;
-        o.use_item = b.lmb && !wheel;
+        o.use_item = b.lmb && (b.aim || !wheel);  // aim wins over an open wheel: LMB still uses the item
         if (wheel) m->wheel_until = now_ms + MS_WHEEL_HOLD_MS;
         return o;
     }
