@@ -275,11 +275,6 @@ static inline MouseOut mouse_sword_step(MouseSword *m, MouseBtns b, MouseCfg c, 
         // deflection when aiming; the wheel only needs a direction, so it takes MS_WHEEL_PX.
         const float k = c.sens * (float)MS_STICK / (wheel ? (float)MS_WHEEL_PX : 300.0f);
         o.zl = o.r = b.rmb;
-    }
-
-    if (b.aim) {
-        // Aim: motion since the last step moves a stick position clamped to the circle. 300 px = full deflection.
-        const float k = c.sens * (float)MS_STICK / 300.0f;
         m->aim_x += m->pend_x * k;
         m->aim_y -= m->pend_y * k;
         float len = ms_len(m->aim_x, m->aim_y);
