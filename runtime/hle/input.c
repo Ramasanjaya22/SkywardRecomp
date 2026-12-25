@@ -18,6 +18,7 @@
 #include "../stick.h"
 #include "../motion.h"
 #include "sixaxis_motion.h"
+#include "dual_joycon.h"
 #include "gyro_bias.h"  // the pad's resting gyro bias, kept right while it rests (runtime/hle/gyro_bias.h)
 #include "../bridge.h"
 #include "../dsu.h"
@@ -46,6 +47,11 @@ static void gyro_poll(void);  // (SKY-64, defined below recompute_pad)
 static void dsu_flick_poll(void);  // (issue #48, defined below gyro_poll)
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
+// "Two Joy-Con" (dual_joycon.h): the two halves, left / right; both set while the pair is the game's controller.
+static SDL_Gamepad *dual_pad[2];
+static _Atomic bool dual_active;
+static void recompute_dual(void);  // (defined below recompute_pad)
+static void dual_refresh(void);    // (defined below open_pad)
 static _Atomic int64_t sampling;
 static bool host_test;  // scripted runs must not vibrate the user's controller
 
@@ -151,7 +157,28 @@ static void rumble_log(uint64_t now, int side, const RumbleValue *v) {
     fprintf(f, "%llu %d %.3f %.1f %.3f %.1f\n", (unsigned long long)now, side, v->low_amp, v->low_hz, v->high_amp, v->high_hz);
     fflush(f);
 }
+// The pair: each half gets its own side of the game's vibration.
+static uint16_t dual_last[2][2];
+static uint64_t dual_last_ms;
+static void dual_rumble_poll(uint64_t now, bool suppress) {
+    RumbleValue v[2] = {{0}};
+    SDL_LockSpinlock(&rumble_lock);
+    if (suppress) memset(rumble_values, 0, sizeof rumble_values);
+    else if (rumble_allowed) memcpy(v, rumble_values, sizeof v);
+    SDL_UnlockSpinlock(&rumble_lock);
+    const bool renew = now - dual_last_ms >= 100;
+    for (int i = 0; i < 2; i++) {
+        const int pct = g_settings.rumble_strength < 0 ? 0 : g_settings.rumble_strength > 100 ? 100 : g_settings.rumble_strength;
+        const uint16_t lo = (uint16_t)(rumble_amplitude(v[i].low_amp) * pct / 100);
+        const uint16_t hi = (uint16_t)(rumble_amplitude(v[i].high_amp) * pct / 100);
+        if (lo != dual_last[i][0] || hi != dual_last[i][1] || ((lo || hi) && renew))
+            SDL_RumbleGamepad(dual_pad[i], lo, hi, lo || hi ? 250 : 0);
+        dual_last[i][0] = lo, dual_last[i][1] = hi;
+    }
+    if (renew) dual_last_ms = now;
+}
 void input_rumble_poll(void) {
+    dual_refresh();  // (the option may have been switched in the menu)
     uint64_t now = SDL_GetTicks();
     uint64_t last_frame = atomic_load(&rumble_frame_ms);
     uint16_t lo = 0, hi = 0;
@@ -161,6 +188,11 @@ void input_rumble_poll(void) {
     // This watchdog is a host policy, not a duration supplied by the game.
     bool suppress = (now > last_frame && now - last_frame > 250) || !pad || host_test || !g_settings.rumble || menu_is_open() ||
                     !SDL_GetKeyboardFocus();
+    if (atomic_load(&dual_active)) {
+        if (!atomic_exchange(&hd_muted, true)) hd_rumble_silence();
+        dual_rumble_poll(now, suppress);
+        return;
+    }
     if (atomic_exchange(&hd_muted, suppress) != suppress && suppress) hd_rumble_silence();
     SDL_LockSpinlock(&rumble_lock);
     if (suppress) memset(rumble_values, 0, sizeof rumble_values);
@@ -193,6 +225,8 @@ void input_rumble_stop(void) {  // UI thread: also called before normal app exit
     atomic_store(&rumble_frame_ms, 0);
     hd_rumble_silence();
     if (pad) SDL_RumbleGamepad(pad, 0, 0, 0);
+    for (int i = 0; i < 2; i++) if (dual_pad[i]) SDL_RumbleGamepad(dual_pad[i], 0, 0, 0);
+    memset(dual_last, 0, sizeof dual_last);
     rumble_last_lo = rumble_last_hi = 0;
     rumble_smooth_lo = rumble_smooth_hi = 0, rumble_smooth_ms = 0;  // (no ramp out of a stopped motor)
 }
@@ -285,6 +319,7 @@ static void recompute_keyboard(void) {
 
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
 static void recompute_pad(void) {
+    if (atomic_load(&dual_active) && !host_test) { recompute_dual(); return; }
     uint32_t host = test_pad;
     if (pad && !host_test) {
         for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
@@ -312,6 +347,39 @@ static void recompute_pad(void) {
     stick_apply(&rx, &ry, rc);
     pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
     gyro_poll();  // (SKY-64) a swing becomes a right-stick flick, read in fill_state
+}
+
+static uint32_t dual_host_buttons(SDL_Gamepad *g) {
+    uint32_t host = 0;
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+        if (SDL_GetGamepadButton(g, (SDL_GamepadButton)i)) host |= 1u << i;
+    if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) host |= 1u << PADB_LTRIGGER;
+    if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) host |= 1u << PADB_RTRIGGER;
+    return host;
+}
+static void dual_stick(SDL_Gamepad *g, int side, int32_t *x, int32_t *y) {
+    dual_pick_stick(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), -(int32_t)SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY),
+                    SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX), -(int32_t)SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY), x, y);
+    StickCfg c = {side ? g_settings.rstick_deadzone : g_settings.lstick_deadzone, g_settings.stick_outer_range,
+                  g_settings.stick_center[side * 2], g_settings.stick_center[side * 2 + 1]};
+    stick_apply(x, y, c);
+}
+static void recompute_dual(void) {
+    static const DualButtons names = {
+        SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+        SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_DPAD_UP,
+        SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PADB_LTRIGGER, PADB_RTRIGGER};
+    const uint32_t host = dual_merge_buttons(&names, dual_host_buttons(dual_pad[DUAL_LEFT]), dual_host_buttons(dual_pad[DUAL_RIGHT]));
+    uint64_t b = 0;
+    for (int i = 0; i < BIND_PAD_COUNT; i++)
+        if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;
+    pad_buttons = b;
+    int32_t lx, ly, rx, ry;
+    dual_stick(dual_pad[DUAL_LEFT], DUAL_LEFT, &lx, &ly);
+    dual_stick(dual_pad[DUAL_RIGHT], DUAL_RIGHT, &rx, &ry);
+    pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
+    dsu_flick_poll();  // (it also runs the bridge; its flick is not read while the pair is on)
 }
 
 // Motion controls (SKY-64, runtime/motion.h): the pad's gyro read in recompute_pad; a swing becomes a short right-stick
@@ -632,7 +700,7 @@ int input_family_of_type(int type) {
 }
 static _Atomic int pad_family;
 static void note_family(void) {
-    int f = pad ? input_family_of_type(SDL_GetGamepadType(pad)) : 0;
+    int f = pad && !atomic_load(&dual_active) ? input_family_of_type(SDL_GetGamepadType(pad)) : 0;  // (the pair is Joy-Con)
     if (f != pad_family) LOG("[input] button prompts: %s controller\n", f == 1 ? "Xbox" : f == 2 ? "PlayStation" : "Nintendo");
     pad_family = f;
 }
@@ -748,6 +816,66 @@ static void open_pad(SDL_JoystickID id) {
     if (!pad) use_pad(id, "");
 }
 
+static DualSensor dual_sensor[2];  // (sixaxis_lock)
+// Looks for the pair: the first two gamepads with a gyro, in the order they were connected (left, right; the option swaps
+// them). Runs again when a controller comes or goes or an option changes.
+static bool dual_dirty = true;
+static void dual_refresh(void) {
+    static bool was_on, was_swap;
+    if (!dual_dirty && was_on == g_settings.dual_joycon && was_swap == g_settings.dual_joycon_swap) return;
+    dual_dirty = false, was_on = g_settings.dual_joycon, was_swap = g_settings.dual_joycon_swap;
+    SDL_Gamepad *half[2] = {NULL, NULL};
+    int found = 0;
+    if (was_on) {
+        int n = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        for (int i = 0; ids && i < n && found < 2; i++) {
+            open_pad(ids[i]);
+            SDL_Gamepad *g = SDL_GetGamepadFromID(ids[i]);
+            if (g && SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO)) half[found++] = g;
+        }
+        SDL_free(ids);
+        if (found < 2) LOG("[dual] waiting for two controllers with a gyro: %d found\n", found);
+    }
+    if (found < 2) half[0] = half[1] = NULL;
+    if (was_swap) { SDL_Gamepad *t = half[0]; half[0] = half[1], half[1] = t; }
+    if (half[0] == dual_pad[0] && half[1] == dual_pad[1]) return;
+    const bool on = half[0] != NULL, was = atomic_load(&dual_active);
+    input_rumble_stop();
+    pthread_mutex_lock(&sixaxis_lock);
+    for (int i = 0; i < 2; i++) dual_pad[i] = half[i], dual_sensor_reset(&dual_sensor[i]);
+    pthread_mutex_unlock(&sixaxis_lock);
+    for (int i = 0; on && i < 2; i++) {
+        SDL_SetGamepadSensorEnabled(half[i], SDL_SENSOR_GYRO, true);
+        SDL_SetGamepadSensorEnabled(half[i], SDL_SENSOR_ACCEL, true);
+        LOG("[dual] %s: %s\n", i ? "right" : "left", SDL_GetGamepadName(half[i]));
+    }
+    atomic_store(&gyro_flick_until, 0);
+    atomic_store(&dual_active, on);
+    if (was != on) LOG("[dual] %s\n", on ? "on: the game sees two Joy-Con" : "off: the game sees one controller");
+    if (!on) gyro.sensor = false, pad_enable_sixaxis(pad);
+    note_family();
+    recompute_pad();
+}
+bool input_dual_active(void) { return atomic_load(&dual_active); }  // (Controls tab)
+static int dual_side_of(SDL_JoystickID id) {
+    for (int i = 0; i < 2; i++) if (dual_pad[i] && SDL_GetGamepadID(dual_pad[i]) == id) return i;
+    return -1;
+}
+static void dual_sample(int side, const SDL_GamepadSensorEvent *s) {
+    pthread_mutex_lock(&sixaxis_lock);
+    // (the arrival time: a virtual pad's own sensor clock may stand still)
+    if (s->sensor == SDL_SENSOR_ACCEL) dual_sensor_accel(&dual_sensor[side], sixaxis_axes(), s->data);
+    else if (s->sensor == SDL_SENSOR_GYRO) dual_sensor_gyro(&dual_sensor[side], sixaxis_axes(), s->data, s->timestamp);
+    pthread_mutex_unlock(&sixaxis_lock);
+}
+static void dual_input_event(void) {  // a button, stick or trigger of either half
+    const uint64_t before = pad_buttons;
+    recompute_pad();
+    const uint64_t now = pad_buttons;
+    note_press(now & ~before, before & ~now);
+}
+
 void input_handle_event(const SDL_Event *e) {
     static bool scanned;  // pads present at startup: their ADDED event may have gone to the start screen's loop
     if (!scanned) {
@@ -794,12 +922,21 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
         open_pad(e->gdevice.which);
+        dual_dirty = true, dual_refresh();
         break;
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
-        if (pad && e->gsensor.which == SDL_GetGamepadID(pad)) sixaxis_sample(&e->gsensor);
+        if (atomic_load(&dual_active)) {
+            const int side = dual_side_of(e->gsensor.which);
+            if (side >= 0) dual_sample(side, &e->gsensor);
+        } else if (pad && e->gsensor.which == SDL_GetGamepadID(pad)) sixaxis_sample(&e->gsensor);
         break;
     case SDL_EVENT_GAMEPAD_REMOVED: {
         SDL_Gamepad *g = SDL_GetGamepadFromID(e->gdevice.which);
+        if (g && (g == dual_pad[0] || g == dual_pad[1])) {  // half a pair is no pair
+            atomic_store(&dual_active, false);
+            dual_pad[0] = dual_pad[1] = NULL;
+            LOG("[dual] a Joy-Con went away\n");
+        }
         if (g && g == pad) {
             hd_rumble_detach(pad);
             SDL_RumbleGamepad(pad, 0, 0, 0);
@@ -817,10 +954,12 @@ void input_handle_event(const SDL_Event *e) {
             SDL_free(ids);
             note_family();
         }
+        dual_dirty = true, dual_refresh();
         recompute_pad();
         break;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (atomic_load(&dual_active) && !host_test && e->gbutton.which != TEST_DEVICE) { dual_input_event(); break; }
         if (e->gbutton.down && e->gbutton.which != TEST_DEVICE && !host_test) use_pad(e->gbutton.which, " (switched)");
         if (pad && e->gbutton.which != TEST_DEVICE && e->gbutton.which != SDL_GetGamepadID(pad)) break;  // (another pad)
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
@@ -830,6 +969,7 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (atomic_load(&dual_active) && !host_test) { dual_input_event(); break; }
         if (!host_test && abs(e->gaxis.value) > 24000 && pad_at_rest()) use_pad(e->gaxis.which, " (switched)");
         if (pad && e->gaxis.which != SDL_GetGamepadID(pad)) break;  // (another pad's stick: not the game's)
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
@@ -1255,7 +1395,7 @@ static void fill_state(Cpu *c) {
     // The player's right stick after its deadzone, kept apart from the sword flicks that join it below (issues #76, #91).
     const int32_t stick_rx = menu ? 0 : key_rx + pad_rx + script_rx, stick_ry = menu ? 0 : key_ry + pad_ry + script_ry;
     int32_t rx = clamp_axis(stick_rx + msword_x), ry = clamp_axis(stick_ry + msword_y);
-    const bool gyro_flicking = !menu && g_settings.motion_controls && SDL_GetTicks() < atomic_load(&gyro_flick_until);
+    const bool gyro_flicking = !menu && !atomic_load(&dual_active) && g_settings.motion_controls && SDL_GetTicks() < atomic_load(&gyro_flick_until);
     if (gyro_flicking) {
         rx = clamp_axis(rx + atomic_load(&gyro_fx));
         ry = clamp_axis(ry + atomic_load(&gyro_fy));
@@ -1329,21 +1469,28 @@ static void fill_state(Cpu *c) {
                 (unsigned long long)(t - last_poll));
         last_poll = t;
     }
-    *(uint32_t *)(s + 32) = 1;  // IsConnected
+    *(uint32_t *)(s + 32) = atomic_load(&dual_active) ? NPAD_DUAL_ATTRIBUTES : 1;  // IsConnected (and each half)
 }
 
-HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj", hid_state_fullkey) { fill_state(c); }
+HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj", hid_state_fullkey) {
+    if (atomic_load(&dual_active)) {  // (the pair is the controller: no Pro Controller there)
+        memset((void *)(uintptr_t)c->x[0], 0, 0x28);
+        *(int64_t *)(uintptr_t)c->x[0] = ++sampling;
+        return;
+    }
+    fill_state(c);
+}
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyDualStateERKj", hid_state_dual) { fill_state(c); }
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyLeftStateERKj", hid_state_left) { fill_state(c); }
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_17NpadHandheldStateERKj", hid_state_handheld) { fill_state(c); }
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_17NpadJoyRightStateERKj", hid_state_right) { fill_state(c); }
 
-// FullKey for player 1 only (we report docked mode, where Handheld is unavailable)
+// FullKey for player 1 only (we report docked mode, where Handheld is unavailable); JoyDual with "Two Joy-Con" on
 HLE_FUNC("_ZN2nn3hid15GetNpadStyleSetERKj", hid_style_set) {
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[0];
     static int nlog;
     if (nlog++ < 4) LOG("[input] GetNpadStyleSet id %#x\n", id);
-    c->x[0] = id == 0 ? 1 : 0;  // docked: no handheld controller
+    c->x[0] = id != 0 ? 0 : atomic_load(&dual_active) ? NPAD_STYLE_JOYDUAL : NPAD_STYLE_FULLKEY;  // docked: no handheld controller
 }
 
 // BindNpadStyleSetUpdateEvent(id, SystemEventType*, clear mode): signaled once so the game sees a
@@ -1384,9 +1531,24 @@ HLE_FUNC("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21
     info[1] = side < 0 ? 0 : (uint32_t)side + 1;  // None=0, Left=1, Right=2
 }
 
-// SixAxisSensor HLE (Pro Controller / FullKey has 1 handle)
-static void sixaxis_fill_state(uint8_t *s) {
+// SixAxisSensor HLE (Pro Controller / FullKey has 1 handle, a pair of Joy-Con 2)
+static void sixaxis_fill_state(uint8_t *s, uint32_t handle) {
     static int64_t sixaxis_samp;
+    const int side = dual_sensor_side(handle);
+    if (side >= 0 && atomic_load(&dual_active)) {
+        memset(s, 0, 0x60);
+        pthread_mutex_lock(&sixaxis_lock);
+        const DualSensor *d = &dual_sensor[side];
+        *(int64_t *)(s + 0x00) = 5000000;  // deltaTimeNanoSeconds: a Joy-Con samples every 5 ms
+        *(int64_t *)(s + 0x08) = ++sixaxis_samp;
+        memcpy(s + 0x10, d->acc, 12);
+        memcpy(s + 0x1C, d->vel, 12);
+        memcpy(s + 0x28, d->angle, 12);
+        sixaxis_dir_from_q(d->q, (float *)(s + 0x34));
+        pthread_mutex_unlock(&sixaxis_lock);
+        *(uint32_t *)(s + 0x58) = 1;  // IsConnected
+        return;
+    }
     int fps = g_settings.fps_target > 0 ? g_settings.fps_target : 60;
     memset(s, 0, 0x60);
     *(int64_t *)(s + 0x00) = 1000000000LL / fps;  // deltaTimeNanoSeconds
@@ -1411,7 +1573,10 @@ HLE_FUNC("_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_
     uint32_t *out = (uint32_t *)(uintptr_t)c->x[0];
     int count = (int)c->x[1];
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[2];
-    if (id == 0 && count >= 1 && out) {
+    if (id == 0 && count >= 2 && out && (c->x[3] & NPAD_STYLE_JOYDUAL)) {  // left, right
+        out[0] = dual_sensor_handle(id, DUAL_LEFT), out[1] = dual_sensor_handle(id, DUAL_RIGHT);
+        c->x[0] = 2;
+    } else if (id == 0 && count >= 1 && out) {
         out[0] = 1;
         c->x[0] = 1;
     } else {
@@ -1424,14 +1589,14 @@ HLE_FUNC("_ZN2nn3hid25EnableSixAxisSensorFusionERKNS0_19SixAxisSensorHandleEb", 
 HLE_FUNC("_ZN2nn3hid32SetSixAxisSensorFusionParametersERKNS0_19SixAxisSensorHandleEff", hid_set_sixaxis_fusion) { c->x[0] = 0; }
 HLE_FUNC("_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE", hid_set_gyro_drift) { c->x[0] = 0; }
 HLE_FUNC("_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE", hid_get_sixaxis_state) {
-    sixaxis_fill_state((uint8_t *)(uintptr_t)c->x[0]);
+    sixaxis_fill_state((uint8_t *)(uintptr_t)c->x[0], *(uint32_t *)(uintptr_t)c->x[1]);
     c->x[0] = 0;
 }
 HLE_FUNC("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE", hid_get_sixaxis_states) {
     uint8_t *out = (uint8_t *)(uintptr_t)c->x[0];
     int count = (int)c->x[1];
     if (count >= 1 && out) {
-        sixaxis_fill_state(out);
+        sixaxis_fill_state(out, *(uint32_t *)(uintptr_t)c->x[2]);
         c->x[0] = 1;
     } else {
         c->x[0] = 0;

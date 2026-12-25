@@ -6,6 +6,18 @@ Free camera look is **off by default** (nothing in game turns it on; a controlle
 
 ![PC control guide: keyboard and mouse layout](media/controls-keyboard-mouse.jpg)
 
+### Two Joy-Con
+
+Controls tab -> **Gyro & motion** -> **Two Joy-Con** joins two controllers that each have a gyro into one pair of Joy-Con. The
+game then sees detached Joy-Con and uses its own motion controls: the right one is the sword and the pointer, the left one the
+shield. It is off by default.
+
+- Each Joy-Con must reach the PC as a controller of its own, with its gyro: for example [joycon2cpp](https://github.com/TheFrano/joycon2cpp),
+  each one added as a single Joy-Con with DualShock 4 output.
+- The first controller found is the left one. **Swap left and right** turns them around.
+- The save must be on Motion Controls (the game's own Options); with Button Only the game ignores both sensors.
+- Y centers the pointer, as on a Switch.
+
 ### Wii Remote on a DolphinBar
 
 A Mayflash DolphinBar works in two of its modes (set it with Home + Up or Home + Left on the bar; the LEDs show the mode):

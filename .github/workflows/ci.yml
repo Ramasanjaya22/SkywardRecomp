@@ -108,6 +108,10 @@ jobs:
         run: |
           clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_active_pad.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-active-pad
           build/test-active-pad
+      - name: Two Joy-Con (two virtual gamepads with a gyro)
+        run: |
+          clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_dual_joycon.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-dual-joycon
+          build/test-dual-joycon
       - name: SIMD rounding and host-state regression
         run: |
           clang -std=gnu11 -O1 -mfma -pthread tools/test_simd_rounding.c -lm -o build/test-simd-rounding
@@ -245,6 +249,11 @@ jobs:
         run: |
           clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_active_pad.c -lSDL3 -o build/test-active-pad
           build/test-active-pad
+      - name: Two Joy-Con (two virtual gamepads with a gyro)
+        if: ${{ !cancelled() }}
+        run: |
+          clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_dual_joycon.c -lSDL3 -o build/test-dual-joycon
+          build/test-dual-joycon
       - name: Shader translator instruction semantics
         if: ${{ !cancelled() }}
         run: tools/test_translate_ops.sh
@@ -342,6 +351,10 @@ jobs:
         run: |
           clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_active_pad.c $(pkg-config --libs sdl3) -o build/test-active-pad.exe
           build/test-active-pad.exe
+      - name: Two Joy-Con (two virtual gamepads with a gyro)
+        run: |
+          clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_dual_joycon.c $(pkg-config --libs sdl3) -o build/test-dual-joycon.exe
+          build/test-dual-joycon.exe
       - name: Windows guest thread stack regression
         run: |
           clang -std=gnu11 -O1 -Iruntime tools/test_windows_thread_stack.c -lpsapi -o build/test-thread-stack.exe

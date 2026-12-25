@@ -30,6 +30,7 @@ bool launcher_restart(void);                            // restarts SkywardRecom
 bool input_pad_hd_rumble(void);                         // RenHDrum (HD Rumble) drives the controller the game reads
 bool input_pad_is_dolphinbar(void);                      // the controller the game reads is a Wii Remote on a DolphinBar
 bool input_pad_has_gyro(void);                          // the controller the game reads has a gyro
+bool input_dual_active(void);                          // two controllers are one pair of Joy-Con (Two Joy-Con)
 bool input_capture_motion_bias(float out[3]);
 }
 
@@ -829,6 +830,20 @@ extern "C" void controls_tab_draw(float scale) {
         }
         opt_indent(-1);
     } else {  // Gyro & motion
+        opt_section("Two Joy-Con");
+        if (opt_toggle("Two Joy-Con", &g_settings.dual_joycon, false,
+                       input_dual_active()
+                           ? "On: two controllers are one pair of Joy-Con, and the game uses its own motion controls."
+                           : "Joins two controllers that each have a gyro (one per Joy-Con) into a pair, and the game uses its "
+                             "own motion controls. Connect the left one first."))
+            settings_save();
+        if (g_settings.dual_joycon) {
+            opt_indent(1);
+            if (opt_toggle("Swap left and right", &g_settings.dual_joycon_swap, false,
+                           "Turn on if the left Joy-Con acts as the right one."))
+                settings_save();
+            opt_indent(-1);
+        }
         opt_section("Sword swings");
         {
             char d[320];
