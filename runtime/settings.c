@@ -317,7 +317,7 @@ void settings_reset_controls(void) {  // (what the player measured - stick centr
     s->bg_input = d->bg_input, s->dpad_move = d->dpad_move, s->free_cam = d->free_cam;
     s->free_cam_sens = d->free_cam_sens, s->lstick_deadzone = d->lstick_deadzone, s->rstick_deadzone = d->rstick_deadzone;
     s->stick_outer_range = d->stick_outer_range, s->menu_confirm = d->menu_confirm, s->move_360 = d->move_360;
-    s->motion_controls = d->motion_controls, s->motion_sens = d->motion_sens, s->gyro_aim = d->gyro_aim, s->gyro_sens = d->gyro_sens, s->prompts = d->prompts;
+    s->motion_controls = d->motion_controls, s->motion_sens = d->motion_sens, s->dual_joycon = d->dual_joycon, s->dual_joycon_swap = d->dual_joycon_swap, s->gyro_aim = d->gyro_aim, s->gyro_sens = d->gyro_sens, s->prompts = d->prompts;
     s->mouse_camera = d->mouse_camera, s->mouse_combat = d->mouse_combat, s->mouse_deadzone = d->mouse_deadzone;
     s->mouse_diag_snap = d->mouse_diag_snap, s->mouse_rmb_bash = d->mouse_rmb_bash, s->mouse_sens = d->mouse_sens;
     s->point_toggle = d->point_toggle;
@@ -469,6 +469,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
         else if (!strcmp(key, "motion_sens")) g_settings.motion_sens = atoi(val);
+        else if (!strcmp(key, "dual_joycon")) g_settings.dual_joycon = atoi(val) != 0;
+        else if (!strcmp(key, "dual_joycon_swap")) g_settings.dual_joycon_swap = atoi(val) != 0;
         else if (!strcmp(key, "gyro_aim")) g_settings.gyro_aim = atoi(val) != 0;
         else if (!strcmp(key, "gyro_sens")) g_settings.gyro_sens = (float)atof(val);
         else if (!strcmp(key, "dsu_enabled")) g_settings.dsu_enabled = atoi(val) != 0;
@@ -664,6 +666,7 @@ void settings_save(void) {
     fprintf(f, "stick_outer_range = %.2f\n", g_settings.stick_outer_range);
     fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
             g_settings.stick_center[2], g_settings.stick_center[3]);
+    fprintf(f, "dual_joycon = %d\ndual_joycon_swap = %d\n", g_settings.dual_joycon, g_settings.dual_joycon_swap);
     fprintf(f, "motion_controls = %d\nmotion_sens = %d\ngyro_aim = %d\ngyro_sens = %.2f\n", g_settings.motion_controls, g_settings.motion_sens, g_settings.gyro_aim, g_settings.gyro_sens);
     fprintf(f, "motion_bias = %.4f,%.4f,%.4f\n", g_settings.motion_bias[0], g_settings.motion_bias[1], g_settings.motion_bias[2]);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
