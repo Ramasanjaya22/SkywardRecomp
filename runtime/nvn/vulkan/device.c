@@ -1,6 +1,9 @@
 // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "../../steam_gyro_filter.h"
+#endif
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -1842,6 +1845,22 @@ static void quick_exit_handler(void) {
 #endif
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+// Steam may list physical gamepads in SDL's ignore hint before the game starts.
+// Opt in before SDL opens the joysticks. Do not clear the entire list.
+static void steam_gyro_prepare(void) {
+    if (!steam_gyro_enabled()) return;
+    const char *hint = SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES;
+    const char *before = SDL_GetHint(hint);
+    if (!before || !*before) return;
+    char *list = SDL_strdup(before);
+    if (!list) return;
+    if (steam_gyro_filter(list) && !SDL_SetHintWithPriority(hint, list, SDL_HINT_OVERRIDE))
+        LOG("[input] could not update SDL's controller exclusion list\n");
+    SDL_free(list);
+}
+#endif
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -1850,6 +1869,9 @@ void ui_window_init(void) {
 #ifdef __ANDROID__
     // SDL maps both hints to USER_LANDSCAPE, which can honor Android's portrait rotation lock.
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft");
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    steam_gyro_prepare();
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
     input_load_user_mappings();

@@ -27,7 +27,25 @@ DualSense), Switch Pro / Joy-Con, 8BitDo and other pads through the kernel's dri
 game runs; the button prompts follow the controller. For SDL's own drivers (rumble, LEDs and gyro on PlayStation /
 Switch pads) the user needs access to `/dev/hidraw*`, which most distributions give with Steam's udev rules
 (`steam-devices`, or Steam installed); without them the controller still works through the kernel driver. Started from
-Steam with Steam Input on, the game sees Steam's virtual Xbox controller (Xbox prompts).
+Steam with Steam Input on, the game may see only a virtual controller without motion sensors.
+
+### Steam Controller (2026) gyro with Steam Input
+
+For a single Steam Controller, try `LARECOMP_STEAM_GYRO=1 %command%` in Steam launch options.
+Keep Steam Input enabled and turn on **Gyro aim** in the game. If you already use a launcher,
+put `LARECOMP_STEAM_GYRO=1` before its command. Remove the variable to restore normal detection.
+
+This lets SDL open the physical controller for gyro and accelerometer data while Steam Input
+handles buttons and sticks. While paired, the game ignores the Steam button so it can
+open the overlay. Use F1, Esc or Back + Start for the game menu.
+
+If a remapped button does nothing, compare it with the original button and try launching
+without the variable. The game reads the buttons sent by Steam Input. It ignores duplicate
+button presses from the physical controller while paired.
+
+Tested with the Puck on Linux. Pairing requires exactly two SDL gamepads (one physical and one
+Steam virtual device). Disconnect other gamepads for this mode. File-based SDL exclusion lists
+are left unchanged.
 
 ### Rumble: HD Rumble, and controllers that show no rumble
 
