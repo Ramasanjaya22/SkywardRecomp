@@ -71,18 +71,35 @@ const char *mods_not_available() { return "Mods need network. Mods will appear h
 bool mods_note_pending() { return mods_manager_note_pending(); }
 
 // ------------------------------------------------------------------ pictures
-struct Pic { std::string url; ImTextureID tex; int w, h; };
+struct Pic { std::string url; ImTextureID tex; int w, h; int seen; };  // seen: the frame that last drew it
 static std::vector<Pic> g_pics;
+enum { PICS_MAX = 96, PICS_IDLE = 16 };  // loaded at once; frames a picture must be off screen before it may go
 static int g_pic_budget;  // decodes left this frame, so the first fill does not stall it
 
 static const Pic *picture(const char *url, int max_w) {
     if (!url || !*url) return NULL;
-    for (const Pic &p : g_pics)
-        if (p.url == url) return p.tex ? &p : NULL;
+    static ImGuiContext *ctx;  // the start screen's or the in-game menu's: each has its own pictures and frame count
+    if (ctx != ImGui::GetCurrentContext()) ctx = ImGui::GetCurrentContext(), g_pics.clear();
+    const int now = ImGui::GetFrameCount();
+    for (Pic &p : g_pics)
+        if (p.url == url) return p.seen = now, p.tex ? &p : NULL;
     char path[1200];
     if (g_pic_budget <= 0 || mods_image(url, path, sizeof path) != MODS_IMAGE_READY) return NULL;
+    // Full: the one off screen the longest goes, and is read from the cache again when it is next shown (issue #114).
+    int loaded = 0;
+    size_t old = g_pics.size();
+    for (size_t i = 0; i < g_pics.size(); i++) {
+        if (!g_pics[i].tex) continue;
+        loaded++;
+        if (now - g_pics[i].seen > PICS_IDLE && (old == g_pics.size() || g_pics[i].seen < g_pics[old].seen)) old = i;
+    }
+    if (loaded >= PICS_MAX) {
+        if (old == g_pics.size()) return NULL;
+        ui_free_picture(g_pics[old].tex);
+        g_pics.erase(g_pics.begin() + (long)old);
+    }
     g_pic_budget--;
-    Pic p = {url, 0, 0, 0};
+    Pic p = {url, 0, 0, 0, now};
     p.tex = ui_load_picture(path, max_w, &p.w, &p.h);
     g_pics.push_back(p);
     return p.tex ? &g_pics.back() : NULL;

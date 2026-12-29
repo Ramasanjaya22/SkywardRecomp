@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "../runtime/gamelib.h"
+#include "../runtime/gamelib_isa.h"
 
 static void put(const char *path, const void *data, size_t n) {
     FILE *f = fopen(path, "wb");
@@ -29,6 +30,12 @@ int main(void) {
 
     // the game's own main: the id as it always was
     assert(gamelib_full_id(dir, plain, sizeof plain));
+    {   // the CPU baseline (issue #123): AVX2 code keeps the plain id, AVX1 code has its own
+        char v3[GAMELIB_FULL_ID_SIZE], v2[GAMELIB_FULL_ID_SIZE];
+        assert(gamelib_isa_id(dir, false, v3, sizeof v3) && !strcmp(v3, plain));
+        assert(gamelib_isa_id(dir, true, v2, sizeof v2) && strcmp(v2, plain));
+        assert(!strncmp(v2, plain, strlen(plain)) && !strcmp(v2 + strlen(plain), GAMELIB_AVX1_SUFFIX));
+    }
     printf("plain id     %s\n", plain);
     assert(!strcmp(plain + strlen(plain) - 16, "A0A1A2A3A4A5A6A7") && !strstr(plain, "-M"));
     CodeMods cm;

@@ -27,11 +27,15 @@ extern "C" void difficulty_draw(float scale) {
         opt_restart_next();
         {
             const char *isa_names[2] = {"AVX2 (x86-64-v3)", "AVX1 (x86-64-v2)"};
-            if (opt_choice("CPU baseline", &g_settings.game_isa, isa_names, 2, GAME_ISA_V3,
-                           "The instruction set the recompiled game code uses. AVX1 runs on older CPUs "
-                           "(Sandy Bridge / 2011 or newer) at a small FP precision cost; AVX2 is the default. "
-                           "Applies after restart."))
-                settings_save();
+            const bool v3 = settings_cpu_v3();
+            int isa = settings_game_isa();
+            if (!v3) opt_disable_next();
+            if (opt_choice("CPU baseline", &isa, isa_names, 2, GAME_ISA_V3,
+                           v3 ? "The instruction set the recompiled game code uses. AVX1 runs on older CPUs "
+                                "(Sandy Bridge / 2011 or newer) at a small FP precision cost; AVX2 is the default. "
+                                "The game code is built again (a few minutes) before the next start."
+                              : "This CPU has no AVX2, so the game code is built for AVX1.") && v3)
+                g_settings.game_isa = isa, settings_save();
         }
     }
     if (opt_toggle("Skip start screen", &g_settings.skip_launcher, false, "Start the game directly on launch."))

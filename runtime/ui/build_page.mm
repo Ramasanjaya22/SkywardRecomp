@@ -13,6 +13,7 @@
 
 extern "C" {
 #include "../gamelib.h"
+#include "../gamelib_isa.h"
 #include "../gamebuild.h"
 #include "../paths.h"
 }
@@ -69,9 +70,9 @@ extern "C" void build_page(float scale) {
         g_jobs = jobs;
         params_save();
     }
-    char id[80] = "";
+    char id[GAMELIB_FULL_ID_SIZE] = "";
     const char *root = launcher_game_root();
-    bool have_id = root && *root && gamelib_full_id(root, id, sizeof id);
+    bool have_id = root && *root && gamelib_wanted_id(root, id, sizeof id);
     opt_disable_next();
     opt_action("Library id", have_id ? id : "Game files not set up", "The key the build cache and the game library use. "
                "Changing the compiler flags changes it, so every piece is rebuilt.", false);

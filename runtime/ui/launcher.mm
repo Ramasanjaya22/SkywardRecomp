@@ -93,6 +93,7 @@ void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
+void vk_imgui_texture_free(uint64_t id);
 #endif
 }
 #ifdef __APPLE__
@@ -1763,6 +1764,16 @@ ImTextureID ui_load_picture(const char *path, int max_w, int *w, int *h) {
 #endif
 }
 
+// Gives such a picture back; no frame still being drawn may show it.
+void ui_free_picture(ImTextureID tex) {
+#ifdef __APPLE__
+    for (size_t i = 0; i < g_ui_pictures.size(); i++)
+        if ((ImTextureID)(__bridge void *)g_ui_pictures[i] == tex) { g_ui_pictures.erase(g_ui_pictures.begin() + (long)i); return; }
+#else
+    vk_imgui_texture_free((uint64_t)tex);
+#endif
+}
+
 static bool g_mods_in_game;  // the in-game menu is open; set by menu.mm
 void mods_set_in_game(bool in_game) { g_mods_in_game = in_game; }
 
@@ -2196,12 +2207,12 @@ static bool play_button(const char *label, ImVec2 at, float w, float h, float s,
 
 // Slide pictures, fetched from the web once into cache/spotlight/ on a worker thread (nothing is bundled): the 4K pack's
 // own site and GameBanana's CDN for the Linkle mod. Until a file is there the panel keeps its dark surface.
-struct SpotPic { const char *url; const char *file; decltype(g_bg) tex; int w, h; bool done; double next; };
+struct SpotPic { const char *url; const char *file; decltype(g_bg) tex; int w, h; bool done; };
 static SpotPic g_spot_pics[3] = {
     {"https://static.wixstatic.com/media/94b4ea_18ff4ed490354073890f35b0a3115a97~mv2.png/v1/fill/w_960,h_540,al_c/"
-     "94b4ea_18ff4ed490354073890f35b0a3115a97~mv2.png", "texpack.png", {}, 0, 0, false, 0.0},
-    {"https://images.gamebanana.com/img/ss/mods/220-90_69834849e66b1.jpg", "linkle.jpg", {}, 0, 0, false, 0.0},
-    {"", "randomizer.jpg", {}, 0, 0, false, 0.0},  // (no web picture for the Randomizer slide: dark panel)
+     "94b4ea_18ff4ed490354073890f35b0a3115a97~mv2.png", "texpack.png", {}, 0, 0, false},
+    {"https://images.gamebanana.com/img/ss/mods/220-90_69834849e66b1.jpg", "linkle.jpg", {}, 0, 0, false},
+    {"", "randomizer.jpg", {}, 0, 0, false},  // (no web picture for the Randomizer slide: dark panel)
 };
 static std::string g_spot_dir;
 static bool g_spot_started = false;
@@ -2219,14 +2230,13 @@ static void *spot_fetch(void *) {
     }
     return NULL;
 }
-static void spot_load(SpotPic &p, double now) {
-    if (p.done || now < p.next || !file_exists(g_spot_dir + "/" + p.file)) return;
+static void spot_load(SpotPic &p) {
+    if (p.done || !file_exists(g_spot_dir + "/" + p.file)) return;
 #ifdef __APPLE__
     if (!g_ui_dev) return;
 #endif
     load_frame(g_ui_dev, g_spot_dir + "/" + p.file, 0, p.tex, p.w, p.h);
-    p.done = p.w > 0;
-    p.next = now + 1.0;  // (a file still being written fails to decode: try again in a second)
+    p.done = true;  // (the download puts only whole files there: one that fails to decode always will, issue #121)
 }
 
 // Spotlight carousel on the start screen: promo slides for the 4K textures and the Linkle mod, bottom right above the
@@ -2261,7 +2271,7 @@ static int spotlight_draw(ImVec2 ds, float s) {
         pthread_create(&th, &attr, spot_fetch, NULL);
         pthread_attr_destroy(&attr);
     }
-    for (SpotPic &p : g_spot_pics) spot_load(p, now);
+    for (SpotPic &p : g_spot_pics) spot_load(p);
     if (now - checked_at >= 1.0) {
         checked_at = now;
         ModsSnapshot snap;
@@ -3883,6 +3893,14 @@ extern "C" void launcher_run(const char *root) {
             g_prep_wait = false, play = true;
             fprintf(stderr, "[launcher] shader preparation %s: playing\n", g_prep_skip ? "skipped" : "done");
         }
+        // The CPU baseline was changed here: the game code there is for the other one, so it is built first (issue #123).
+        if (play && gamebuild_available() && check_copied_files(g_root).empty() && !gamelib_present(g_root.c_str())) {
+            play = false;
+            fprintf(stderr, "[launcher] PLAY: the game code is for another CPU baseline: building it\n");
+            settings_save();
+            page = SETTINGS, g_files_req = true;
+            start_game_code_update();
+        }
         if (play) break;
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
@@ -4385,6 +4403,6 @@ extern "C" void launcher_run(const char *root) {
 #endif
     // The spotlight pictures are GPU textures of this device too: the next start screen loads them again. (Left as they
     // were, the next draw read freed textures: a crash on Quit to Start Screen.)
-    for (SpotPic &p : g_spot_pics) p.tex = {}, p.w = p.h = 0, p.done = false, p.next = 0.0;
+    for (SpotPic &p : g_spot_pics) p.tex = {}, p.w = p.h = 0, p.done = false;
     g_start_screen = 0;
 }

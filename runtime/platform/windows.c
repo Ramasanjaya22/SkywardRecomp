@@ -503,8 +503,8 @@ static void log_to_file_without_console(void) {
 }
 
 // The app itself is built for generic x86-64 and only needs AVX. The recompiled game code's baseline is the
-// "game_isa" setting (v3 = AVX2+FMA+BMI2 default, v2 = AVX): main.c checks cpu_supports_v3 against it before boot,
-// so an AVX1 machine can still open the settings and pick v2 instead of being locked out at launch.
+// "game_isa" setting (v3 = AVX2+FMA+BMI2 default, v2 = AVX): main.c hands cpu_supports_v3 to settings_set_cpu,
+// so an AVX1 machine gets v2 by itself instead of being locked out at launch.
 static void require_cpu(void) {
 #if defined(__x86_64__) || defined(_M_X64)
     __builtin_cpu_init();

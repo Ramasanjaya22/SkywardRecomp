@@ -177,7 +177,8 @@ int main(void) {
     struct { uint64_t send, ret; uint32_t ch, size; } bad[] = {
         {0, (uintptr_t)ret, CH, RING},
         {(uintptr_t)send, 0, CH, RING},
-        {(uintptr_t)&before, (uintptr_t)ret, CH, RING},
+        // (a fixed address below the window: a local variable's own could, with Windows ASLR, land inside it)
+        {GUEST_LO - 0x1000, (uintptr_t)ret, CH, RING},
         {(uintptr_t)send, GUEST_HI - 0x40, CH, RING},
         {(uintptr_t)send + 2, (uintptr_t)ret, CH, RING},
         {(uintptr_t)send, (uintptr_t)ret, CH, 0xFFFFFFFF},

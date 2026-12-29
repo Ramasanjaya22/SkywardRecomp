@@ -31,4 +31,5 @@ void mods_drop_overlay(float scale);  // "Drop to install" over everything while
 #include "imgui.h"
 extern "C" void mods_toast_draw(ImVec2 display, ImFont *font, float scale);  // in a corner when an install ends
 ImTextureID ui_load_picture(const char *path, int max_w, int *w, int *h);  // launcher.mm
+void ui_free_picture(ImTextureID tex);
 #endif

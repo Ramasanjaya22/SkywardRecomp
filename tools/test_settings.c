@@ -281,6 +281,10 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "isa")) {  // CPU baseline: v3 (0) default, v2 (1) round-trips
         settings_load();
         assert(g_settings.game_isa == atoi(argv[2]));
+        assert(settings_game_isa() == g_settings.game_isa);
+        settings_set_cpu(false);  // no AVX2: AVX1 in effect, the saved choice untouched (issue #123)
+        assert(settings_game_isa() == GAME_ISA_V2 && !strcmp(settings_isa_march(), "-march=x86-64-v2"));
+        assert(g_settings.game_isa == atoi(argv[2]));
         settings_save();
         return 0;
     }
@@ -306,7 +310,7 @@ int main(int argc, char **argv) {
         fputs("language = es-419\n", f);
         assert(fclose(f) == 0);
         settings_load();
-        assert(!strcmp(settings_language(), "es"));  // #47: LatAm Spanish is selectable; the game still reads plain "es"
+        assert(!strcmp(settings_language(), "es-419"));  // #115: the game's own code for its LatAm text; "es" is Spain's
         assert(!strcmp(settings_language_name(), "Spanish (LatAm)"));
         f = fopen(path, "w");
         assert(f);

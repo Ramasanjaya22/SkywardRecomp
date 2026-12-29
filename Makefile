@@ -284,11 +284,12 @@ GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS_ID)') | (shasum -a 
 # The library's own id adds the game's main build ID (what `make gen` generated from: $(GEN)/main/main_build_id.txt),
 # so game code for another game version is never loaded (runtime/gamelib.h gamelib_full_id). It also adds the subsdk
 # presence suffix (-S<0/1><0/1>, only when at least one subsdk table was generated) exactly as gamelib_full_id does
-# from the exefs files — here the GEN tables are the presence record this build path has.
+# from the exefs files — here the GEN tables are the presence record this build path has. -A1: the AVX1 baseline
+# (runtime/gamelib_isa.h).
 GAMELIB_BUILD := $(shell cut -c1-16 $(GEN)/main/main_build_id.txt 2>/dev/null)
 GAMELIB_SUB0 := $(if $(wildcard $(GEN)/subsdk0/subsdk0_table.c),1,0)
 GAMELIB_SUB1 := $(if $(wildcard $(GEN)/subsdk1/subsdk1_table.c),1,0)
-GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)$(if $(filter 1,$(GAMELIB_SUB0) $(GAMELIB_SUB1)),-S$(GAMELIB_SUB0)$(GAMELIB_SUB1))
+GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)$(if $(filter 1,$(GAMELIB_SUB0) $(GAMELIB_SUB1)),-S$(GAMELIB_SUB0)$(GAMELIB_SUB1))$(if $(findstring x86-64-v2,$(GENARCH)),-A1)
 # GAMELIB_BASE_ID: what every compiled piece of it depends on (the flags, the pinned compiler). The same base keeps the
 # start screen's earlier build pieces: only the pieces whose source changed are compiled again (runtime/gamebuild.c).
 # Another base: everything is compiled again. The headers are not in it: they count in the source hash of the C units,
