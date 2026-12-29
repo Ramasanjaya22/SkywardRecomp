@@ -834,6 +834,19 @@ static void use_pad(SDL_JoystickID id, const char *why) {
     recompute_pad();
 }
 
+// Six-axis aiming enables both sensors even when swing polling is off.
+// Stop the old stream before losing the handle, unless another input path still uses it.
+static void steam_route_set(SDL_Gamepad *motion, SDL_Gamepad *controls) {
+    SDL_Gamepad *old = steam_motion;
+    if (old && old != motion && old != pad && old != dual_pad[0] && old != dual_pad[1] && SDL_GamepadConnected(old)) {
+        SDL_SetGamepadSensorEnabled(old, SDL_SENSOR_GYRO, false);
+        SDL_SetGamepadSensorEnabled(old, SDL_SENSOR_ACCEL, false);
+    }
+    steam_motion = motion;
+    steam_controls = controls;
+    gyro.sensor = false;
+}
+
 // The two SDL devices have no shared handle. Only pair a single 2026
 // Steam Controller with a sensorless Steam endpoint when no other pads
 // are present. Both references belong to open_pad.
@@ -855,9 +868,7 @@ static void steam_route_refresh(void) {
     SDL_free(ids);
     if (!motion || !controls) motion = controls = NULL;
     if (motion == steam_motion && controls == steam_controls) return;
-    steam_motion = motion;
-    steam_controls = controls;
-    gyro.sensor = false;
+    steam_route_set(motion, controls);
     if (controls && pad != controls) use_pad(SDL_GetGamepadID(controls), " (Steam Input)");
     else {
         pad_enable_sixaxis(motion_source());
@@ -1009,8 +1020,7 @@ void input_handle_event(const SDL_Event *e) {
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
         }
         if (g && (g == steam_motion || g == steam_controls)) {
-            steam_motion = steam_controls = NULL;
-            gyro.sensor = false;
+            steam_route_set(NULL, NULL);
             pad_enable_sixaxis(pad);
         }
         if (g) SDL_CloseGamepad(g);
