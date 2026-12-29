@@ -74,7 +74,11 @@ extern "C" fn spawn_cb(args: *const *const c_char, log: *const c_char, append: b
         if command[0] == st.relocated {
             command[0] = st.compiler.clone();
         }
-        if command[0] == st.generator {
+        if CANCEL_ENABLED.load(Ordering::Relaxed) && has_c(&command) && count_ext(WORK.get().unwrap(), "receipt") >= 2 {
+            // the build to be cancelled: enough is done, so this compiler runs until the cancel ends it. The scheduler
+            // asks about a cancel between waits of 20 ms, and on a fast PC the last units were done within one (issue #120)
+            command = vec!["sleep".into(), "60".into()];
+        } else if command[0] == st.generator {
             // the generator is an executable script: run it as it is
         } else if (st.fail_compile && has_c(&command)) || (st.fail_link && !has_c(&command)) {
             st.fail_compile = false;

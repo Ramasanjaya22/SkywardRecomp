@@ -130,6 +130,9 @@ jobs:
       - name: Package architecture audit
         run: cargo run -q --release --locked --manifest-path builder/Cargo.toml -p skyward-tools -- arm64-pe-audit build/dist/SkywardRecomp-aarch64 --report build/dist/arm64-package-report.txt
 
+      - name: Package has every DLL it needs
+        run: cargo run -q --release --locked --manifest-path builder/Cargo.toml -p skyward-tools -- win-dlls build/dist/SkywardRecomp-aarch64
+
       - name: Package smoke test (shipped zig + generator, no game files)
         run: bash tools/smoke_package.sh build/dist/SkywardRecomp-aarch64
 

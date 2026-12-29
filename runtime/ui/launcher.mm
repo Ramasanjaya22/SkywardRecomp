@@ -2920,11 +2920,13 @@ static StatusCheckRow status_check_update()
     return { StatusCheckLevel::Neutral, "Not checked" };  // state 0: never started or disabled
 }
 
-static StatusCheckRow status_check_configuration()
+// g_found is only what was picked since the launcher opened: with the game set up earlier it is empty, and the row said
+// "Not detected" beside "Ready to Play" at every later start (issue #89).
+static StatusCheckRow status_check_configuration(const std::string &status)
 {
     if (g_root.empty())
         return { StatusCheckLevel::Error, "Not set" };
-    if (g_found.empty())
+    if (!status.empty() && g_found.empty())
         return { StatusCheckLevel::Warning, "Not detected" };
     return { StatusCheckLevel::Ok, "Ready" };
 }
@@ -2947,7 +2949,7 @@ static void draw_status_checklist(const std::string &status, bool busy, float x0
         status_check_game_files(status),
         status_check_version(status),
         status_check_update(),
-        status_check_configuration(),
+        status_check_configuration(status),
     };
     if (busy)
         rows[0] = { StatusCheckLevel::Warning, "Setting up..." };

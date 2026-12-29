@@ -566,16 +566,11 @@ dist:
 	# (the release workflows fetch the SDK to build, not to ship).
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
-	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.
+	# ARM64: ldd can't resolve an ARM64 exe on x64, so its imports are followed instead; one found nowhere stops the build.
+	# (the MSYS2 folder: a CLANGARM64 shell's own wherever it is installed - on CI not C:/msys64 -, SYSROOT when cross-building)
 ifeq ($(filter aarch64,$(ARCH)),aarch64)
-	@for d in "$(DEPS_WIN)/bin" /c/msys64/clangarm64/bin; do \
-	    [ -d "$$d" ] || continue; \
-	    for f in "$$d"/*.dll; do \
-	        [ -f "$$f" ] || continue; \
-	        [ "$$(basename "$$f")" = vulkan-1.dll ] && continue; \
-	        cp -u "$$f" "$(DIST)/"; \
-	    done; \
-	done
+	$(CARGO) run -q --release --locked --manifest-path builder/Cargo.toml -p skyward-tools -- win-dlls "$(DIST)" --from "$(DEPS_WIN)/bin" \
+	    $(if $(SYSROOT),--from "$(SYSROOT)/bin") $(if $(findstring CLANGARM64,$(MSYSTEM)),--from "$$(cygpath -m /clangarm64/bin)")
 else
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/skywardrecomp.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
