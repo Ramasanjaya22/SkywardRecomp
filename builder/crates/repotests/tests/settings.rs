@@ -122,10 +122,10 @@ fn settings() {
         );
         count += 1;
     }
-    // stick deadzones (0..0.5, default 0.15), outer range (0.7..1.0, default 1.0) and the calibrated centre; the old
+    // stick deadzones (0..0.5, default 0.10 left, 0.15 right), outer range (0.7..1.0, default 0.95) and the calibrated centre; the old
     // single stick_deadzone (percent) carries into both sticks when the new keys are absent
     for (lines, ldz, rdz, outer, centre) in [
-        (vec![], "0.15", "0.15", "1.00", "0,0,0,0"),
+        (vec![], "0.10", "0.15", "0.95", "0,0,0,0"),
         (
             vec![
                 "lstick_deadzone = 0.30",
@@ -138,8 +138,31 @@ fn settings() {
             "0.80",
             "100,-200,300,-400",
         ),
-        (vec!["stick_deadzone = 25"], "0.25", "0.25", "1.00", "0,0,0,0"),
-        (vec!["lstick_deadzone = 0.40", "stick_deadzone = 25"], "0.40", "0.15", "1.00", "0,0,0,0"),
+        (vec!["stick_deadzone = 25"], "0.25", "0.25", "0.95", "0,0,0,0"),
+        (vec!["lstick_deadzone = 0.40", "stick_deadzone = 25"], "0.40", "0.15", "0.95", "0,0,0,0"),
+        // a file from v0.9.2 with the old defaults in it moves to the new ones; a chosen value beside them stays
+        (
+            vec!["lstick_deadzone = 0.15", "rstick_deadzone = 0.15", "stick_outer_range = 1.00"],
+            "0.10",
+            "0.15",
+            "0.95",
+            "0,0,0,0",
+        ),
+        (
+            vec!["lstick_deadzone = 0.15", "rstick_deadzone = 0.15", "stick_outer_range = 0.90"],
+            "0.10",
+            "0.15",
+            "0.90",
+            "0,0,0,0",
+        ),
+        // chosen again since: they stay
+        (
+            vec!["lstick_deadzone = 0.15", "stick_outer_range = 1.00", "stick_defaults = 2"],
+            "0.15",
+            "0.15",
+            "1.00",
+            "0,0,0,0",
+        ),
         (
             vec!["lstick_deadzone = -1", "rstick_deadzone = 0.9", "stick_outer_range = 0.1"],
             "0.00",
@@ -149,9 +172,9 @@ fn settings() {
         ),
         (
             vec!["lstick_deadzone = nan", "rstick_deadzone = inf", "stick_outer_range = nan"],
+            "0.10",
             "0.15",
-            "0.15",
-            "1.00",
+            "0.95",
             "0,0,0,0",
         ),
     ] {

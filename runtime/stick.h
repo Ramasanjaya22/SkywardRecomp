@@ -6,9 +6,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define STICK_DZ_DEFAULT     0.15f  // share of the axis range ignored around the centre
+// The share of the axis range ignored around the centre. Left: low, so a small push already walks. Right: it swings the
+// sword, where a brush of the stick must not count, so it stays wider.
+#define STICK_DZ_LEFT        0.10f
+#define STICK_DZ_RIGHT       0.15f
 #define STICK_DZ_MAX         0.50f
-#define STICK_OUTER_DEFAULT  1.00f  // radius that reaches full output
+#define STICK_OUTER_DEFAULT  0.95f  // radius that reaches full output: a little inside the edge, which many sticks never quite reach
+// What both were up to v0.9.2, for settings files that still hold them (settings.c)
+#define STICK_DZ_OLD         0.15f
+#define STICK_OUTER_OLD      1.00f
 #define STICK_OUTER_MIN      0.70f
 #define STICK_OUTER_MAX      1.00f
 #define STICK_CAPTURE_MAX    0.25    // a resting centre may not be further out than this (capture is refused)

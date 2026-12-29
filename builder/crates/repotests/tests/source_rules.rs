@@ -353,6 +353,7 @@ fn settings_keys() {
         "effects_volume",
         "battle_music",
         "movie_av1",
+        "stick_defaults",
     ];
     // Keys settings no longer reads or writes. An old ini that still holds one must load as if the line were not there.
     let removed_keys = [
