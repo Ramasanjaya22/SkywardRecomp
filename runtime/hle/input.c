@@ -4,6 +4,9 @@
 // d-pad, K/J/L/I = A/B/X/Y, Q/E = L/R, 1/3 = ZL/ZR, Enter / Backspace = Plus / Minus, numpad 8/4/5/6 right stick;
 // controller by position, Switch A = east).
 #include <SDL3/SDL.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "../steam_gyro_filter.h"
+#endif
 #include <ctype.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -47,6 +50,10 @@ static void gyro_poll(void);  // (SKY-64, defined below recompute_pad)
 static void dsu_flick_poll(void);  // (issue #48, defined below gyro_poll)
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
+static SDL_Gamepad *steam_motion, *steam_controls;
+static SDL_Gamepad *motion_source(void) {
+    return steam_motion && pad == steam_controls ? steam_motion : pad;
+}
 // "Two Joy-Con" (dual_joycon.h): the two halves, left / right; both set while the pair is the game's controller.
 static SDL_Gamepad *dual_pad[2];
 static _Atomic bool dual_active;
@@ -410,20 +417,21 @@ static void gyro_debias(const float in[3], bool track, const float accel_g[3], f
 static _Atomic uint64_t gyro_flick_until;
 static _Atomic int32_t gyro_fx, gyro_fy;
 static void gyro_poll(void) {
-    bool want = g_settings.motion_controls && pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
+    SDL_Gamepad *source = motion_source();
+    bool want = g_settings.motion_controls && source && SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO);
     if (want != gyro.sensor) {
-        if (pad) SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, want);
+        if (source) SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_GYRO, want);
         gyro.sensor = want;
         if (!want) atomic_store(&gyro_flick_until, 0);
     }
     if (!want) return;
     float g[3];
-    if (!SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3)) return;
+    if (!SDL_GetGamepadSensorData(source, SDL_SENSOR_GYRO, g, 3)) return;
     float a_g[3];
     bool have_a = false;
-    if (SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL)) {  // (g: stillness also needs the pad to feel 1 g)
+    if (SDL_GamepadHasSensor(source, SDL_SENSOR_ACCEL)) {  // (g: stillness also needs the pad to feel 1 g)
         float a[3];
-        if (SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3)) {
+        if (SDL_GetGamepadSensorData(source, SDL_SENSOR_ACCEL, a, 3)) {
             for (int i = 0; i < 3; i++) a_g[i] = a[i] / SDL_STANDARD_GRAVITY;
             have_a = true;
         }
@@ -463,13 +471,14 @@ static void dsu_flick_poll(void) {
 // "Calibrate motion": the gyro's resting values, averaged over ~0.25 s of samples (SDL's rad/s, the unit the bias is
 // stored in). False: no pad with a gyro, or it returned nothing.
 bool input_capture_motion_bias(float out[3]) {
-    if (!pad || !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)) return false;
-    SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+    SDL_Gamepad *source = motion_source();
+    if (!source || !SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO)) return false;
+    SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_GYRO, true);
     enum { N = 32 };
     float s[N * 3];
     int n = 0;
     for (int i = 0; i < N; i++) {
-        if (SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, s + n * 3, 3)) n++;
+        if (SDL_GetGamepadSensorData(source, SDL_SENSOR_GYRO, s + n * 3, 3)) n++;
         SDL_Delay(8);
     }
     if (!n) return false;
@@ -567,6 +576,16 @@ static bool test_event(const SDL_Event *e) {
 
 // Scripted test runs (scripted_run, above) ignore the user's keyboard, mouse and controllers.
 bool input_user_blocked(const SDL_Event *e) {
+    // Before the menu sees the event, drop duplicate physical controls and
+    // leave Guide to Steam. Motion and device lifecycle events must pass.
+    if (steam_motion) {
+        if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e->gaxis.which == SDL_GetGamepadID(steam_motion)) return true;
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            if (e->gbutton.which == SDL_GetGamepadID(steam_motion)) return true;
+            if (e->gbutton.which == SDL_GetGamepadID(steam_controls) && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
+                return true;
+        }
+    }
     if (!scripted_run()) return false;
     if (test_event(e)) return false;  // (LARECOMP_HOST_INPUT type: / sdlkey: / sdlpad: - the test's own presses)
     switch (e->type) {
@@ -661,7 +680,10 @@ bool input_pad_is_dolphinbar(void) {
     const char *n = pad ? SDL_GetGamepadName(pad) : NULL;
     return n && strstr(n, "DolphinBar");
 }
-bool input_pad_has_gyro(void) { return pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO); }  // (Controls tab: Motion controls)
+bool input_pad_has_gyro(void) {
+    SDL_Gamepad *source = motion_source();
+    return source && SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO);
+}
 void input_apply_background(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, g_settings.bg_input ? "1" : "0");
 }
@@ -797,7 +819,7 @@ static void pad_enable_sixaxis(SDL_Gamepad *g) {
 
 static void use_pad(SDL_JoystickID id, const char *why) {
     SDL_Gamepad *g = SDL_GetGamepadFromID(id);
-    if (!g || g == pad) return;
+    if (!g || g == pad || g == steam_motion) return;
     if (pad) {
         led_restore("controller changed");
         hd_rumble_detach(pad);
@@ -807,9 +829,54 @@ static void use_pad(SDL_JoystickID id, const char *why) {
     pad = g;
     hd_rumble_attach(pad);
     LOG("[input] gamepad: %s%s\n", SDL_GetGamepadName(pad), why);
-    pad_enable_sixaxis(pad);
+    pad_enable_sixaxis(motion_source());
     note_family();
     recompute_pad();
+}
+
+// Six-axis aiming enables both sensors even when swing polling is off.
+// Stop the old stream before losing the handle, unless another input path still uses it.
+static void steam_route_set(SDL_Gamepad *motion, SDL_Gamepad *controls) {
+    SDL_Gamepad *old = steam_motion;
+    if (old && old != motion && old != pad && old != dual_pad[0] && old != dual_pad[1] && SDL_GamepadConnected(old)) {
+        SDL_SetGamepadSensorEnabled(old, SDL_SENSOR_GYRO, false);
+        SDL_SetGamepadSensorEnabled(old, SDL_SENSOR_ACCEL, false);
+    }
+    steam_motion = motion;
+    steam_controls = controls;
+    gyro.sensor = false;
+}
+
+// The two SDL devices have no shared handle. Only pair a single 2026
+// Steam Controller with a sensorless Steam endpoint when no other pads
+// are present. Both references belong to open_pad.
+static void steam_route_refresh(void) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (!steam_gyro_enabled()) return;
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    SDL_Gamepad *motion = NULL, *controls = NULL;
+    for (int i = 0; ids && n == 2 && i < n; i++) {
+        SDL_Gamepad *g = SDL_GetGamepadFromID(ids[i]);
+        if (!g) continue;
+        SteamGyroRole role = steam_gyro_role(SDL_GetGamepadVendor(g), SDL_GetGamepadProduct(g),
+            SDL_GetGamepadSteamHandle(g) != 0, SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO),
+            SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL));
+        if (role == STEAM_CONTROLS) controls = g;
+        if (role == STEAM_MOTION) motion = g;
+    }
+    SDL_free(ids);
+    if (!motion || !controls) motion = controls = NULL;
+    if (motion == steam_motion && controls == steam_controls) return;
+    steam_route_set(motion, controls);
+    if (controls && pad != controls) use_pad(SDL_GetGamepadID(controls), " (Steam Input)");
+    else {
+        pad_enable_sixaxis(motion_source());
+        recompute_pad();
+    }
+    if (motion) LOG("[input] Steam Input controls id=%u, motion id=%u\n",
+                    (unsigned)SDL_GetGamepadID(controls), (unsigned)SDL_GetGamepadID(motion));
+#endif
 }
 static void open_pad(SDL_JoystickID id) {
     if (!SDL_GetGamepadFromID(id)) SDL_OpenGamepad(id);
@@ -830,7 +897,7 @@ static void dual_set(SDL_Gamepad *left, SDL_Gamepad *right) {
     atomic_store(&gyro_flick_until, 0);
     atomic_store(&dual_active, on);
     if (was != on) LOG("[dual] %s\n", on ? "on: the game sees two Joy-Con" : "off: the game sees one controller");
-    if (!on) gyro.sensor = false, pad_enable_sixaxis(pad);
+    if (!on) gyro.sensor = false, pad_enable_sixaxis(motion_source());
     note_family();
     recompute_pad();
 }
@@ -890,6 +957,7 @@ void input_handle_event(const SDL_Event *e) {
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
         for (int i = 0; ids && i < n; i++) open_pad(ids[i]);
         SDL_free(ids);
+        steam_route_refresh();
     }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
@@ -928,13 +996,14 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
         open_pad(e->gdevice.which);
+        steam_route_refresh();
         dual_dirty = true, dual_refresh();
         break;
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
         if (atomic_load(&dual_active)) {
             const int side = dual_side_of(e->gsensor.which);
             if (side >= 0) dual_sample(side, &e->gsensor);
-        } else if (pad && e->gsensor.which == SDL_GetGamepadID(pad)) sixaxis_sample(&e->gsensor);
+        } else if (pad && e->gsensor.which == SDL_GetGamepadID(motion_source())) sixaxis_sample(&e->gsensor);
         break;
     case SDL_EVENT_GAMEPAD_REMOVED: {
         SDL_Gamepad *g = SDL_GetGamepadFromID(e->gdevice.which);
@@ -950,6 +1019,10 @@ void input_handle_event(const SDL_Event *e) {
             led_forget();  // (gone: it shows its own colour when it comes back)
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
         }
+        if (g && (g == steam_motion || g == steam_controls)) {
+            steam_route_set(NULL, NULL);
+            pad_enable_sixaxis(pad);
+        }
         if (g) SDL_CloseGamepad(g);
         if (!pad) {  // another one still connected takes over
             int n = 0;
@@ -959,6 +1032,7 @@ void input_handle_event(const SDL_Event *e) {
             SDL_free(ids);
             note_family();
         }
+        steam_route_refresh();
         dual_dirty = true, dual_refresh();
         recompute_pad();
         break;

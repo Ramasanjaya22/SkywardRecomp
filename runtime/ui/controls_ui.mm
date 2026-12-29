@@ -719,7 +719,7 @@ extern "C" void controls_tab_draw(float scale) {
             else snprintf(val, sizeof val, "%s", devname);
             snprintf(desc, sizeof desc,
                      "Choose the buttons for the game (%s). A button already in use swaps with the input that had it. "
-                     "The menu always opens with F1, Esc, Home or Back + Start, so no binding can lock you out.",
+                     "Open the menu with F1, Esc or Back + Start. Home also works unless reserved for the overlay.",
                      devname);
             if (opt_action("Remap buttons", val, desc)) {
                 pick_device(keyboard_pressed());
