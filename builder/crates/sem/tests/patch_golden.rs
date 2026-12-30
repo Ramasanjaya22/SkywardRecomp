@@ -21,7 +21,7 @@ struct Case {
     error: bool,
 }
 
-fn check_version(key: &str) {
+fn check_version(key: &str, site_count: usize) {
     let path = format!("{}/tests/golden/patches_{key}.tsv", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut nop = 0u32;
@@ -94,19 +94,19 @@ fn check_version(key: &str) {
             set.skipped.iter().map(|(a, n, w)| (*a, n.to_string(), w.clone())).collect();
         assert_eq!(skipped, c.skipped, "{key} {id}: skipped sites and reasons");
     }
-    // The table itself: every site has a golden word, and the shape the runtime expects (25 sites, 7 groups).
+    // The table itself: every site has a golden word, and the shape the runtime expects (`site_count` sites, 7 groups).
     let sites: Vec<u64> = version.sites.iter().map(|s| s.addr).collect();
-    assert_eq!(sites.len(), 25, "{key}: site count");
+    assert_eq!(sites.len(), site_count, "{key}: site count");
     assert_eq!(version.groups.len(), 7, "{key}: group count");
     assert_eq!(cases[0].1.applied.as_deref(), Some(&sites[..]), "{key}: table sites == golden sites");
 }
 
 #[test]
 fn v1_0_0_patch_verdicts_match_golden() {
-    check_version("v1_0_0");
+    check_version("v1_0_0", 26);
 }
 
 #[test]
 fn v1_0_1_patch_verdicts_match_golden() {
-    check_version("v1_0_1");
+    check_version("v1_0_1", 26);
 }

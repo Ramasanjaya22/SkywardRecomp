@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const SS_NAMES: [&str; 97] = [
+const SS_NAMES: [&str; 98] = [
     "FRAME_CTRL_INTERVAL_SITE",
     "FRAME_TIMESTEP",
     "G3D_CULL_ASPECT_SITE",
@@ -46,6 +46,7 @@ const SS_NAMES: [&str; 97] = [
     "SOUND_PLAYER_VOLUME_APPLY_SITE",
     "SOUND_PLAYER_VOLUME_LOAD_SITE",
     "BATTLE_BGM_LEVEL_SITE",
+    "FIREBALL_STUCK_SITE",
     "GAME_STAGE_NAME",
     "SS_TRIGGER_ENTRANCE",
     "SS_GAME_SCENE_THIS",

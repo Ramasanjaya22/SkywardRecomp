@@ -238,6 +238,11 @@ fn check_site(words: &[u32], base: u64, version: &PatchVersion, site: &PatchSite
         PatchKind::SsGameSpeed => {
             expect_word(words, base, a, 0x1E2C_1000)?;
         }
+        PatchKind::FireballStuck { .. } => {
+            expect_word(words, base, a, 0x1E27_0101)?;
+            expect_word(words, base, a - 0x28, 0x52A8_7908)?;
+            expect_word(words, base, a + 4, 0x1E21_2000)?;
+        }
         PatchKind::Hook { word, .. } => {
             expect_word(words, base, a, word)?;
         }
@@ -333,6 +338,8 @@ pub fn resolve_patches(
 /// FOP_DIV / FOP_MUL (runtime/simd.h enum order).
 const FOP_DIV: i64 = 5;
 const FOP_MUL: i64 = 2;
+const FOP_ADD: i64 = 0;
+const FOP_MIN: i64 = 12;
 
 /// Synthetic blocks to materialize after the function's real
 /// blocks (producer ids are allocated in block order, so synth
@@ -567,6 +574,23 @@ impl Lowerer<'_> {
                 let f = self.pcall("rt_ss_game_speed", vec![]);
                 self.store_v_f(0, f);
             }
+            PatchKind::FireballStuck { timestep } => {
+                // s1 = 400 -> 400 * min(1, (2 * timestep)^2): the game's own limit (20 units, squared) at 60 frames
+                // per second and below; above, a frame moves the fireball less than that and it vanished at once.
+                let saved2 = self.def(Instr::LoadV(2));
+                let at = self.const_(timestep);
+                let t = self.mem_load(4, at);
+                self.push(Instr::StoreV(1, t));
+                self.ffi_fp_op_s(FOP_ADD, 1, 1, 1);
+                self.ffi_fp_op_s(FOP_MUL, 1, 1, 1);
+                let one = self.const_w(0x3F80_0000, 4);
+                self.push(Instr::StoreV(2, one));
+                self.ffi_fp_op_s(FOP_MIN, 1, 1, 2);
+                let limit = self.const_w(0x43C8_0000, 4);
+                self.push(Instr::StoreV(2, limit));
+                self.ffi_fp_op_s(FOP_MUL, 1, 1, 2);
+                self.push(Instr::StoreV(2, saved2));
+            }
             PatchKind::Hook { targets, .. } => {
                 let a = self.const_(addr);
                 let h = self.pcall("rt_hook", vec![a]);
@@ -697,6 +721,7 @@ mod tests {
             PatchKind::SsBeetleTime => 0x4B09_0108,
             PatchKind::SsHitRange => 0x1E2E_1001,
             PatchKind::SsGameSpeed => 0x1E2C_1000,
+            PatchKind::FireballStuck { .. } => 0x1E27_0101,
             PatchKind::Hook { word, .. } => word,
         }
     }
@@ -734,6 +759,10 @@ mod tests {
                 }
                 PatchKind::SoundPlayerVolumeLoad => {
                     put(&mut words, base, a - 8, 0xF940_1008);
+                }
+                PatchKind::FireballStuck { .. } => {
+                    put(&mut words, base, a - 0x28, 0x52A8_7908);
+                    put(&mut words, base, a + 4, 0x1E21_2000);
                 }
                 _ => {}
             }
