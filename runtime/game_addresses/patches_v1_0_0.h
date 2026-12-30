@@ -36,6 +36,9 @@ GA_ADDR(SOUND_PLAYER_VOLUME_APPLY_SITE,  0x7000fa1abc)
 GA_ADDR(SOUND_PLAYER_VOLUME_LOAD_SITE,   0x700100ef54)
 // SS: dSndSourceEnemy_c::checkBattleBgmRelated loading the enemy's battle music level (`ldr w0, [x19, #0x228]`; #67)
 GA_ADDR(BATTLE_BGM_LEVEL_SITE,           0x7000f66188)
+// SS: Scaldera's fireball (dAcObjVdb_c) loading the least distance it must move in a frame, squared (`fmov s1, w8`, 400): follows the
+// frame's length above 60 fps. 0: not looked up in this build, the fireball keeps the game's own limit there.
+GA_ADDR(FIREBALL_STUCK_SITE,             0x70009cd7a0)
 
 // Arabic message alignment and nw4r text writer (builder/crates/sem/src/patches.rs)
 GA_ADDR(AR_ALIGN1,                    0x7000d406e8)
