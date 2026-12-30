@@ -44,6 +44,7 @@ typedef struct {
     // VK_EXT_vertex_input_dynamic_state (exec.c): the vertex layout is set per draw (vkCmdSetVertexInputEXT), not
     // baked into each pipeline - fewer pipelines. Off: no extension / feature, or LARECOMP_VK_DYN_VERTEX=0.
     bool vids;
+    bool intel_legacy;  // Windows, Intel's frozen driver for its older integrated GPUs (Vulkan 1.3.215 and older)
     bool list_restart;  // VK_EXT_primitive_topology_list_restart (exec.c: primitive restart on TRIANGLE_LIST etc.)
     bool logic_op;  // VK_EXT logic op feature (exec.c: NVN ColorState logic op on the color blend state)
     PFN_vkCmdSetVertexInputEXT set_vertex_input;

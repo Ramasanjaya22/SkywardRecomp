@@ -1,5 +1,6 @@
 
 #include "platform.h"
+#include "gamelib.h"
 #include <chrono>
 #include <thread>
 #include <filesystem>
@@ -19,6 +20,7 @@ extern "C" bool rt_resource(const char *,const char *dev,char *out,size_t n) {
 }
 extern "C" bool rt_dev_mode() { return false; }
 extern "C" const char *settings_isa_march() { return ""; }  // (gamebuild's -march rewrite: the fixture's flags have none)
+extern "C" bool gamelib_wanted_id(const char *dir, char *out, size_t size) { return gamelib_full_id(dir, out, size); }
 static uint64_t g_ram;
 extern "C" void test_set_ram(uint64_t r) { g_ram = r; }
 extern "C" void plat_system_info(PlatSysInfo *si) { memset(si, 0, sizeof *si); si->ram = g_ram; }

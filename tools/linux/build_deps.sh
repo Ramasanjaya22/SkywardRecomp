@@ -151,7 +151,7 @@ if [ ! -f "$P/lib/libavcodec.so" ]; then
         ./configure --prefix="$P" "${FF_CROSS[@]}" --arch="$ARCH" --target-os=linux \
         --enable-shared --disable-static --enable-pic \
         --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
-        --disable-swresample --disable-everything \
+        --disable-swresample --disable-everything --enable-zlib \
         --enable-protocol=file --enable-demuxer=matroska,mov,image2,image_jpeg_pipe,image_png_pipe \
         --enable-libdav1d --enable-decoder=vp9,vp8,vorbis,opus,h264,aac,mjpeg,png,libdav1d \
         --enable-parser=vp9,vp8,vorbis,opus,h264,aac,mjpeg,png,av1 \

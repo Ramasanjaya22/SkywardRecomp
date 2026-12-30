@@ -10,8 +10,8 @@
 
 int main(void) {
     int32_t x, y;
-    StickCfg plain = {0, STICK_OUTER_DEFAULT, 0, 0};
-    StickCfg dz10 = {0.10f, STICK_OUTER_DEFAULT, 0, 0};
+    StickCfg plain = {0, 1.0f, 0, 0};
+    StickCfg dz10 = {0.10f, 1.0f, 0, 0};
 
     // No deadzone: the raw value passes through.
     x = 1234, y = -567;
@@ -57,10 +57,26 @@ int main(void) {
     assert(x > 0 && y < 0 && abs((int)x) <= 32767 && abs((int)y) <= 32767);
 
     // The calibrated centre is subtracted before the deadzone.
-    StickCfg off = {0.10f, STICK_OUTER_DEFAULT, 12000, 2000};
+    StickCfg off = {0.10f, 1.0f, 12000, 2000};
     x = 18000, y = 2000;  // 6000 after the centre: past the 3276.7 deadzone
     stick_apply(&x, &y, off);
     assert(x > 0 && y == 0);
+
+    // The defaults: a stick drifting by 8% rests, a small push walks, 95% of the way is full speed, and the right stick
+    // (the sword) ignores a brush the left one takes.
+    StickCfg left = {STICK_DZ_LEFT, STICK_OUTER_DEFAULT, 0, 0}, right = {STICK_DZ_RIGHT, STICK_OUTER_DEFAULT, 0, 0};
+    x = (int32_t)(0.08 * 32767), y = 0;
+    stick_apply(&x, &y, left);
+    assert(x == 0 && y == 0);
+    x = (int32_t)(0.13 * 32767), y = 0;
+    stick_apply(&x, &y, left);
+    assert(x > 0 && x < 0.05 * 32767);
+    x = (int32_t)(0.13 * 32767), y = 0;
+    stick_apply(&x, &y, right);
+    assert(x == 0 && y == 0);
+    x = (int32_t)(0.951 * 32767), y = 0;
+    stick_apply(&x, &y, left);
+    assert(x == 32767 && y == 0);
 
     // Degenerate settings stay finite and bounded (a full diagonal still gives a full-length vector).
     StickCfg degenerate = {0.50f, 0.70f, 0, 0};  // outer is pulled up to inner + 0.05

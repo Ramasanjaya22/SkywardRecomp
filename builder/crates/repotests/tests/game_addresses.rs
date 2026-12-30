@@ -288,9 +288,8 @@ fn game_addresses() {
         ]
         .into_iter()
         .collect();
-        // Verified on 1.0.0 and deliberately 0 (their ReShade source / fireball fix off) on 1.0.1 until mapped there.
-        let zero_in_101: BTreeSet<&str> =
-            ["SS_LIGHT_ENV_CUR_SPF", "SS_ATTENTION_OWNER_PTR", "FIREBALL_STUCK_SITE"].into_iter().collect();
+        // Verified on 1.0.0 and deliberately 0 (their ReShade source off) on 1.0.1 until mapped there.
+        let zero_in_101: BTreeSet<&str> = ["SS_LIGHT_ENV_CUR_SPF", "SS_ATTENTION_OWNER_PTR"].into_iter().collect();
         assert!(
             patch.iter().chain(&runtime).all(|(n, v)| *v != 0
                 || (key == "v1_0_0" && later_only.contains(n.as_str()))

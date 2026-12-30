@@ -38,7 +38,7 @@ if [ ! -f "$P/lib/libavcodec.dll.a" ]; then
         --arch=aarch64 --target-os=mingw32 --disable-debug \
         --enable-shared --disable-static \
         --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
-        --disable-swresample --disable-everything \
+        --disable-swresample --disable-everything --enable-zlib \
         --enable-protocol=file --enable-demuxer=matroska,mov,image2,image_jpeg_pipe,image_png_pipe \
         --enable-libdav1d --enable-decoder=vp9,vp8,vorbis,opus,h264,aac,mjpeg,png,libdav1d \
         --enable-parser=vp9,vp8,vorbis,opus,h264,aac,mjpeg,png,av1 \

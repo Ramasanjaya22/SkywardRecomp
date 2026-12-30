@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 skyward-extractor = { path = "../extractor" }
 md-5 = "0.10"
+object = { version = "0.41", default-features = false, features = ["read_core", "pe", "std"] }  # (win-dlls: PE imports)
 regex = "1"
 sha2 = "0.10"
 skyward-image = { path = "../image" }

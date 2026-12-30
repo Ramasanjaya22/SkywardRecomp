@@ -64,6 +64,10 @@ void ipc_return_object(IpcResp *r, Service *s) { abort(); }
 // The controller light (input_led_poll) and the menus' button family (input_menu_family) in input.c; not under test.
 int game_in_play(void) { abort(); }
 int bind_label_family(void) { abort(); }
+// The buttons' bindings and the DSU motion client (recompute_pad, which the two Joy-Con code reaches); not under test.
+int16_t g_bind_pad[BIND_PAD_COUNT];
+void dsu_poll(uint64_t now_ms) { (void)now_ms; }
+bool dsu_motion(double *pitch_dps, double *yaw_dps, uint64_t now_ms) { (void)pitch_dps; (void)yaw_dps; (void)now_ms; return false; }
 
 static IpcResp request(uint32_t cmd, const void *data, uint32_t size) {
     IpcReq r = {.cmd=cmd, .data=data, .data_size=size}; IpcResp out = {0};

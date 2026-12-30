@@ -17,6 +17,7 @@
 #endif
 
 #include "gamelib.h"
+#include "gamelib_isa.h"
 #include "settings.h"
 #include "paths.h"
 #include "platform.h"
@@ -599,7 +600,7 @@ static void add_cflags(Args *a, bool zig_cc, const char *force_opt) {
     if (force_opt && !saw_opt) add(a, force_opt);
 }
 
-static char g_full_id[GAMELIB_FULL_ID_SIZE];  // this build's library id (gamelib_full_id): GAMELIB_ID-<build ID>
+static char g_full_id[GAMELIB_FULL_ID_SIZE];  // this build's library id (gamelib_wanted_id)
 static bool g_extra;  // this build has a code mod's own module (its tables are linked into the entry)
 static bool g_subsdk0, g_subsdk1;  // this build generated the game's subsdk0/subsdk1 (their exefs files were present)
 
@@ -721,7 +722,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
     g_killed = false, g_cfg_stopped = false;
-    if (!gamelib_full_id(game_dir, g_full_id, sizeof g_full_id)) {
+    if (!gamelib_wanted_id(game_dir, g_full_id, sizeof g_full_id)) {
         snprintf(why, why_size, "the game files' exefs/main is missing or unreadable");
         return false;
     }
@@ -802,7 +803,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     inputs[ninputs++] = t.cc;
     if (t.llcc[0] && strcmp(t.llcc, t.cc)) inputs[ninputs++] = t.llcc;
     // The compiler's contents identify it, so relocating the app does not discard reusable objects.
-    if (!g_build_cflags[0]) build_cflags();
+    build_cflags();  // (every build: the baseline may have been changed on the start screen since the last one)
     snprintf(spec, sizeof spec, "LASBUILD5\n%s\n%s\n%s\nzig=%d pointer=%d%s%s triple=%s" LL_LEVELS "\n", GAMELIB_BASE_ID,
              g_build_cflags, GAMELIB_SHARED, t.zig, (int)sizeof(void *),  // (+ the Linux zig target: objects from
              t.zig && ZIG_TARGET[0] ? " target=" : "", t.zig ? ZIG_TARGET : "",  // before it are rebuilt once)

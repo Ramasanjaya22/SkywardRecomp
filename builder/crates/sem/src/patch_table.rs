@@ -9,8 +9,14 @@ pub enum PatchKind {
     FramePeriod,
     G3dCullAspect,
     ActorCullAspect,
-    SoundListFirst { node: u8, sent: u8 },
-    SoundListNext { node: u8, sent: u8 },
+    SoundListFirst {
+        node: u8,
+        sent: u8,
+    },
+    SoundListNext {
+        node: u8,
+        sent: u8,
+    },
     NpcSoundInfoAppend,
     SoundPlayerVolumeApply,
     SoundPlayerVolumeLoad,
@@ -22,8 +28,13 @@ pub enum PatchKind {
     SsHitRange,
     SsGameSpeed,
     /// Scaldera's fireball: its "a frame moved me less than 20 units, I am stuck" limit follows the frame's length.
-    FireballStuck { timestep: u64 },
-    Hook { word: u32, targets: &'static [u64] },
+    FireballStuck {
+        timestep: u64,
+    },
+    Hook {
+        word: u32,
+        targets: &'static [u64],
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +216,11 @@ pub const PATCH_VERSIONS: &[PatchVersion] = &[
         sites: &[
             PatchSite { addr: 0x7000279ce4, kind: PatchKind::SsBeetleTime, py_name: "_ss_beetle_time" },
             PatchSite { addr: 0x700050d168, kind: PatchKind::NpcSoundInfoAppend, py_name: "_npc_sound_info_append" },
+            PatchSite {
+                addr: 0x70009cd740,
+                kind: PatchKind::FireballStuck { timestep: 0x700181bd38 },
+                py_name: "_fireball_stuck",
+            },
             PatchSite { addr: 0x7000a56fe4, kind: PatchKind::SsMoveSpeed, py_name: "_ss_move_speed" },
             PatchSite { addr: 0x7000a7346c, kind: PatchKind::SsRunSpeed, py_name: "_ss_run_speed" },
             PatchSite { addr: 0x7000ace138, kind: PatchKind::SsHitRange, py_name: "_ss_hit_range" },

@@ -45,7 +45,7 @@ and the helper executables stay x86-64: they produce C for the target CPU (`--si
 
 `.github/workflows/ci-arm64.yml` runs on the native `windows-11-arm` GitHub-hosted runner (workflow_dispatch only
 until validated). It verifies the host is ARM64, builds the app, helpers and LGPL FFmpeg prefix natively, runs
-`make dist ARCH=aarch64`, audits every PE binary, smoke-checks the shipped generator and Zig, and uploads the ZIP,
+`make dist ARCH=aarch64`, audits every PE binary, checks that every DLL they import is in the package (`skytools win-dlls`), smoke-checks the shipped generator and Zig, and uploads the ZIP,
 checksums, architecture report and build manifest. It does **not** prove gameplay: game code is built by the player
 from their own game files, and no runtime log is fabricated.
 

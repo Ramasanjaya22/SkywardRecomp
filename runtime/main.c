@@ -187,6 +187,7 @@ static void boot(const char *root) {
 #endif
     char why[512];
     if (!game_version_select(root, why, sizeof why)) FATAL("%s\n", why);  // (the address table: game_addresses.h)
+    settings_load();  // (before the game code: the CPU baseline says which library fits)
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     {   // a code mod that is on (runtime/codemods.h): the library was built from its main, so it is the one to load
         CodeMods cm;
@@ -198,13 +199,6 @@ static void boot(const char *root) {
         loader_load(exefs, modded && cm.main_path[0] ? cm.main_path : NULL, modded && cm.sdk_path[0] ? cm.sdk_path : NULL,
                     modded && cm.mod_name[0] ? cm.mod_name : NULL, modded && cm.mod_name[0] ? cm.mod_path : NULL,
                     modded ? cm.mod_base : 0);
-    }
-    { extern void settings_load(void); settings_load(); }
-    {   // the game code's baseline is a setting now: an AVX1 machine can pick v2 and still play
-        extern bool cpu_supports_v3(void);
-        if (g_settings.game_isa == GAME_ISA_V3 && !cpu_supports_v3())
-            FATAL("This CPU lacks AVX2 (x86-64-v3), which the selected CPU baseline needs. Open Settings > Game and set "
-                  "\"CPU baseline\" to AVX1, then restart.\n");
     }
     settings_note_boot(true);
     g_in_game = true;
@@ -267,7 +261,10 @@ int main(int argc, char **argv) {
             if (!progress) progress = stdout;
         }
     plat_init();
+    extern bool cpu_supports_v3(void);  // (runtime/platform/)
+    settings_set_cpu(cpu_supports_v3());
     log_startup_info();
+    if (!settings_cpu_v3()) LOG("[info] this CPU has no AVX2 / FMA / BMI2: the game code is built for AVX1\n");
     if (getenv("LARECOMP_REEXEC")) {  // (reserve_guest_space started this process again)
         const char *why = getenv("LARECOMP_REEXEC_WHY"), *n = getenv("LARECOMP_REEXEC");
         if (!why) LOG("[boot] started again (try %s) (LARECOMP_REEXEC set by the caller)\n", n);

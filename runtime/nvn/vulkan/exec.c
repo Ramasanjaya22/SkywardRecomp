@@ -480,7 +480,9 @@ static char dl_ring[64][128];
 static unsigned dl_n;
 static int dl_on = -1;
 static void dl_note(const char *fmt, ...) {
-    if (dl_on < 0) dl_on = getenv("LARECOMP_VK_DEVLOST_TRACE") ? atoi(getenv("LARECOMP_VK_DEVLOST_TRACE")) : 0;
+    // On by itself with Intel's frozen Windows driver: it stops responding mid-game (HD 530, Ice Lake Iris Plus: issues
+    // #108, #122) and has no VK_EXT_device_fault, so a player's log said nothing about the work it stopped in.
+    if (dl_on < 0) dl_on = getenv("LARECOMP_VK_DEVLOST_TRACE") ? atoi(getenv("LARECOMP_VK_DEVLOST_TRACE")) : g_vk.intel_legacy;
     if (!dl_on) return;
     va_list ap;
     va_start(ap, fmt);
@@ -1453,6 +1455,13 @@ void vk_exec_init(void) {
     // The heap's chunk / lazy decision now, on this thread, before the render thread and the build workers exist:
     // they read gc_shift / gc_lazy directly (a buffer copy can come before any shader was translated)
     gmem_chunk_shift();
+    // The branch stacks' form (shader.h maxwell_glsl_stack_vars): variables on Intel, arrays elsewhere. LARECOMP_VK_STACK_ARRAYS
+    // =1 / =0 overrides. The caches key on the GLSL text (SPIR-V) and the driver's hash of the SPIR-V (pipelines), so binaries
+    // of the other form aren't reused.
+    const char *sa = getenv("LARECOMP_VK_STACK_ARRAYS");
+    maxwell_glsl_stack_vars = sa && *sa ? atoi(sa) == 0 : g_vk.props.vendorID == 0x8086;
+    LOG("[vk] shader branch stacks as %s (%s)\n", maxwell_glsl_stack_vars ? "variables" : "arrays",
+        sa && *sa ? "LARECOMP_VK_STACK_ARRAYS" : "default for this GPU");
     // The command buffers of every slot, from the pool, before the recorder thread exists: from then on the pool and
     // the buffers are the recorder's (begun, recorded, ended and submitted in packet order)
     for (int i = 0; i < SUBS; i++) {
@@ -6757,15 +6766,18 @@ static void draw_(CmdRec *r, bool indexed) {
             vp_oy = (ph - st.rt.color[0]->height * u) * 0.5f;
             {   // HUD at the screen edges (SKY-85; setting, off by default): the box moves or widens for this draw
                 extern bool widescreen_hud_place(const float *u, uint64_t size, const uint8_t *verts, uint32_t stride, uint32_t count,
-                                                 uint64_t frame, float wide, float *lo, float *hi);
+                                                 uint32_t tex, uint64_t frame, float wide, float *lo, float *hi);
                 const uint32_t stride = st.nstream > 0 ? st.stream[0][0] : 0;
                 const uint64_t first = r->x[1], count = r->x[2];
                 const bool known = !indexed && st.vbuf[0].addr && stride >= 8 && count && count <= 4096 && (first + count) * stride <= st.vbuf[0].size;
                 const float box = st.rt.color[0]->width * u;
+                uint32_t tex = 0;
+                for (int i = 0; i < pr->fi->ntex && i < 64; i++)
+                    for (int k = 0; k < 2; k++) if (tex_wh[1][i][k] > tex) tex = tex_wh[1][i][k];
                 float lo, hi;
                 if (widescreen_hud_place((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size,
                                          known ? (const uint8_t *)(uintptr_t)st.vbuf[0].addr + first * stride : NULL, stride,
-                                         known ? (uint32_t)count : 0, renderer_exec_frame(), pw / box, &lo, &hi)) {
+                                         known ? (uint32_t)count : 0, tex, renderer_exec_frame(), pw / box, &lo, &hi)) {
                     vp_ox += (lo + 1.0f) * 0.5f * box;
                     vp_sx = u * (hi - lo) * 0.5f;
                 }

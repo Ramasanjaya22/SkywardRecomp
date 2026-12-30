@@ -37,7 +37,7 @@ enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
 // the game picks its text language from it, as it would from the Switch's own system setting. LANG_AUTO follows the
 // host locale ($LC_ALL / $LC_MESSAGES / $LANG); the rest are the codes of the languages the game has text for.
-enum { LANG_AUTO = 0, LANG_ARABIC_PACK = 12, LANG_ES_LATAM = 13, N_LANGUAGES };  // es-419: LatAm Spanish (#47), served to the game as "es"
+enum { LANG_AUTO = 0, LANG_ARABIC_PACK = 12, LANG_ES_LATAM = 13, N_LANGUAGES };  // es-419: LatAm Spanish (#47, #115)
 extern const char *const g_language_codes[N_LANGUAGES];  // saved codes: "ja", "en-US", "es", ...
 extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto", "Japanese", ..., "Spanish")
 
@@ -198,5 +198,10 @@ extern bool g_gpu_integrated;
 // The language code to serve the game ("es", "en-US", ...): the setting, or the host locale for LANG_AUTO
 const char *settings_language(void);
 // That code's name for the menu ("Spanish")
-const char *settings_isa_march(void);  // the -march for the selected CPU baseline (gamebuild)
+// What this CPU runs (main.c, before the settings are first read): without AVX2 / FMA / BMI2 the baseline is AVX1 whatever
+// the setting says, which stays in the file as it is.
+void settings_set_cpu(bool v3);
+bool settings_cpu_v3(void);
+int settings_game_isa(void);           // GAME_ISA_*: the baseline in effect
+const char *settings_isa_march(void);  // its -march (gamebuild)
 const char *settings_language_name(void);

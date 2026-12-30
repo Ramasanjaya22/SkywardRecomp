@@ -586,16 +586,16 @@ static void calibrate_sticks(float scale) {
     }
     opt_begin("##calibrate", scale, 0.35f);
     opt_section("Calibrate sticks");
-    const float dzmax = STICK_DZ_MAX * 100.0f, dzdef = STICK_DZ_DEFAULT * 100.0f;
+    const float dzmax = STICK_DZ_MAX * 100.0f;
     float ldz = g_settings.lstick_deadzone * 100.0f, rdz = g_settings.rstick_deadzone * 100.0f;
     float orr = g_settings.stick_outer_range * 100.0f;
-    if (opt_slider("Left stick deadzone", &ldz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
+    if (opt_slider("Left stick deadzone", &ldz, 0.0f, dzmax, 1.0f, STICK_DZ_LEFT * 100.0f, "%.0f%%",
                    "Ignores left stick movement under this share of its range, so a drifting stick rests."))
         g_settings.lstick_deadzone = ldz / 100.0f, settings_save();
-    if (opt_slider("Right stick deadzone", &rdz, 0.0f, dzmax, 1.0f, dzdef, "%.0f%%",
+    if (opt_slider("Right stick deadzone", &rdz, 0.0f, dzmax, 1.0f, STICK_DZ_RIGHT * 100.0f, "%.0f%%",
                    "Ignores right stick movement under this share of its range (sword and camera drift)."))
         g_settings.rstick_deadzone = rdz / 100.0f, settings_save();
-    if (opt_slider("Stick outer range", &orr, STICK_OUTER_MIN * 100.0f, 100.0f, 1.0f, 100.0f, "%.0f%%",
+    if (opt_slider("Stick outer range", &orr, STICK_OUTER_MIN * 100.0f, 100.0f, 1.0f, STICK_OUTER_DEFAULT * 100.0f, "%.0f%%",
                    "How far the stick must go for full speed. Lower lets a worn stick still reach the edges."))
         g_settings.stick_outer_range = orr / 100.0f, settings_save();
     if (opt_action("Set neutral center", "", "Takes the controller's resting stick values as the centre. Let go of the sticks first.")) {

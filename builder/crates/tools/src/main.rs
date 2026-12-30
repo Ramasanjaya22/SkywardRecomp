@@ -14,11 +14,14 @@ mod perf_sweep;
 mod romfs_files;
 mod version_map;
 mod versions;
+mod win_dlls;
 
 const USAGE: &str = "usage: skytools <command> [args]
 commands:
   arm64-pe-audit <dir> [--report F] [--allow LIST.json] | --file F
                  every .exe/.dll of a package (or one file) must be ARM64, by PE header
+  win-dlls <dir> [--from DIR]...
+                 every DLL a Windows package's programs import must be in it (copied from the --from folders)
   perf-sweep run|report|ab <exeA> <exeB> [rooms] [rounds]
                  warp sweep and report frame stats, A/B two builds
   explore-input | explore-far   print a LARECOMP_INPUT random walk (env SEED, STEPS); same sequences as the former shell/Python scripts
@@ -59,6 +62,7 @@ fn main() -> ExitCode {
         "perf-sweep" => done(perf_sweep::main(rest)),
         "romfs-files" => done(romfs_files::main(rest)),
         "version-map" => done(version_map::main(rest)),
+        "win-dlls" => win_dlls::main(rest),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(0)

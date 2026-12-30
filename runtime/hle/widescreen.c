@@ -77,11 +77,15 @@ static void hud_census(int kind) {
     last_ns = now;
 }
 
+enum { HUD_SOFT_TEX = 256 };  // a full pane with no larger texture is a tint (Controls: 256, Gear: 128), not a picture
+enum { HUD_PLAIN_TEX = 16 };  // the pieces of a menu's bands: 16, their patterns: 96
+
 // HUD at the screen edges (the setting): where the 16:9 box goes for one boxed UI draw (widescreen_hud.h widescreen_hud_box).
-// u, size: the vertex uniforms; verts .. count: the draw's vertices (count 0: not known); wide: window width / box width.
+// u, size: the vertex uniforms; verts .. count: the draw's vertices (count 0: not known); tex: the longest side of its largest
+// texture (0: none); wide: window width / box width.
 // false: as it is.
-bool widescreen_hud_place(const float *u, uint64_t size, const uint8_t *verts, uint32_t stride, uint32_t count, uint64_t frame,
-                          float wide, float *lo, float *hi) {
+bool widescreen_hud_place(const float *u, uint64_t size, const uint8_t *verts, uint32_t stride, uint32_t count, uint32_t tex,
+                          uint64_t frame, float wide, float *lo, float *hi) {
     if (!g_settings.hud_edges || !widescreen_allowed() || wide <= 1.005f) return false;
     static long log_frame = -1;  // LARECOMP_LOG_HUD=<frame>: every boxed UI draw of that frame
     if (log_frame < 0) log_frame = ENV("LARECOMP_LOG_HUD") ? atol(ENV("LARECOMP_LOG_HUD")) : 0;
@@ -96,10 +100,14 @@ bool widescreen_hud_place(const float *u, uint64_t size, const uint8_t *verts, u
     static uint64_t band_frame = ~0ull;
     if (widescreen_hud_band(&p) == 3) band_frame = frame;
     const bool menu = band_frame != ~0ull && frame - band_frame <= 1;
-    widescreen_hud_box(&p, menu, wide, lo, hi);
+    static uint64_t screen_frame = ~0ull;  // (a screen's back or a help card was drawn in this frame: the rest belongs to it)
+    if (widescreen_hud_full(&p) || widescreen_hud_card(&p)) screen_frame = frame;
+    const bool screen = screen_frame == frame;
+    widescreen_hud_box(&p, menu, screen, tex <= HUD_SOFT_TEX, tex <= HUD_PLAIN_TEX, wide, lo, hi);
     const bool moved = *lo != -1.0f || *hi != 1.0f;
     hud_census(!moved ? 2 : *hi - *lo > 2.001f ? 1 : 0);
-    if (say) LOG("[hud] %s pane x %+.3f..%+.3f y %+.3f..%+.3f (%u vertices) -> box %+.3f..%+.3f\n", menu ? "menu" : "play", p.xl, p.xh, p.yl, p.yh, count, *lo, *hi);
+    if (say) LOG("[hud] %s pane x %+.3f..%+.3f y %+.3f..%+.3f (%u vertices, texture %u) -> box %+.3f..%+.3f\n", menu ? "menu" : screen ? "screen" : "play",
+                 p.xl, p.xh, p.yl, p.yh, count, tex, *lo, *hi);
     return moved;
 }
 

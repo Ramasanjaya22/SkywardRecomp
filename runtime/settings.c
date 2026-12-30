@@ -45,8 +45,8 @@ Settings g_settings = {
     .mouse_sens = 1.0f,
     .mouse_deadzone = MS_DEFAULT_DEADZONE,   // (vanilla: the slice's old fixed thresholds)
     .mouse_diag_snap = MS_DEFAULT_DIAG_SNAP,
-    .lstick_deadzone = STICK_DZ_DEFAULT,      // (runtime/stick.h; "Stick deadzone" in the menu)
-    .rstick_deadzone = STICK_DZ_DEFAULT,
+    .lstick_deadzone = STICK_DZ_LEFT,         // (runtime/stick.h; "Stick deadzone" in the menu)
+    .rstick_deadzone = STICK_DZ_RIGHT,
     .stick_outer_range = STICK_OUTER_DEFAULT,
     .stick_center = {0, 0, 0, 0},
     .motion_controls = false,
@@ -135,8 +135,8 @@ static const char *host_language(void) {
         return traditional ? "zh-Hant" : "zh-Hans";
     }
     if (!strncmp(e, "es", 2) && (e[2] == '_' || e[2] == '-')) {
-        // Latin American Spanish locales (es-419, es-MX, es-AR, ...): the game's own "es" text is the
-        // region's variant on a US dump; keep the LatAm choice distinct in our own lists (#47).
+        // Latin American Spanish locales (es-419, es-MX, es-AR, ...): the game has a text of its own for them
+        // (US/Object/es_US), which it picks for "es-419"; plain "es" is Spain's (EU/Object/es_ES) (#47, #115).
         static const char *const latam[] = {"419", "mx", "ar", "cl", "co", "pe", "ve", "uy", "py", "bo",
                                             "ec", "gt", "cu", "do", "hn", "ni", "pa", "sv", "cr", "pr"};
         char loc[64];
@@ -162,18 +162,19 @@ static const char *host_language(void) {
 const char *settings_language(void) {
     int i = g_settings.language;
     if (i == LANG_ARABIC_PACK) return "en-US";  // the pack overlays the US English assets
-    const char *c = i > LANG_AUTO && i < N_LANGUAGES ? g_language_codes[i] : host_language();
-    return !strcmp(c, "es-419") ? "es" : c;  // the game reads plain "es"; the variant is ours to name (#47)
+    return i > LANG_AUTO && i < N_LANGUAGES ? g_language_codes[i] : host_language();
 }
 
 // The -march flag the game code is built with for the selected baseline (runtime/gamebuild.c).
+static bool g_cpu_v3 = true;
+void settings_set_cpu(bool v3) { g_cpu_v3 = v3; }
+bool settings_cpu_v3(void) { return g_cpu_v3; }
+int settings_game_isa(void) { return g_cpu_v3 ? g_settings.game_isa : GAME_ISA_V2; }
 const char *settings_isa_march(void) {
-    return g_settings.game_isa == GAME_ISA_V2 ? "-march=x86-64-v2" : "-march=x86-64-v3";
+    return settings_game_isa() == GAME_ISA_V2 ? "-march=x86-64-v2" : "-march=x86-64-v3";
 }
 
 const char *settings_language_name(void) {
-    if (g_settings.language == LANG_ES_LATAM) return g_language_names[LANG_ES_LATAM];
-    if (g_settings.language == LANG_AUTO && !strcmp(host_language(), "es-419")) return g_language_names[LANG_ES_LATAM];
     const char *c = settings_language();
     for (int i = 0; i < N_LANGUAGES; i++)
         if (!strcmp(c, g_language_codes[i])) return g_language_names[i];
@@ -374,7 +375,7 @@ void settings_load(void) {
     if (!f) return;
     char line[256];
     bool tip_key = false, aspect_key = false, look_key = false;
-    bool have_lstick = false, have_rstick = false, have_latency = false;
+    bool have_lstick = false, have_rstick = false, have_latency = false, stick_new = false;
     int old_stick_deadzone = -1;  // (v0.8.4 had one deadzone for both sticks, in percent)
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -460,6 +461,7 @@ void settings_load(void) {
         else if (!strcmp(key, "lstick_deadzone")) g_settings.lstick_deadzone = (float)atof(val), have_lstick = true;
         else if (!strcmp(key, "rstick_deadzone")) g_settings.rstick_deadzone = (float)atof(val), have_rstick = true;
         else if (!strcmp(key, "stick_outer_range")) g_settings.stick_outer_range = (float)atof(val);
+        else if (!strcmp(key, "stick_defaults")) stick_new = atoi(val) >= 2;
         else if (!strcmp(key, "stick_deadzone")) old_stick_deadzone = atoi(val);  // (carried into both sticks below)
         else if (!strcmp(key, "stick_center")) {
             int lx = 0, ly = 0, rx = 0, ry = 0;
@@ -534,6 +536,12 @@ void settings_load(void) {
     else g_settings.latency = g_settings.anti_lag ? LATENCY_ANTI_LAG : LATENCY_OFF;  // (migrate the old bool)
     if (old_stick_deadzone >= 0 && !have_lstick && !have_rstick)  // (the one deadzone both sticks shared: keep it)
         g_settings.lstick_deadzone = g_settings.rstick_deadzone = old_stick_deadzone / 100.0f;
+    // A file from up to v0.9.2 holds the old defaults also when the player never touched them: those move to the new ones,
+    // once (the saved stick_defaults says so). Any other value was chosen and stays.
+    if (!stick_new) {
+        if (have_lstick && fabsf(g_settings.lstick_deadzone - STICK_DZ_OLD) < 0.001f) g_settings.lstick_deadzone = STICK_DZ_LEFT;
+        if (fabsf(g_settings.stick_outer_range - STICK_OUTER_OLD) < 0.001f) g_settings.stick_outer_range = STICK_OUTER_DEFAULT;
+    }
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     if (!look_key) g_settings.look_asked = g_settings.aspect_asked;  // (a file from before it: asked only on a first launch)
@@ -563,10 +571,10 @@ void settings_load(void) {
     if (!isfinite(g_settings.mouse_diag_snap) || g_settings.mouse_diag_snap <= 0) g_settings.mouse_diag_snap = MS_DEFAULT_DIAG_SNAP;
     if (g_settings.mouse_diag_snap < MS_MIN_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MIN_DIAG_SNAP;
     if (g_settings.mouse_diag_snap > MS_MAX_DIAG_SNAP) g_settings.mouse_diag_snap = MS_MAX_DIAG_SNAP;
-    if (!isfinite(g_settings.lstick_deadzone)) g_settings.lstick_deadzone = STICK_DZ_DEFAULT;
+    if (!isfinite(g_settings.lstick_deadzone)) g_settings.lstick_deadzone = STICK_DZ_LEFT;
     if (g_settings.lstick_deadzone < 0) g_settings.lstick_deadzone = 0;
     if (g_settings.lstick_deadzone > STICK_DZ_MAX) g_settings.lstick_deadzone = STICK_DZ_MAX;
-    if (!isfinite(g_settings.rstick_deadzone)) g_settings.rstick_deadzone = STICK_DZ_DEFAULT;
+    if (!isfinite(g_settings.rstick_deadzone)) g_settings.rstick_deadzone = STICK_DZ_RIGHT;
     if (g_settings.rstick_deadzone < 0) g_settings.rstick_deadzone = 0;
     if (g_settings.rstick_deadzone > STICK_DZ_MAX) g_settings.rstick_deadzone = STICK_DZ_MAX;
     if (!isfinite(g_settings.stick_outer_range)) g_settings.stick_outer_range = STICK_OUTER_DEFAULT;
@@ -664,6 +672,7 @@ void settings_save(void) {
     fprintf(f, "lstick_deadzone = %.2f\n", g_settings.lstick_deadzone);
     fprintf(f, "rstick_deadzone = %.2f\n", g_settings.rstick_deadzone);
     fprintf(f, "stick_outer_range = %.2f\n", g_settings.stick_outer_range);
+    fprintf(f, "stick_defaults = 2\n");  // (which defaults the three above were saved under: settings_load)
     fprintf(f, "stick_center = %d,%d,%d,%d\n", g_settings.stick_center[0], g_settings.stick_center[1],
             g_settings.stick_center[2], g_settings.stick_center[3]);
     fprintf(f, "dual_joycon = %d\ndual_joycon_swap = %d\n", g_settings.dual_joycon, g_settings.dual_joycon_swap);

@@ -204,6 +204,7 @@ jobs:
           mkdir build/smoke-win
           unzip -q build/dist/SkywardRecomp-*-windows.zip -d build/smoke-win
           tools/smoke_package.sh build/smoke-win/SkywardRecomp
+          cargo run -q --release --locked --manifest-path builder/Cargo.toml -p skyward-tools -- win-dlls build/smoke-win/SkywardRecomp  # (every DLL it needs)
       - uses: actions/upload-artifact@v4
         with:
           name: windows

@@ -3659,15 +3659,18 @@ static void draw(CmdRec *r, bool indexed) {
             vp_oy = (ph - st.rt.color[0]->height * u) * 0.5f;
             {   // HUD at the screen edges (SKY-85; setting, off by default): the box moves or widens for this draw
                 extern bool widescreen_hud_place(const float *u, uint64_t size, const uint8_t *verts, uint32_t stride, uint32_t count,
-                                                 uint64_t frame, float wide, float *lo, float *hi);
+                                                 uint32_t tex, uint64_t frame, float wide, float *lo, float *hi);
                 const uint32_t stride = st.nstream > 0 ? st.stream[0][0] : 0;
                 const uint64_t first = r->x[1], count = r->x[2];
                 const bool known = !indexed && st.vbuf[0].addr && stride >= 8 && count && count <= 4096 && (first + count) * stride <= st.vbuf[0].size;
                 const float box = st.rt.color[0]->width * u;
+                uint32_t tex = 0;
+                for (int i = 0; i < pr->fi->ntex && i < 64; i++)
+                    for (int k = 0; k < 2; k++) if (tex_wh[1][i][k] > tex) tex = tex_wh[1][i][k];
                 float lo, hi;
                 if (widescreen_hud_place((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size,
                                          known ? (const uint8_t *)(uintptr_t)st.vbuf[0].addr + first * stride : NULL, stride,
-                                         known ? (uint32_t)count : 0, renderer_exec_frame(), pw / box, &lo, &hi)) {
+                                         known ? (uint32_t)count : 0, tex, renderer_exec_frame(), pw / box, &lo, &hi)) {
                     vp_ox += (lo + 1.0f) * 0.5f * box;
                     vp_sx = u * (hi - lo) * 0.5f;
                 }

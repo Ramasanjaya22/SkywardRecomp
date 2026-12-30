@@ -13,6 +13,8 @@ Vendor IDs: 0x13B5 Arm (Mali), 0x8086 Intel, 0x1002 AMD.
 | Default | Where it's on | Tested on | Added | Switch |
 |---|---|---|---|---|
 | Placeholder colour attachment for depth-only passes | Intel | UHD 630 on Windows (a driver crash without it, #8, #46) | | `LARECOMP_VK_PLACEHOLDER_COLOR` |
+| The last GPU steps logged on a device lost (diagnosis only, draws the same) | Intel on Windows, Vulkan 1.3.215 and older | not tested on that driver: for reports #108 (HD 530) and #122 (Iris Plus, Ice Lake) | | `LARECOMP_VK_DEVLOST_TRACE` |
+| Shader branch stacks in variables, not arrays | Intel | Arc 140T, driver 101.9150 (device lost in the light loop without it); not tried on the GPUs of #108 (HD 530) and #122 (Iris Plus) | lost between 1 and 16 Nov 2026, restored | `LARECOMP_VK_STACK_ARRAYS` (`=1` arrays, `=0` variables) |
 | Guest heap as driver memory | RADV, PanVK | PanVK (Mali-G610), RADV | #564, #483 | `LARECOMP_VK_HEAP_DMABUF` |
 | Shader memory through copies (no heap import) | drivers without `VK_EXT_external_memory_host` | PanVK | #556 | none (automatic) |
 | Guest heap imported in chunks as the game binds them (not pinned whole) | Windows, any GPU | RX 9060 XT (4.1 GB working set at the title screen down to 1.3-1.4 GB, same fps) | ba9327d0 | `LARECOMP_VK_GMEM_LAZY` |

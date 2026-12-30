@@ -238,7 +238,7 @@ GAMELIB_SHARED := -shared
 else
 EXE      := $(B)/skywardrecomp.exe
 DEPINC   := $(if $(DEPS),-I$(DEPS)/include)
-OSFLAGS  := -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+OSFLAGS  := -Iruntime/platform/win -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
             $(if $(RELEASE),-DLARECOMP_ZIP_BUILD)  # (the log's [info] line: the release zip)
 GENARCH  ?= $(if $(filter aarch64,$(ARCH)),-mcpu=generic,-march=x86-64-$(GAME_ISA))  # x64: AVX2 + FMA for the lifted FP/SIMD code (simd.h); ARM64: a valid clang CPU, never -march=x86-64-v3
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
@@ -284,11 +284,12 @@ GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS_ID)') | (shasum -a 
 # The library's own id adds the game's main build ID (what `make gen` generated from: $(GEN)/main/main_build_id.txt),
 # so game code for another game version is never loaded (runtime/gamelib.h gamelib_full_id). It also adds the subsdk
 # presence suffix (-S<0/1><0/1>, only when at least one subsdk table was generated) exactly as gamelib_full_id does
-# from the exefs files — here the GEN tables are the presence record this build path has.
+# from the exefs files — here the GEN tables are the presence record this build path has. -A1: the AVX1 baseline
+# (runtime/gamelib_isa.h).
 GAMELIB_BUILD := $(shell cut -c1-16 $(GEN)/main/main_build_id.txt 2>/dev/null)
 GAMELIB_SUB0 := $(if $(wildcard $(GEN)/subsdk0/subsdk0_table.c),1,0)
 GAMELIB_SUB1 := $(if $(wildcard $(GEN)/subsdk1/subsdk1_table.c),1,0)
-GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)$(if $(filter 1,$(GAMELIB_SUB0) $(GAMELIB_SUB1)),-S$(GAMELIB_SUB0)$(GAMELIB_SUB1))
+GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)$(if $(filter 1,$(GAMELIB_SUB0) $(GAMELIB_SUB1)),-S$(GAMELIB_SUB0)$(GAMELIB_SUB1))$(if $(findstring x86-64-v2,$(GENARCH)),-A1)
 # GAMELIB_BASE_ID: what every compiled piece of it depends on (the flags, the pinned compiler). The same base keeps the
 # start screen's earlier build pieces: only the pieces whose source changed are compiled again (runtime/gamebuild.c).
 # Another base: everything is compiled again. The headers are not in it: they count in the source hash of the C units,
@@ -565,16 +566,11 @@ dist:
 	# (the release workflows fetch the SDK to build, not to ship).
 	# RecompLauncher's setup (recomplauncher.json): the launcher re-runs the setup step itself after every new release
 	cp recomplauncher.json "$(DIST)/recomplauncher.json"
-	# ARM64: copy DLLs from the target prefixes explicitly; ldd on a cross-built ARM64 exe cannot resolve them on x64.
+	# ARM64: ldd can't resolve an ARM64 exe on x64, so its imports are followed instead; one found nowhere stops the build.
+	# (the MSYS2 folder: a CLANGARM64 shell's own wherever it is installed - on CI not C:/msys64 -, SYSROOT when cross-building)
 ifeq ($(filter aarch64,$(ARCH)),aarch64)
-	@for d in "$(DEPS_WIN)/bin" /c/msys64/clangarm64/bin; do \
-	    [ -d "$$d" ] || continue; \
-	    for f in "$$d"/*.dll; do \
-	        [ -f "$$f" ] || continue; \
-	        [ "$$(basename "$$f")" = vulkan-1.dll ] && continue; \
-	        cp -u "$$f" "$(DIST)/"; \
-	    done; \
-	done
+	$(CARGO) run -q --release --locked --manifest-path builder/Cargo.toml -p skyward-tools -- win-dlls "$(DIST)" --from "$(DEPS_WIN)/bin" \
+	    $(if $(SYSROOT),--from "$(SYSROOT)/bin") $(if $(findstring CLANGARM64,$(MSYSTEM)),--from "$$(cygpath -m /clangarm64/bin)")
 else
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/skywardrecomp.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"

@@ -44,6 +44,7 @@ ENV_RUN=LARECOMP_AUDIO_NO_AUX=1 t audio_aux_off "NO_AUX leaves rings" -- -std=gn
 ENV_RUN=""
 t audio_splitter "stays left/right" -- -std=gnu11 -O1 tools/test_audio_splitter.c $sdl_cflags $sdl_libs -lm $pthread
 if [ "$win" = 1 ]; then
+  ARGS_RUN=$out/dirent t win_dirent "win dirent: ok" -- -std=gnu11 -Wall -Wextra -Iruntime/platform/win tools/test_win_dirent.c
   ARGS_RUN=$out/store t nv_core_find "all cases passed" -- -std=gnu11 -Wall -Wextra -Iruntime tools/test_nv_core_find.c
 fi
 echo "run_c_tests: all passed"

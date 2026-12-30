@@ -108,5 +108,5 @@ fn v1_0_0_patch_verdicts_match_golden() {
 
 #[test]
 fn v1_0_1_patch_verdicts_match_golden() {
-    check_version("v1_0_1", 25);
+    check_version("v1_0_1", 26);
 }

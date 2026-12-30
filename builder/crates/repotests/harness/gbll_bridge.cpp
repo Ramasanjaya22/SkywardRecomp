@@ -1,5 +1,6 @@
 
 #include "platform.h"
+#include "gamelib.h"
 #include <chrono>
 #include <thread>
 #include <filesystem>
@@ -26,6 +27,7 @@ extern "C" bool rt_resource(const char *rel,const char *dev,char *out,size_t n) 
 }
 extern "C" bool rt_dev_mode() { return false; }
 extern "C" const char *settings_isa_march() { return ""; }  // (gamebuild's -march rewrite: the fixture's flags have none)
+extern "C" bool gamelib_wanted_id(const char *dir, char *out, size_t size) { return gamelib_full_id(dir, out, size); }
 extern "C" void plat_system_info(PlatSysInfo *si) { memset(si, 0, sizeof *si); }
 extern "C" uint64_t plat_now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 extern "C" void plat_sleep_until_ns(uint64_t t) { auto now=plat_now_ns(); if(t>now)std::this_thread::sleep_for(std::chrono::nanoseconds(t-now)); }
