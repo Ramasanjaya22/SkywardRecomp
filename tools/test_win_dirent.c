@@ -9,20 +9,26 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     assert(sizeof(((struct dirent *)0)->d_name) == 768);  /* (ours, not MinGW's 260) */
     assert(!opendir("no such folder"));
-    wchar_t dir[MAX_PATH], full[1200], name[256];
-    MultiByteToWideChar(CP_UTF8, 0, argv[1], -1, dir, MAX_PATH);
-    CreateDirectoryW(dir, NULL);
-    assert(GetFullPathNameW(dir, MAX_PATH, dir, NULL));
-    for (int i = 0; i < 200; i++) name[i] = 0x5B57;  /* 200 letters, 600 bytes */
-    name[200] = 0;
-    swprintf(full, 1200, L"\\\\?\\%ls\\%ls", dir, name);
+    wchar_t given[MAX_PATH], dir[MAX_PATH], full[1200] = L"\\\\?\\", any[MAX_PATH + 8];
+    MultiByteToWideChar(CP_UTF8, 0, argv[1], -1, given, MAX_PATH);
+    CreateDirectoryW(given, NULL);
+    const DWORD n_dir = GetFullPathNameW(given, MAX_PATH, dir, NULL);
+    assert(n_dir > 0 && n_dir < MAX_PATH);
+    wcscat(full, dir);
+    wcscat(full, L"\\");
+    size_t at = wcslen(full);
+    for (int i = 0; i < 200; i++) full[at++] = 0x5B57;  /* 200 letters, 600 bytes */
+    full[at] = 0;
     HANDLE h = CreateFileW(full, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    assert(h != INVALID_HANDLE_VALUE);
+    if (h == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "no file in %ls: error %lu\n", dir, GetLastError());
+        return 1;
+    }
     CloseHandle(h);
     /* (its length as Windows has it: 600 bytes. Under Wine on Linux the file system cuts it to 255) */
     WIN32_FIND_DATAW fd;
-    wchar_t any[MAX_PATH + 8];
-    swprintf(any, MAX_PATH + 8, L"%ls\\*\u5B57*", dir);
+    wcscpy(any, dir);
+    wcscat(any, L"\\*\u5B57*");
     HANDLE f = FindFirstFileW(any, &fd);
     assert(f != INVALID_HANDLE_VALUE);
     FindClose(f);
