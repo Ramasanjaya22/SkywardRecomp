@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Skyward Tempest (experimental grass, trees and water)
+    url: https://github.com/Ramasanjaya22/SkywardRecomp/discussions/131
+    about: Status and feedback. It is not in any release yet, so please don't report it as a bug.

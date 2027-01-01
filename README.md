@@ -9,6 +9,10 @@ app with a Vulkan renderer (Metal on macOS). Derived from [LAS Recomp](https://g
 <a href="https://github.com/sponsors/Ramasanjaya22"><img alt="Sponsor on GitHub" src="https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white&style=for-the-badge" height="32"></a>
 <a href="https://recompedia.com"><img alt="Listed on Recompedia" src="https://img.shields.io/badge/Listed_on-Recompedia-1F6FEB?style=for-the-badge" height="32"></a>
 
+> [!NOTE]
+> **Looking for the new grass, trees and water?** That is Skyward Tempest, an experiment that is not in any release yet.
+> [Status and feedback](https://github.com/Ramasanjaya22/SkywardRecomp/discussions/131)
+
 > **Unofficial fan project, not affiliated with or endorsed by Nintendo.** This repository and its downloads contain **no**
 > game code, assets or keys. You need your own legally obtained copy of the game; the app builds the game code on your PC.
 
